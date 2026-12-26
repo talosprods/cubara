@@ -19,7 +19,7 @@ use super::flats::{self, Flats, FLAT};
 use super::hydro::Hydro;
 use super::map::steepness::Steepness;
 use super::river_ground::{Reach, PAD};
-use super::soak::{Lies, Soaks, WHOLE};
+use super::soak::{counted, Lies, Soaks, WHOLE};
 use super::{
     ChunkCells, Column, Cover, Ground, GroundLayer, WorldGen, GROUND_DIRECTIONS, PICKED_GROUND,
     SEA_LEVEL, SOIL_DEPTH,
@@ -80,6 +80,35 @@ impl std::fmt::Debug for Skies {
             held(self.climate.is_some()),
             held(self.air.is_some())
         )
+    }
+}
+
+/// What water makes of the ground of a place that it wets.
+pub(super) struct Wetted {
+    /// The air over it, with what the water gives the ground.
+    pub(super) air: Air,
+    /// How soaked the ground is, of [`WHOLE`].
+    soak: i32,
+    /// Whether the water is a lake's.
+    pub(super) lake: bool,
+}
+
+impl Wetted {
+    /// By the water that gives a place the `most`, under `air`, where the land lies as `flat`
+    /// as [`flats`] says.
+    fn by(most: Option<(f64, Lies)>, air: Air, flat: impl FnOnce() -> i32) -> Option<Self> {
+        let (soak, lies) = most?;
+        let soak = counted(soak);
+        Some(Self {
+            air: air.soaked(soak, flat),
+            soak,
+            lake: lies.lake,
+        })
+    }
+
+    /// How soaked the ground is, in 1,000.
+    pub(super) fn in_1000(&self) -> i32 {
+        self.soak * 1000 / WHOLE
     }
 }
 
@@ -271,11 +300,54 @@ impl WorldGen {
     }
 
     /// [`soaked_air`](Self::soaked_air) of a column whose own `air` is known.
-    fn soaked(&self, [x, z]: [i32; 2], air: Air) -> Air {
-        let soak = self.with_soaks(x, z, |soaks| {
-            soaks.at([x, z], || self.land_height(x, z), air.patch, || None)
+    fn soaked(&self, at: [i32; 2], air: Air) -> Air {
+        self.wetted(at, air).map_or(air, |wetted| wetted.air)
+    }
+
+    /// **What the trees of a square of `w` blocks go by**, asked at its middle: the air over
+    /// it, and where water wets its ground what that makes of it ([`Wetted`]). It is what the
+    /// ground there goes by: near by to the bit ([`soaked_air`](Self::soaked_air)), and in
+    /// a far patch of wide quads by the waters its own ground is drawn from
+    /// ([`sky_of_quad`](Self::sky_of_quad)).
+    pub(super) fn air_over(&self, [x0, z0]: [i32; 2], w: i32) -> (Air, Option<Wetted>) {
+        let at @ [x, z] = [x0 + w / 2, z0 + w / 2];
+        let air = if w <= PICKED_GROUND {
+            self.air_at(x, z)
+        } else {
+            let still = self.still_air(x, z, self.plane_at(x, z).0);
+            still.bent(bend_at(self.maps.seed(), x, z))
+        };
+        let wetted = if w > PICKED_GROUND || self.lod.is_some() {
+            self.wetted_from_afar(at, air)
+        } else {
+            self.wetted(at, air)
+        };
+        (air, wetted)
+    }
+
+    /// What water makes of the ground of a column whose own `air` is known; `None` where none
+    /// wets it.
+    fn wetted(&self, at @ [x, z]: [i32; 2], air: Air) -> Option<Wetted> {
+        let most = self.with_soaks(x, z, |soaks| {
+            soaks.winner(at, || self.land_height(x, z), air.patch, || None)
         });
-        air.soaked(soak, || self.flat_at(x, z))
+        Wetted::by(most, air, || self.flat_at(x, z))
+    }
+
+    /// The same as a far patch of wide quads has it, whose own ground has no river in it.
+    fn wetted_from_afar(&self, at @ [x, z]: [i32; 2], air: Air) -> Option<Wetted> {
+        let soaks = self.far_soaks()?;
+        let steep = || Some(self.steep_at(x, z));
+        let most = soaks.winner(at, || self.land_height(x, z), air.patch, steep);
+        Wetted::by(most, air, || self.flat_from_afar(x, z))
+    }
+
+    /// Whether some water may wet the ground at a column: far cheaper than what it makes of it.
+    pub(super) fn may_be_wet(&self, x: i32, z: i32) -> bool {
+        match self.lod {
+            Some(_) => self.far_soaks().is_some_and(|soaks| soaks.may_wet(x, z)),
+            None => self.with_soaks(x, z, |soaks| soaks.may_wet(x, z)),
+        }
     }
 
     /// How flat the land lies round a column, of [`FLAT`].
@@ -459,20 +531,16 @@ impl WorldGen {
         let middle @ [x, z] = [x0 + w / 2, z0 + w / 2];
         let seed = self.maps.seed();
         let still = self.still_air(x, z, self.plane_at(x, z).0);
-        let soaks = self.far_soaks().filter(|s| s.may_wet(x, z));
+        let dry = !self.far_soaks().is_some_and(|s| s.may_wet(x, z));
         let certain = surfaces
             .biomes()
             .certain(&Air::whatever_the_bend([still; 2]))
-            .filter(|_| soaks.is_none());
+            .filter(|_| dry);
         Some(QuadSky {
             biome: certain.unwrap_or_else(|| {
                 let air = still.bent(bend_at(seed, x, z));
-                let soak = soaks.map_or(0, |soaks| {
-                    let steep = || Some(self.steep_at(x, z));
-                    soaks.at([x, z], || self.land_height(x, z), air.patch, steep)
-                });
-                let flat = || self.flat_from_afar(x, z);
-                surfaces.biomes().pick(&air.soaked(soak, flat))
+                let wetted = self.wetted_from_afar(middle, air);
+                (surfaces.biomes()).pick(&wetted.map_or(air, |wetted| wetted.air))
             }),
             inland: self.climate_row(x, z).at(x).inland,
             surfaces,

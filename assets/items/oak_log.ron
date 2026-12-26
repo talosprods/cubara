@@ -13,4 +13,5 @@ ItemDef(
     // two planks make four sticks, so the three agree. The owner's call:
     // it was ten planks an ingot, which read as the furnace not working.
     burn_ticks: Some(800),
+    group:      Some("cubara:logs"),
 )

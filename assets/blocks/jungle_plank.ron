@@ -1,0 +1,8 @@
+Material(
+    name:   "cubara:jungle_plank",
+    solid:  true,
+    faces:  All("jungle_plank"),
+    shapes: [Full],
+    hardness: Some(90),
+    tool: Some(Axe),
+)

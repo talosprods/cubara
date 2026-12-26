@@ -31,7 +31,8 @@ struct Params {
     // Per face slot, `.x` the box, `.y` the axis.
     slots: array<vec4<u32>, 9>,
     // Per trunk height, `.x` the stand-in's height in blocks, `.y` the radius
-    // of a sphere about its middle holding every box of it.
+    // of a sphere about its middle holding every box of it, `.z` the height it
+    // fades by.
     tall: array<vec4<f32>, 8>,
     // Per trunk height, `MAX_BOXES` boxes.
     boxes: array<Box, 24>,
@@ -70,7 +71,7 @@ fn vs_main(in: VsIn) -> VsOut {
     let height = in.height;
     let tall = params.tall[height].x;
     let middle = in.foot + vec3<f32>(0.0, 0.5 * tall, 0.0);
-    let s = tree_scale(tall, distance(middle, frame.eye.xyz), params.fade);
+    let s = tree_scale(params.tall[height].z, distance(middle, frame.eye.xyz), params.fade);
     if s <= 0.0 {
         return out;
     }

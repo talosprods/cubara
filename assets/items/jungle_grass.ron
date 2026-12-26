@@ -1,0 +1,8 @@
+// The full green turf of the rainforest.
+//
+// Digging it gives soil; the item is the block itself, as grass has one.
+ItemDef(
+    name:       "cubara:jungle_grass",
+    max_stack:  64,
+    durability: None,
+)

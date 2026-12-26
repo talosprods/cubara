@@ -19,6 +19,8 @@ const MOST: i32 = MAX_LIGHT as i32;
 pub struct CellTop {
     /// The top block it draws.
     pub ground: i32,
+    /// The top block of its land: lower, where a wood stands up on it.
+    pub land: i32,
     /// The highest block of its water, wherever its ground is.
     pub water: Option<i32>,
 }
@@ -27,6 +29,7 @@ impl From<&CellGround> for CellTop {
     fn from(cell: &CellGround) -> Self {
         Self {
             ground: cell.top,
+            land: cell.ground,
             water: cell.water_top,
         }
     }
@@ -44,9 +47,14 @@ impl CellTop {
         (MOST - self.under(y)).max(0) as u8
     }
 
-    /// The highest block of the cell: its ground, or its water.
-    pub(crate) fn highest(self) -> i32 {
+    /// The highest block of the cell: what it draws, or its water.
+    fn highest(self) -> i32 {
         self.water.map_or(self.ground, |w| w.max(self.ground))
+    }
+
+    /// The highest block of its bare land, or its water: without the wood on it.
+    pub(crate) fn bare(self) -> i32 {
+        self.water.map_or(self.land, |w| w.max(self.land))
     }
 
     /// How many blocks the row `y` is under the open air over this cell.
@@ -133,8 +141,12 @@ mod tests {
             for z in -7..=7 {
                 for x in -7..=7 {
                     let ground = rng.within(-12, 20);
-                    let water = (rng.within(0, 3) == 0).then(|| rng.within(-10, 20));
-                    tops.insert([x, z], CellTop { ground, water });
+                    let top = CellTop {
+                        ground,
+                        land: ground,
+                        water: (rng.within(0, 3) == 0).then(|| rng.within(-10, 20)),
+                    };
+                    tops.insert([x, z], top);
                 }
             }
             let top = |[x, z]: [i32; 2]| tops[&[x, z]];

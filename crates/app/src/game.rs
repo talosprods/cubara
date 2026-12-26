@@ -591,7 +591,7 @@ impl Game {
         let coord = ChunkCoord::from_block(cell[0], cell[1], cell[2]);
         let world = &self.world;
         let light = self.floor_light.entry(coord).or_insert_with(|| {
-            light::chunk_light(world, land, coord, &mut light::LightRoom::default())
+            light::drawn_light(world, land, coord, &mut light::LightRoom::default())
         });
         let cell = cell.map(|c| c.rem_euclid(cubara_voxel::Chunk::SIZE as i32));
         (light.sky.at(cell), light.block.at(cell))
@@ -1270,11 +1270,12 @@ impl Game {
         // socket there is nothing to share, and a client holding an `Arc` into
         // the server's registry would be an in-process shortcut that stops
         // existing the moment somebody connects.
+        let in_a_wood = self.world.worldgen().wood().is_some();
         self.assets = Some(ClientAssets {
             // With the trees and ores, as the server has it: the outline aims
             // through this, and a joined client walks into it.
             terrain: TerrainBlocks::from_registry(&registry)
-                .with_oak(&load_structure_registry(), &registry)
+                .with_oak(&crate::biomes::structures(in_a_wood), &registry)
                 .with_ores(&load_ore_registry(), &registry),
             blocks: Arc::clone(&registry),
             smelting: cubara_server::assets::load_smelt_book(&items),
@@ -6811,6 +6812,7 @@ mod connect_tests {
                 burn_ticks: None,
                 rarity: cubara_voxel::Rarity::Common,
                 places: None,
+                group: None,
             },
         )])
         .expect("valid");

@@ -1,0 +1,8 @@
+Material(
+    name:   "cubara:jungle_sapling",
+    solid:  false,
+    faces:  All("jungle_sapling"),
+    shapes: [Cross],
+    sapling_of: Some("cubara:jungle"),
+    hardness: Some(0),
+)

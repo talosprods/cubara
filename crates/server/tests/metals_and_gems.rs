@@ -46,9 +46,14 @@ fn ground() -> Vec<&'static str> {
         "cubara:oak_log",
         "cubara:oak_leaves",
         // The lands' own (`docs/BIOMES.md` §7.4), in a world with biomes.
+        "cubara:alpine_grass",
         "cubara:dry_grass",
+        "cubara:forest_moss",
+        "cubara:jungle_grass",
         "cubara:mud",
         "cubara:podzol",
+        "cubara:savanna_grass",
+        "cubara:tundra_lichen",
     ];
     ground.extend(LOOSE.iter().map(|loose| loose.block));
     ground.extend(ROCKS.iter().map(|rock| rock.block));
@@ -94,7 +99,11 @@ fn reach(data: &Data, ground: &[&str], never: &[&str]) -> Vec<(String, u32)> {
         let has = |name: &str| item(name).is_some_and(|i| have.contains(&i));
         for recipe in recipes.iter() {
             let bench = recipe.width().max(recipe.height()) <= 2 || has("cubara:crafting_bench");
-            if bench && recipe.inputs().all(|i| have.contains(&i)) {
+            if bench
+                && recipe
+                    .inputs()
+                    .all(|any| any.iter().any(|i| have.contains(i)))
+            {
                 new.insert(recipe.output.item);
             }
         }
@@ -140,21 +149,33 @@ fn everything_can_be_made_from_nothing() {
         .filter_map(|i| data.items.name_of(i))
         .filter(|n| round_of(&reached, n).is_none())
         .collect();
+    // The trees that stand in no land yet (`BIOMES.md` step 5): of each its log, its
+    // planks, its leaves and its sapling. When they grow, this list goes.
+    let kinds = ["acacia", "birch", "giant", "jungle", "spruce"].map(|k| format!("cubara:{k}_"));
+    let (to_come, missing): (BTreeSet<&str>, BTreeSet<&str>) = missing
+        .into_iter()
+        .partition(|n| kinds.iter().any(|kind| n.starts_with(kind)));
+    assert_eq!(to_come.len(), 4 * kinds.len(), "{to_come:?}");
     // What nobody comes by, and why: a block that gives something else when
     // broken, and the iron pick, which only worlds of before still hold (§12.3).
     let never = BTreeSet::from([
+        "cubara:alpine_grass",
         "cubara:coal_ore",
         "cubara:copper_ore",
         "cubara:diamond_ore",
         "cubara:dry_grass",
         "cubara:emerald_ore",
+        "cubara:forest_moss",
         "cubara:gold_ore",
         "cubara:grass",
         "cubara:iron_ore",
         "cubara:iron_pick",
+        "cubara:jungle_grass",
         "cubara:oak_leaves",
         "cubara:podzol",
         "cubara:power_ore",
+        "cubara:savanna_grass",
+        "cubara:tundra_lichen",
     ]);
     assert_eq!(missing, never);
 

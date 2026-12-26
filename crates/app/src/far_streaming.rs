@@ -755,6 +755,7 @@ pub fn standin_trees<'a>(
             morph: 0,
             rise: 0,
             drop: 0,
+            boxes: false,
         })
         .collect();
     crate::streaming::tree_placements(&trees)
@@ -956,7 +957,7 @@ type EnvelopeJob = (u64, WorldGen, PatchKey);
 /// What a worker does next.
 enum Work {
     Patch(Box<Job>),
-    Envelope(EnvelopeJob),
+    Envelope(Box<EnvelopeJob>),
 }
 
 impl Queues {
@@ -1204,7 +1205,8 @@ fn run_work(
 ) -> bool {
     let (generation, gen, key, blocks, far_trees) = match work {
         Work::Patch(job) => *job,
-        Work::Envelope((generation, gen, key)) => {
+        Work::Envelope(job) => {
+            let (generation, gen, key) = *job;
             far::prepare(&gen, key);
             // As slow as the patch it belongs to.
             let mut envelope = far::envelope_of(&gen, key);
@@ -1237,7 +1239,7 @@ fn try_job(queues: &(Mutex<Queues>, Condvar)) -> Option<Work> {
         return None;
     }
     if let Some(job) = q.envelopes.pop_front() {
-        return Some(Work::Envelope(job));
+        return Some(Work::Envelope(Box::new(job)));
     }
     q.take().map(|job| Work::Patch(Box::new(job)))
 }
@@ -1290,7 +1292,7 @@ fn next_job(queues: &(Mutex<Queues>, Condvar)) -> Option<Work> {
             return None;
         }
         if let Some(job) = q.envelopes.pop_front() {
-            return Some(Work::Envelope(job));
+            return Some(Work::Envelope(Box::new(job)));
         }
         if let Some(job) = q.take() {
             return Some(Work::Patch(Box::new(job)));
@@ -2305,7 +2307,8 @@ impl FarStreaming {
         }
         laps.lap(Phase::FarArrivals);
         if !self.density_told {
-            let density = self.far_trees.map(cubara_world::far_trees::density);
+            let of = |blocks| cubara_world::far_trees::density_in(&self.gen, blocks);
+            let density = self.far_trees.map(of);
             renderer.set_far_tree_density(&density.unwrap_or_default());
             self.density_told = true;
         }
@@ -2889,22 +2892,25 @@ mod tests {
         }
     }
 
-    /// **The far terrain wears the ground of the world it is handed**
-    /// (`docs/BIOMES.md` §7.3): in the patches its workers make, in its plan and in
-    /// its colours.
+    /// **The far terrain is of the land of the world it is handed** (`docs/BIOMES.md`
+    /// §7.3), its ground and its woods: in the patches its workers make, in its plan and
+    /// in its colours.
     #[test]
     fn the_far_terrain_wears_the_worlds_ground() {
-        for biomes in [true, false] {
+        use crate::biomes::Biomes;
+        for biomes in [Biomes::Off, Biomes::Wood, Biomes::On] {
             let world = crate::biomes::world(cubara_world::World::new(), biomes);
             let far = FarStreaming::new(
                 world.worldgen(),
                 FarQuality::High,
                 ThreadBudget::for_cores(4),
             );
-            let has = |gen: &WorldGen| gen.surfaces().is_some();
-            assert_eq!(has(&far.gen), biomes, "its workers'");
-            assert_eq!(far.plan.gen.as_ref().map(has), Some(biomes), "its plan's");
-            assert_eq!(far.materials != far_materials(), biomes, "its colours");
+            let has = |gen: &WorldGen| [gen.surfaces().is_some(), gen.wood().is_some()];
+            let asked = [biomes == Biomes::On, biomes.has_woods()];
+            assert_eq!(has(&far.gen), asked, "its workers'");
+            assert_eq!(far.plan.gen.as_ref().map(has), Some(asked), "its plan's");
+            let own = far.materials != far_materials();
+            assert_eq!(own, biomes != Biomes::Off, "its colours");
         }
     }
 
@@ -3219,6 +3225,13 @@ mod tests {
         assert_eq!(cubara_render::far::LUSH, far::LUSH);
         let closer = cubara_render::far::LUSH_TREES;
         assert_eq!(closer, cubara_world::LUSH_TREES as f32);
+        // The colours of the woods: a row each green of a kind of tree, and one a land.
+        use cubara_world::{far_wood, wood::Whose};
+        let kinds = cubara_render::far::KINDS_OF_TREE;
+        assert_eq!(kinds, usize::from(far_wood::KINDS));
+        let last = Whose::Land(cubara_voxel::MAX_BIOMES as u8 - 1);
+        let rows = usize::from(far_wood::row_of(last, 0)) + 1;
+        assert_eq!(cubara_render::far::WOODS, rows);
         // And the renderer's face is the world's, field for field. The world's
         // is taken apart whole: a field added to it does not compile here
         // until it is compared.

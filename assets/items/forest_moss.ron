@@ -1,0 +1,8 @@
+// The moss under the giant trees, with leaves that fell.
+//
+// Digging it gives soil; the item is the block itself, as grass has one.
+ItemDef(
+    name:       "cubara:forest_moss",
+    max_stack:  64,
+    durability: None,
+)

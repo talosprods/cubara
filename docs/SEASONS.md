@@ -59,7 +59,7 @@ In an ordinary winter, in days of the 16 [C]. "55%, 5" means: in 55 of 100 place
 | Taiga | -16, 15 | all, 9 | the birches, 10 | all, 8.4 | Half the year white, the spruces green. For 6 days the sea carries too |
 | Tundra | -21, 1 | all | | all | Over half of it is white all year; the rest shows its yellow grass for some four days |
 | Alpine meadow | -25, 6 | 90%, 12 | | all, 12 | Green for some four days at midsummer; a quarter of it never |
-| Savanna | 16, 30 | | | | The dry grass turns green in the wet half of the year, for six days |
+| Savanna | 16, 30 | | | | The golden grass turns green in the wet half of the year, for six days |
 | Desert | 9, 31 | 2%, 1 | | 24%, 3.5 | Once in a long while it lies there white (§6) |
 
 In the rainforest (18, 28) no season is seen, and a swamp goes with the forest round it. On a mild coast (9 and 21 °C) an ordinary winter brings no snow and no bare trees. Of all land 57% is white at midwinter
@@ -214,7 +214,7 @@ vertex stage. It is built from the block files:
 ```ron
 season: Some(Leaves(autumn: ["oak_autumn_1", "oak_autumn_2", "oak_autumn_3", "oak_autumn_4"], bare: "oak_twigs", snowed_side: "oak_twigs_snow")),
 season: Some(Ground(cold: "cubara:dry_grass", snowed_side: "soil_snow_side")),        // grass.ron: straw is the dry grass that is there already
-season: Some(Ground(wet: "cubara:grass", snowed_side: "soil_snow_side")),             // dry_grass.ron
+season: Some(Ground(wet: "cubara:grass", snowed_side: "soil_snow_side")),             // savanna_grass.ron
 ```
 
 A block that says nothing gets snow on its top and keeps its sides. All tops share one picture of snow. Some 15 new pictures in all.
@@ -442,7 +442,7 @@ its row follows when it is free, and nothing waits for it.
 | `Climate::t_at`, and its `LAPSE` | a height, in blocks | 150 centi-degrees colder every 100 blocks. The shader gets the same constant |
 | `LATTICE`, the points of it | | 256 blocks, bilinear between them, one map level |
 | a tree's file | | `deciduous`, `grows_on`, the shape; from here come `grow_ticks`, the chance of a sapling and the leaves' reach |
-| a ground's file | | `season`, the names of §5.3. New for that design: dry grass names green grass for the wet half of the year |
+| a ground's file | | `season`, the names of §5.3. New for that design: the savanna's grass names green grass for the wet half of the year |
 | **where a world starts**: `Climate::is_temperate` | a height | **new: at midwinter 1 °C or colder.** One more bound on one line: the warm end of its band is no longer 20 °C but the lesser of 20 °C and `amp` + 1 °C |
 
 **Why the start.** Today it is the nearest temperate land to the origin. In nearly half of all worlds that is a coast, where the year swings little, and only 39% start where it ever snows in an ordinary winter.
@@ -570,7 +570,7 @@ He left these open and asked for them to be filled in logically. All PROVISIONAL
 | A torch keeps the snow away round it | snow lies up to the torch | `SEASONS` |
 | A wood turns yellow, orange, red and brown, each tree at its own moment, and stands bare for six days. In mild land it stays green | one colour; everywhere bare, or always green | the block files, `SEASONS` |
 | A wood you planted yourself turns all at once, in one colour | each tree its own, which would have to be stored | `tree` in the mesher |
-| Green grass turns to straw in the cold; the savanna's dry grass turns green in the wet half of the year | grass never changes | the block files |
+| Green grass turns to straw in the cold; the savanna's golden grass turns green in the wet half of the year | grass never changes | the block files |
 | Lakes and slow rivers carry you a little after the snow comes, the sea only in cold land. Fast rivers stay open | the sea never freezes, or everything does | `SEASONS` |
 | You can hack a hole in the ice, and after a day it has closed again | it stays open, or ice cannot be broken | `HOLE_TICKS`, `ICE_HARDNESS` |
 | Ice is slippery | it walks like ground | `ICE_GRIP` in `physics.rs` |

@@ -1,0 +1,9 @@
+Material(
+    name:   "cubara:giant_log",
+    solid:  true,
+    faces:  Sided(top: "giant_log_top", side: "giant_log_side", bottom: "giant_log_top"),
+    shapes: [Full],
+    wood:   Log,
+    hardness: Some(90),
+    tool: Some(Axe),
+)

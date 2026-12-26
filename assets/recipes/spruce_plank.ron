@@ -1,0 +1,10 @@
+Recipe(
+    name:    "cubara:spruce_plank",
+    pattern: [
+        "L",
+    ],
+    key: {
+        'L': "cubara:spruce_log",
+    },
+    output: (item: "cubara:spruce_plank", count: 4),
+)

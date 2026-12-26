@@ -81,13 +81,14 @@ struct Water {
     reach: f64,
 }
 
-/// How one water lies to a column: how far off its edge, how far it wets the ground and how
-/// many blocks the ground stands over it.
+/// How one water lies to a column: how far off its edge, how far it wets the ground, how
+/// many blocks the ground stands over it, and whether it is a lake's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lies {
     pub off: f64,
     pub reach: f64,
     pub up: f64,
+    pub lake: bool,
 }
 
 impl Lies {
@@ -110,8 +111,8 @@ fn lost(far: f64, ragged: f64) -> f64 {
     far * far
 }
 
-/// A soak of 0 to 1 as it is counted.
-fn counted(soak: f64) -> i32 {
+/// A soak of 0 to 1 as it is counted, of [`WHOLE`].
+pub(super) fn counted(soak: f64) -> i32 {
     (soak * f64::from(WHOLE)).round() as i32
 }
 
@@ -150,6 +151,7 @@ impl Seen {
             off: self.off,
             reach: self.reach,
             up,
+            lake: self.slow.is_none(),
         }
     }
 }
@@ -492,8 +494,10 @@ impl Soaks {
         !self.near(x, z).is_empty()
     }
 
-    /// **The water that soaks the column the most**: by how much (0 to 1), and how it lies to
-    /// it; `None` where none does. The arguments are those of [`at`](Self::at).
+    /// **The water that soaks the column `(x, z)` the most**: by how much (0 to 1), and how it
+    /// lies to it; `None` where none does. The column's ground stands `ground` blocks above the
+    /// sea, and its patches' value is `patch`. `steep` is asked where the ground is one no river
+    /// has cut ([`Seen::lies`]). Both are asked only where some water reaches the column.
     pub(super) fn winner(
         &self,
         at @ [x, z]: [i32; 2],
@@ -529,21 +533,6 @@ impl Soaks {
         best
     }
 
-    /// How soaked the column `(x, z)` is, whose ground stands `ground` blocks above the sea
-    /// and whose patches' value is `patch`: of [`WHOLE`]. `steep` is asked where the ground is
-    /// one no river has cut ([`Seen::lies`]). Both are asked only where some water reaches the
-    /// column.
-    pub(super) fn at(
-        &self,
-        at: [i32; 2],
-        ground: impl FnOnce() -> f64,
-        patch: i32,
-        steep: impl FnOnce() -> Option<f64>,
-    ) -> i32 {
-        self.winner(at, ground, patch, steep)
-            .map_or(0, |(soak, _)| counted(soak))
-    }
-
     /// The most any column of the square from `(x0, z0)`, `w` wide, can be soaked, whose
     /// ground lies no lower than `lowest` blocks above the sea: with every bay a tongue. (Of
     /// a square that sticks out of the area: any column of it in there.)
@@ -569,6 +558,7 @@ impl Soaks {
                 off: water.off_at_least(square),
                 reach: water.reach,
                 up: lowest - level,
+                lake: false,
             }
             .soaks(1.0)
         };
@@ -607,6 +597,7 @@ mod tests {
             off,
             reach: 200.0,
             up,
+            lake: false,
         };
         for ragged in [-1.0, 0.0, 1.0] {
             let at = |off, up| lies(off, up).soaks(ragged);

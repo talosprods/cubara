@@ -192,25 +192,31 @@ impl SmeltBook {
                     file: file.clone(),
                 })
             };
-            let input = resolve(&def.input)?;
-            let output = resolve(&def.output.item)?;
-            if let Some(first) = files.get(&(def.at, input)) {
-                return Err(SmeltError::DuplicateInput {
-                    input: def.input,
-                    first: first.clone(),
-                    second: file,
-                });
+            // One item, or each of a group (any log makes charcoal).
+            let mut inputs = items.takes(&def.input);
+            if inputs.is_empty() {
+                inputs.push(resolve(&def.input)?);
             }
-            files.insert((def.at, input), file);
-            by_input.insert(
-                (def.at, input),
-                SmeltRecipe {
-                    input,
-                    output,
-                    count: def.output.count,
-                    ticks: def.ticks,
-                },
-            );
+            let output = resolve(&def.output.item)?;
+            for input in inputs {
+                if let Some(first) = files.get(&(def.at, input)) {
+                    return Err(SmeltError::DuplicateInput {
+                        input: def.input,
+                        first: first.clone(),
+                        second: file,
+                    });
+                }
+                files.insert((def.at, input), file.clone());
+                by_input.insert(
+                    (def.at, input),
+                    SmeltRecipe {
+                        input,
+                        output,
+                        count: def.output.count,
+                        ticks: def.ticks,
+                    },
+                );
+            }
         }
         Ok(Self { by_input })
     }
@@ -246,6 +252,7 @@ mod tests {
                     burn_ticks: None,
                     rarity: Rarity::Common,
                     places: None,
+                    group: None,
                 },
             )
         };

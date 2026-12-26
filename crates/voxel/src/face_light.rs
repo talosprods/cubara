@@ -237,6 +237,12 @@ pub(crate) fn level_between(from: u32, to: u32, t: f32) -> u32 {
         .unwrap_or(from)
 }
 
+/// The share of the daylight a level lets through, in linear light: `light.wgsl`'s
+/// `sky_curve`.
+pub fn sky_share(level: u8) -> f32 {
+    LINEAR[usize::from(level.min(MAX_LIGHT))] as f32 / 65536.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

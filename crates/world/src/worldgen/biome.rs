@@ -32,6 +32,12 @@ use super::{Cover, GroundLayer, TerrainBlocks, SEA_LEVEL, SOIL_DEPTH};
 pub const BEND_T: i32 = 48;
 /// The most the bend moves the wetness, per-mille. PROVISIONAL.
 pub const BEND_WET: i32 = 12;
+/// How many times as much the bend counts in the warmth at the sea's level, as far as the
+/// land is high enough for it ([`Air::bent`]). That warmth alone parts the two lands without
+/// trees ([`Biomes::pick`]): neither the height of the land nor the wetness moves their
+/// border, and counted once it was the straightest of all over 700 blocks, with bays 41 deep
+/// against 99 for the others; now 93 (§6.3). PROVISIONAL.
+pub const BEND_SEA: i32 = 3;
 /// Blocks between two points the air is made at.
 pub const NODE: i32 = 8;
 /// Trees need this in the warmest time of the year, centi-°C.
@@ -113,11 +119,17 @@ impl Air {
         Self::over(fine, climate.lapse, (y - SEA_LEVEL) * 256)
     }
 
-    /// The same air with the bend in it.
+    /// The same air with the bend in it. In the warmth at the sea's level it counts
+    /// [`BEND_SEA`] times, but what that adds goes no further than half of what the height
+    /// of the land makes colder. So the belt of meadow between the last trees and the tundra
+    /// is nowhere shut, and there is none by the sea, where the two warmths are one. In
+    /// whole [`SIXTEENTH`]s, as everything at a point of the lattice.
     pub fn bent(self, bend: Bend) -> Self {
+        let most = (self.t_sl - self.t).max(0) / (2 * SIXTEENTH) * SIXTEENTH;
+        let more = ((BEND_SEA - 1) * bend.t).clamp(-most, most);
         Self {
             t: self.t + bend.t,
-            t_sl: self.t_sl + bend.t,
+            t_sl: self.t_sl + bend.t + more,
             swing: self.swing,
             wet: self.wet + bend.wet,
             patch: self.patch + bend.patch,
@@ -146,17 +158,14 @@ impl Air {
 
     /// Bounds of air without its bend, widened by the most a bend can do to the biome.
     pub fn whatever_the_bend([lo, hi]: [Self; 2]) -> [Self; 2] {
-        let most = Bend {
-            t: BEND_T * FINE,
-            wet: BEND_WET * FINE,
-            patch: 0,
+        let [t, t_sl, wet] = [BEND_T, BEND_SEA * BEND_T, BEND_WET].map(|v| v * FINE);
+        let by = |of: Self, way: i32| Self {
+            t: of.t + way * t,
+            t_sl: of.t_sl + way * t_sl,
+            wet: of.wet + way * wet,
+            ..of
         };
-        let least = Bend {
-            t: -most.t,
-            wet: -most.wet,
-            patch: 0,
-        };
-        [lo.bent(least), hi.bent(most)]
+        [by(lo, -1), by(hi, 1)]
     }
 
     fn values(self) -> [i32; 5] {
@@ -186,6 +195,42 @@ pub fn patch_over(share: u32) -> i32 {
     } else {
         over
     }
+}
+
+/// How far from a border the trees of both lands stand together, on either side of it, and
+/// over how much warmth they thin out below the line where trees end ([`FINE`]).
+/// PROVISIONAL.
+const BELT: i32 = 240 * FINE;
+/// Over that line some low ones stand yet, fewer and fewer over so much colder air: 80
+/// blocks up. PROVISIONAL.
+const LAST_TREES: i32 = 120 * FINE;
+/// How many of a land's trees are left at that line, in 1,000. PROVISIONAL.
+const AT_THE_LINE: i32 = 150;
+
+/// Whose trees stand at a place ([`Biomes::among`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Among {
+    pub own: BiomeId,
+    /// The land across the nearest border, and how many of 1,000 squares are its.
+    pub across: BiomeId,
+    pub strays: i32,
+    /// How many of a land's trees there are, in 1,000 of them.
+    pub thin: i32,
+    /// Over the line where trees end.
+    pub stunted: bool,
+    /// Set where water has made the place another land than its air is ([`own`](Self::own)).
+    pub by_water: Option<ByWater>,
+}
+
+/// How a place lies to the water that has made it the land it is ([`Biomes::among_by_water`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByWater {
+    /// The land of its air: that beyond the water's reach.
+    pub land: BiomeId,
+    /// How soaked its ground is, in 1,000: all of that at the water's edge.
+    pub soak: i32,
+    /// Whether the water is a lake's or a pond's.
+    pub lake: bool,
 }
 
 /// The table a column is looked up in.
@@ -228,6 +273,67 @@ impl Biomes {
             };
         }
         self.nearest(air.t, air.wet)
+    }
+
+    /// **Whose trees stand at a place** (§6.3): its own land's, and now and then those of
+    /// the land across the nearest border, more often the nearer that is. Below the line
+    /// where trees end they thin out, and a few low ones stand over it.
+    pub fn among(&self, air: &Air) -> Among {
+        let own = self.pick(air);
+        let warm = air.t + air.swing - TREES_NEED * FINE;
+        let part = |of: i32, whole: i32| (i64::from(of) * 1000 / i64::from(whole)) as i32;
+        if warm < 0 {
+            let over = part((-warm).min(LAST_TREES), LAST_TREES);
+            let thin = if own == self.above_the_trees {
+                1000 - over
+            } else {
+                1000
+            };
+            return Among {
+                own,
+                across: own,
+                strays: 0,
+                thin,
+                stunted: true,
+                by_water: None,
+            };
+        }
+        let thin = AT_THE_LINE + part(warm.min(BELT), BELT) * (1000 - AT_THE_LINE) / 1000;
+        let distance = |&(pt, pw, _): &(i32, i32, BiomeId)| {
+            let (dt, dw) = (i64::from(air.t - pt), i64::from(air.wet - pw));
+            dt * dt + WET_WEIGHT * dw * dw
+        };
+        let of = |id: BiomeId| self.points.iter().find(|p| p.2 == id);
+        let others = self.points.iter().filter(|p| p.2 != own);
+        let (mut across, mut strays) = (own, 0);
+        if let (Some(near), Some(next)) = (of(own), others.min_by_key(|p| distance(p))) {
+            let (dt, dw) = (i64::from(near.0 - next.0), i64::from(near.1 - next.1));
+            let apart = (dt * dt + WET_WEIGHT * dw * dw).isqrt().max(1);
+            let margin = ((distance(next) - distance(near)) / (2 * apart)).min(i64::from(BELT));
+            (across, strays) = (next.2, 500 - part(margin as i32, BELT) / 2);
+        }
+        Among {
+            own,
+            across,
+            strays,
+            thin,
+            stunted: false,
+            by_water: None,
+        }
+    }
+
+    /// [`among`](Self::among) of a place whose ground is as `wet` as water makes it, and whose
+    /// `air` alone would be drier. Where that makes no other land of it, its trees are those
+    /// of its air: beside a river's green the desert is as bare as everywhere.
+    pub fn among_by_water(&self, air: &Air, wet: &Air, soak: i32, lake: bool) -> Among {
+        let land = self.pick(air);
+        if self.pick(wet) == land {
+            return self.among(air);
+        }
+        Among {
+            by_water: Some(ByWater { land, soak, lake }),
+            ..self.among(wet)
+        }
     }
 
     /// The nearest of the points to `t` and `wet` ([`FINE`]).
@@ -432,7 +538,16 @@ impl Surfaces {
             .iter()
             .map(|b| {
                 let (block, share) = b.patch?;
-                let id = loose(&mut list, block, DEEP, b.trees.share > 0);
+                let grows = b.trees.share > 0;
+                // A patch of another land's turf (the taiga's moss) is that land's ground,
+                // the turf over its soil, and takes no number of its own.
+                let turf = registry.all().iter().position(|of| {
+                    of.top == block && of.sub != block && (of.trees.share > 0) == grows
+                });
+                let id = match turf {
+                    Some(of) => SurfaceId(SurfaceId::COMMON.0 + of as u8),
+                    None => loose(&mut list, block, DEEP, grows),
+                };
                 Some((id, patch_over(share)))
             })
             .collect();

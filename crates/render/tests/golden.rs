@@ -125,6 +125,8 @@ fn to_meshed_node(built: cubara_world::mesh::BuiltNode) -> Option<MeshedNode> {
                 morph: t.morph,
                 rise: t.rise,
                 drop: t.drop,
+                boxes: t.boxes,
+                look: t.site.look,
             })
             .collect(),
         tree_model,
@@ -4907,6 +4909,8 @@ fn anchored_scene(shift: [i64; 3]) -> AnchoredScene {
                 morph: 0,
                 rise: 0,
                 drop: 0,
+                boxes: false,
+                look: Default::default(),
             });
             node.tree_model = TreeModel::Oak;
             planted += 1;
@@ -5960,6 +5964,7 @@ fn far_tree_placements(
         .map(|t| cubara_render::FarTreePlacement {
             base: [t.x, t.base, t.z],
             height: t.height,
+            look: t.look,
         })
         .collect()
 }
@@ -6277,7 +6282,7 @@ fn far_wood_around(
     for p in &mut far {
         let [ox, oz] = p.key.origin();
         if p.key.level <= 9 && (ox as f64) < eye.x + 2048.0 && (oz as f64) < eye.z + 2048.0 {
-            p.trees = cubara_world::far_trees::patch_trees(gen, p.key, &p.tops, blocks);
+            p.trees = cubara_world::far_trees::patch_trees(gen, p.key, &p.tops, blocks, |_| false);
         }
     }
     let placements = far_tree_placements(&far);
@@ -7326,6 +7331,8 @@ fn hour_node(floor: bool, water: bool, tree: bool) -> MeshedNode {
                 morph: 0,
                 rise: 0,
                 drop: 0,
+                boxes: false,
+                look: Default::default(),
             }]
         } else {
             Vec::new()
@@ -7409,6 +7416,7 @@ fn hour_picture(element: &str, with: bool, lighting: Lighting) -> Option<Frame> 
     let far_tree = [cubara_render::FarTreePlacement {
         base: [8, 11, 8],
         height: 5,
+        look: Default::default(),
     }];
     let _gpu = gpu_lifecycle::lock();
     let nodes = |node: MeshedNode, shot: Shot| headless::render([node], shot);
@@ -9747,6 +9755,220 @@ fn a_thing_on_the_floor_is_as_dark_as_where_it_lies() {
 /// A flat bit of grass in the old land.
 const THINGS_AT: (i32, i32) = (8, 9);
 
+/// The old land under the game's giant forest (`--biomes wood`), and what it is drawn
+/// with there.
+struct Wooded {
+    world: World,
+    registry: BlockRegistry,
+    blocks: TerrainBlocks,
+    palette: cubara_render::materials::Palette,
+}
+
+impl Wooded {
+    fn new() -> Self {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let registry = real_registry();
+        let structures = cubara_render::load_structures();
+        let biomes =
+            cubara_voxel::BiomeRegistry::load(&assets.join("biomes"), &registry, &structures)
+                .expect("assets/biomes");
+        let structures = structures.in_a_wood();
+        let wood = cubara_world::wood::Wood::giant_forest(&registry, &biomes, &structures);
+        Self {
+            world: old_land().with_wood(wood.expect("a giant forest of oaks")),
+            blocks: TerrainBlocks::from_registry(&registry).with_oak(&structures, &registry),
+            registry: registry.with_the_leaves_of(&structures),
+            palette: cubara_render::materials::Palette {
+                wood: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    /// What stands within `schedule` round the eye, as the game meshes it, light and all,
+    /// and the far terrain with its trees from there to `radius`.
+    fn seen(&self, shot: Shot, schedule: &[(u32, i32)], radius: f64) -> Option<Frame> {
+        use cubara_world::far::{build_with, split_ratio_for, FarView, Hole, WithTrees};
+        let (eye, _) = shot.camera.expect("a shot from an eye");
+        let layers = TextureLayers::from_registry(&self.registry);
+        let layer_of = |name: &str| layers.layer_of(name);
+        let facts = cubara_world::light::FactsCache::new(self.blocks, &self.registry);
+        let nodes = selection_within(eye.as_vec3(), schedule, f32::MAX);
+        let ends = |of: fn(i32, i32) -> i32, end: [i32; 3], up: i32| {
+            nodes.iter().fold(end, |end, n| {
+                let o = n.world_origin().map(|v| v + up * 16 * n.extent_chunks());
+                std::array::from_fn(|a| of(end[a], o[a]))
+            })
+        };
+        let hole = (
+            ends(i32::min, [i32::MAX; 3], 0),
+            ends(i32::max, [i32::MIN; 3], 1),
+        );
+        let snapshot = self.world.snapshot();
+        let built = cubara_world::mesh::mesh_nodes_at_rest(
+            &snapshot,
+            &self.registry,
+            &layer_of,
+            nodes.clone(),
+            self.blocks,
+            Some(&facts),
+        );
+        let fov = std::f64::consts::FRAC_PI_3;
+        let pixel = fov / shot.height as f64;
+        let view = FarView {
+            eye: eye.to_array(),
+            split_ratio: split_ratio_for(16.0, shot.height as f64, fov),
+            max_error: 2.0 * pixel,
+            min_quad: 4.0 * pixel,
+            radius,
+            hole: Some(Hole {
+                min: hole.0.map(f64::from),
+                max: hole.1.map(f64::from),
+            }),
+        };
+        let gen = self.world.worldgen();
+        let trees = WithTrees {
+            blocks: self.blocks,
+            up_to_level: 6,
+        };
+        let far = build_with(gen, &view, Some(trees));
+        let faces: Vec<_> = far.iter().map(|p| far_faces(&p.faces)).collect();
+        let density = cubara_world::far_trees::density_in(gen, self.blocks);
+        let trees = far_tree_placements(&far);
+        let params = cubara_render::far::FarParams {
+            hole: Some(hole),
+            materials: far_materials(),
+        };
+        let _gpu = gpu_lifecycle::lock();
+        headless::render_with_far_trees_in(
+            built.into_iter().filter_map(to_meshed_node),
+            &far_patches(&far, &faces),
+            Some(params),
+            headless::FarTreesShot {
+                trees: &trees,
+                density: &density,
+                fade: cubara_render::far_trees::Fade::GAME,
+                view: cubara_render::far_trees::TintView::LineOfSight,
+                area: cubara_render::far_trees::TintArea::default(),
+            },
+            shot,
+            &self.palette,
+            cubara_voxel::WaterLook::GAME,
+        )
+    }
+}
+
+/// **A wood from inside** (`docs/BIOMES.md` §8): at a player's height among the trunks,
+/// more of them behind those, the ground in the shade of the crowns with the sun on it
+/// here and there, and leaves overhead.
+#[test]
+fn a_wood_from_inside() {
+    let wooded = Wooded::new();
+    let shot = Shot {
+        camera: Some((
+            glam::DVec3::new(335.5, 26.6, -344.5),
+            glam::Vec3::new(0.0, 0.02, -1.0),
+        )),
+        ..Shot::default()
+    };
+    let frame = wooded.seen(shot, &[(0, 6), (1, 12)], 200.0);
+    assert_frame_golden("wood_from_inside", frame);
+}
+
+/// **A wood in each of its forms** (§8.3): from 40 blocks over its floor, the trees in
+/// blocks near by, as boxes, as squares that stand up and on the far terrain, each ring
+/// nearer than in the game. No edge may show where one takes over from the other: the
+/// same heights, the same greens, the same shade.
+#[test]
+fn a_wood_from_a_hill() {
+    let wooded = Wooded::new();
+    let shot = Shot {
+        camera: Some((
+            glam::DVec3::new(8.5, 60.0, 8.5),
+            glam::Vec3::new(1.0, -0.2, 0.35),
+        )),
+        ..Shot::default()
+    };
+    let rings = [(0, 4), (1, 8), (2, 16), (3, 32)];
+    let frame = wooded.seen(shot, &rings, 4000.0);
+    assert_frame_golden("wood_from_a_hill", frame);
+}
+
+/// **The six trees** (`docs/BIOMES.md` §7.5) beside each other on a lawn by day: the oak of
+/// a wood, birch, spruce, acacia, jungle tree and giant, of each the largest crown at the
+/// back and a smaller one before it. Each is known by its outline, its bark and its green,
+/// and nothing of a crown floats.
+#[test]
+fn six_trees() {
+    const LAWN: i32 = 60;
+    let registry = real_registry();
+    let id = |n: &str| registry.id_of(n).unwrap_or_else(|| panic!("no block {n}"));
+    let mut world = old_land();
+    for (x, z) in (-24..=90).flat_map(|x| (-90..=90).map(move |z| (x, z))) {
+        world.set_block(x, LAWN - 1, z, id("cubara:soil"));
+        world.set_block(x, LAWN, z, id("cubara:grass"));
+    }
+    let structures = cubara_render::load_structures();
+    let kinds = ["forest_oak", "birch", "spruce", "acacia", "jungle", "giant"];
+    let trees: Vec<_> = kinds
+        .iter()
+        .map(|kind| {
+            let def = structures.get(&format!("cubara:{kind}")).expect("a tree");
+            let crowns = cubara_voxel::Crowns::of(&[def.species()]).expect("its crowns");
+            let bough = def.trunk.bough.as_ref().unwrap_or(&def.trunk.block);
+            let blocks = [&def.trunk.block, bough, &def.canopy.block].map(|n| id(n));
+            let forms: Vec<_> = crowns.forms().cloned().collect();
+            (forms, blocks)
+        })
+        .collect();
+    let room = |forms: &[cubara_voxel::Crown]| {
+        2 * forms.iter().map(|c| c.reach()).max().expect("a form") + 4
+    };
+    let mut along = -trees.iter().map(|(forms, _)| room(forms)).sum::<i32>() / 2;
+    for (forms, blocks) in &trees {
+        let last = forms.len() - 1;
+        for (form, aside, before) in [(last, 3, 0), (last.saturating_sub(1) / 2, -4, 16)] {
+            let crown = &forms[form];
+            for ([px, py, pz], part) in crown.parts(0, crown.trunk().1) {
+                let block = blocks[match part {
+                    cubara_voxel::TreePart::Trunk => 0,
+                    cubara_voxel::TreePart::Bough => 1,
+                    cubara_voxel::TreePart::Canopy => 2,
+                }];
+                let trunk = along + room(forms) / 2 + aside;
+                let at = [before + px, LAWN + 1 + py, trunk + pz];
+                world.set_block(at[0], at[1], at[2], block);
+            }
+        }
+        along += room(forms);
+    }
+    let layers = TextureLayers::from_registry(&registry);
+    let layer_of = |name: &str| layers.layer_of(name);
+    let meshed = mesh_region(
+        &world,
+        &registry,
+        &layer_of,
+        ChunkCoord::new(0, 0, 0),
+        3..=7,
+        &schedule_for_radius(6),
+        real_blocks_without_trees(),
+    );
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((
+            glam::DVec3::new(86.0, f64::from(LAWN) + 8.0, 4.0),
+            glam::Vec3::new(-1.0, 0.2, 0.0),
+        )),
+        // The sun of the morning, behind the eye.
+        lighting: cubara_render::Sky::at(0.38),
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    let frame = headless::render(meshed.into_iter().filter_map(to_meshed_node), shot);
+    assert_frame_golden("six_trees", frame);
+}
+
 // ── The ground of a world with biomes (`docs/BIOMES.md` §15, step 3) ──────
 
 /// The game's world with its biomes, and its generator.
@@ -9798,11 +10020,10 @@ fn ten_grounds() {
         let wide = Chunk::SIZE - DITCH;
         let ground = match land.mixed {
             Some((patch, share)) if (x.max(DITCH) - DITCH) * 1000 < share as usize * wide => {
-                Surface {
-                    top: patch,
-                    sub: patch,
-                    ..land
-                }
+                // The ground the world lays there: gravel and mud themselves, the
+                // taiga's moss over its soil.
+                let own = |s: &&Surface| s.top == patch && s.mixed.is_none();
+                *table.all().iter().find(own).expect("the patch's ground")
             }
             _ => land,
         };

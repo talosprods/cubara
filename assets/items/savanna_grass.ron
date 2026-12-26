@@ -1,0 +1,8 @@
+// The golden turf of the savanna.
+//
+// Digging it gives soil; the item is the block itself, as grass has one.
+ItemDef(
+    name:       "cubara:savanna_grass",
+    max_stack:  64,
+    durability: None,
+)

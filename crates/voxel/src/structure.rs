@@ -15,14 +15,21 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Deserialize;
+
+use crate::crowns::{CrownDef, Crowns, Species};
 
 /// A canopy: which block, and how far it reaches from the trunk.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CanopyDef {
     pub block: String,
     pub radius: i32,
+    /// The crowns the trees of a wood have (`docs/BIOMES.md` §7.5). Absent: every tree
+    /// has the one crown of [`tree_part_at`](crate::tree_part_at).
+    #[serde(default)]
+    pub crowns: Vec<CrownDef>,
 }
 
 /// One structure, as authored.
@@ -32,9 +39,10 @@ pub struct StructureDef {
     pub name: String,
     pub trunk: TrunkDef,
     pub canopy: CanopyDef,
-    /// The block a structure will grow on, by name. Nothing grows on anything
-    /// else, which is what keeps trees off stone and out of caves.
-    pub grows_on: String,
+    /// The blocks a structure will grow on, by name, one to [`MOST_GROUNDS`] of
+    /// them. Nothing grows on anything else, which is what keeps trees off stone
+    /// and out of caves.
+    pub grows_on: Vec<String>,
     /// **One in N chunk columns** carries one of these.
     ///
     /// An integer, not a float, deliberately: placement must be bit-identical
@@ -48,6 +56,23 @@ pub struct StructureDef {
     #[serde(default = "default_leaf_reach")]
     pub leaf_reach: u32,
 }
+
+impl StructureDef {
+    /// The kind of tree it is among those of a wood.
+    pub fn species(&self) -> Species<'_> {
+        Species {
+            width: self.trunk.width,
+            crowns: &self.canopy.crowns,
+        }
+    }
+}
+
+/// The oak of a wood (`docs/BIOMES.md` §7.5), until the biomes go on and every
+/// oak is this one.
+pub const FOREST_OAK: &str = "cubara:forest_oak";
+
+/// The most blocks a structure's `grows_on` may name: a job carries them by value.
+pub const MOST_GROUNDS: usize = 12;
 
 /// The reach of a leaf, in leaves, when a structure's file says nothing.
 pub const DEFAULT_LEAF_REACH: u32 = 6;
@@ -63,6 +88,17 @@ pub struct TrunkDef {
     /// Inclusive `(min, max)`, resolved from the same hash that chose the
     /// tree's position — so a tree's size is as reproducible as its location.
     pub height: (i32, i32),
+    /// How wide it is, in blocks: two for a giant, whose trunk is four logs.
+    #[serde(default = "one_log")]
+    pub width: i32,
+    /// The block of its boughs and roots ([`CrownDef::boughs`]), which show bark on every
+    /// side. Absent: the trunk's.
+    #[serde(default)]
+    pub bough: Option<String>,
+}
+
+fn one_log() -> i32 {
+    1
 }
 
 #[derive(Debug)]
@@ -87,6 +123,12 @@ pub enum StructureError {
     BadHeight {
         name: String,
         height: (i32, i32),
+        file: PathBuf,
+    },
+    /// No ground, or more than [`MOST_GROUNDS`].
+    BadGrounds {
+        name: String,
+        count: usize,
         file: PathBuf,
     },
 }
@@ -118,6 +160,12 @@ impl fmt::Display for StructureError {
                  and min must not exceed max",
                 file.display()
             ),
+            StructureError::BadGrounds { name, count, file } => write!(
+                f,
+                "{}: structure {name:?} grows on {count} blocks; it names one to \
+                 {MOST_GROUNDS}",
+                file.display()
+            ),
         }
     }
 }
@@ -128,6 +176,10 @@ impl std::error::Error for StructureError {}
 #[derive(Debug, Default)]
 pub struct StructureRegistry {
     by_name: HashMap<String, StructureDef>,
+    /// The crowns of its woods ([`in_a_wood`](Self::in_a_wood)), and the name of each kind
+    /// of tree they are of, by [`Crown::kind`](crate::Crown::kind).
+    woods: Option<Arc<Crowns>>,
+    kinds: Vec<String>,
 }
 
 impl StructureRegistry {
@@ -180,6 +232,13 @@ impl StructureRegistry {
                     file,
                 });
             }
+            if !(1..=MOST_GROUNDS).contains(&def.grows_on.len()) {
+                return Err(StructureError::BadGrounds {
+                    name: def.name,
+                    count: def.grows_on.len(),
+                    file,
+                });
+            }
             if let Some(first) = files.get(&def.name) {
                 return Err(StructureError::DuplicateName {
                     name: def.name,
@@ -190,7 +249,11 @@ impl StructureRegistry {
             files.insert(def.name.clone(), file);
             by_name.insert(def.name.clone(), def);
         }
-        Ok(Self { by_name })
+        Ok(Self {
+            by_name,
+            woods: None,
+            kinds: Vec::new(),
+        })
     }
 
     pub fn get(&self, name: &str) -> Option<&StructureDef> {
@@ -199,6 +262,39 @@ impl StructureRegistry {
 
     pub fn is_empty(&self) -> bool {
         self.by_name.is_empty()
+    }
+
+    /// These structures for a world of woods: its oak is the larger one of the woods
+    /// ([`FOREST_OAK`]), under the oak's own name. So whoever draws "the oak" draws the
+    /// one that grows there. Every other structure with crowns is a kind of tree beside
+    /// it: the oak first, the rest by name.
+    pub fn in_a_wood(mut self) -> Self {
+        let Some(mut oak) = self.by_name.remove(FOREST_OAK) else {
+            return self;
+        };
+        oak.name = "cubara:oak".to_string();
+        let own = oak.name.clone();
+        self.by_name.insert(own.clone(), oak);
+        let others = self.by_name.values().filter(|def| def.name != own);
+        let others = others.filter(|def| !def.canopy.crowns.is_empty());
+        let mut kinds: Vec<String> = others.map(|def| def.name.clone()).collect();
+        kinds.sort_unstable();
+        kinds.insert(0, own);
+        let species: Vec<_> = kinds.iter().map(|k| self.by_name[k].species()).collect();
+        self.woods = Crowns::of(&species).map(Arc::new);
+        self.kinds = kinds;
+        self
+    }
+
+    /// The kinds of tree of a world of woods, each its structure, in the order of
+    /// [`Crown::kind`](crate::Crown::kind); none for any other world.
+    pub fn kinds(&self) -> impl Iterator<Item = &StructureDef> {
+        self.kinds.iter().map(|name| &self.by_name[name])
+    }
+
+    /// The crowns of the trees of a world of woods; `None` for any other.
+    pub fn woods(&self) -> Option<&Arc<Crowns>> {
+        self.woods.as_ref()
     }
 }
 
@@ -214,12 +310,15 @@ mod tests {
                 trunk: TrunkDef {
                     block: "cubara:oak_log".to_string(),
                     height,
+                    width: 1,
+                    bough: None,
                 },
                 canopy: CanopyDef {
                     block: "cubara:oak_leaves".to_string(),
                     radius: 2,
+                    crowns: Vec::new(),
                 },
-                grows_on: "cubara:grass".to_string(),
+                grows_on: vec!["cubara:grass".to_string()],
                 density,
                 leaf_reach: DEFAULT_LEAF_REACH,
             },
@@ -236,13 +335,27 @@ mod tests {
 
         assert_eq!(oak.trunk.block, "cubara:oak_log");
         assert_eq!(oak.canopy.block, "cubara:oak_leaves");
-        assert_eq!(oak.grows_on, "cubara:grass");
+        assert!(oak.grows_on.iter().any(|b| b == "cubara:grass"));
         assert!(oak.canopy.radius >= 1, "a canopy of nothing is not a tree");
         assert!(
             oak.trunk.height.0 > oak.canopy.radius,
             "the trunk must be taller than the canopy is wide, or the leaves \
              sit on the ground"
         );
+    }
+
+    /// The oak of a wood says of itself what its crowns are: how high and how far it
+    /// reaches is asked of the structure too (`WorldGen::highest_generated_over`).
+    #[test]
+    fn the_oak_of_a_wood_is_as_large_as_its_crowns() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/structures");
+        let r = StructureRegistry::load(&dir).expect("assets/structures must load");
+        assert!(r.woods().is_none(), "the game has no woods yet");
+        let r = r.in_a_wood();
+        let (oak, crowns) = (r.get("cubara:oak").expect("an oak"), r.woods());
+        let crowns = crowns.expect("the crowns of a wood");
+        let (trunks, reach, _) = crowns.bounds_of(0);
+        assert_eq!((oak.trunk.height, oak.canopy.radius), (trunks, reach));
     }
 
     #[test]
@@ -253,6 +366,16 @@ mod tests {
         let err = StructureRegistry::from_defs(vec![def("cubara:oak", 0, (4, 6))])
             .expect_err("density 0 must not load");
         assert!(matches!(err, StructureError::ZeroDensity { .. }), "{err}");
+    }
+
+    #[test]
+    fn a_tree_names_one_to_twelve_grounds() {
+        for (count, loads) in [(0, false), (1, true), (12, true), (13, false)] {
+            let mut oak = def("cubara:oak", 12, (4, 6));
+            oak.1.grows_on = vec!["cubara:grass".to_string(); count];
+            let got = StructureRegistry::from_defs(vec![oak]);
+            assert_eq!(got.is_ok(), loads, "{count} grounds");
+        }
     }
 
     #[test]

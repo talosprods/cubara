@@ -55,6 +55,7 @@ fn oak_shapes() -> TreeShapes {
     TreeShapes {
         heights: 4..=6,
         canopy_radius: 2,
+        crowns: None,
     }
 }
 
@@ -66,6 +67,8 @@ fn tree(base: [i32; 3]) -> TreePlacement {
         morph: 0,
         rise: 0,
         drop: 0,
+        boxes: false,
+        look: Default::default(),
     }
 }
 
@@ -208,6 +211,7 @@ fn a_canopy_above_the_frustum_line_still_contributes_even_though_the_ground_does
     let shapes = TreeShapes {
         heights: 199..=199,
         canopy_radius: 3,
+        crowns: None,
     };
     assert_eq!(shapes.local_bounds().1.y, 200.0);
     let tree_position = TreePlacement {
@@ -216,6 +220,8 @@ fn a_canopy_above_the_frustum_line_still_contributes_even_though_the_ground_does
         morph: 0,
         rise: 0,
         drop: 0,
+        boxes: false,
+        look: Default::default(),
     };
 
     let mut arena = TreeArena::new(shapes, cubara_render::anchor::ORIGIN);
@@ -271,6 +277,7 @@ fn a_canopy_across_the_frustums_side_contributes_though_its_ground_is_outside() 
     let shapes = TreeShapes {
         heights: 5..=5,
         canopy_radius: 40,
+        crowns: None,
     };
     assert_eq!(shapes.local_bounds().0.z, -40.0);
     let mut arena = TreeArena::new(shapes, cubara_render::anchor::ORIGIN);
@@ -317,6 +324,8 @@ fn a_row(arena: &mut TreeArena, nodes: i32, model: TreeModel) -> u32 {
                     morph: 0,
                     rise: 0,
                     drop: 0,
+                    boxes: false,
+                    look: Default::default(),
                 })
                 .collect(),
             Aabb::new(glam::vec3(0.0, -5.0, -5.0), glam::vec3(10.0, 5.0, 5.0)),

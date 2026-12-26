@@ -1,0 +1,10 @@
+Recipe(
+    name:    "cubara:jungle_plank",
+    pattern: [
+        "L",
+    ],
+    key: {
+        'L': "cubara:jungle_log",
+    },
+    output: (item: "cubara:jungle_plank", count: 4),
+)

@@ -7,7 +7,7 @@ Recipe(
         "P",
     ],
     key: {
-        'P': "cubara:plank",
+        'P': "cubara:planks",
     },
     output: (item: "cubara:stick", count: 4),
 )
