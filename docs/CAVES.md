@@ -191,6 +191,8 @@ next leave no way round.
   slits, 120 of the 169 mouths of one canyon. With 1 those become holes, but where a passage runs just under the slope its roof is single blocks that hang in
   the air. (Set 3, from one spot.) An open column is a pit: its top is the passage's floor, for every level of detail (§8.6).
   In the land's own ground, a canyon's grown terraces among it, the roof is 8 as everywhere, and so it is where a wall runs on under water.
+  Where the wall stands at the river of the canyon's own floor (§12.21.13) it holds that river back: its first four blocks are closed up to the river's
+  level, and from there a block lower for each farther in. So a passage whose floor lies lower comes out over the water, and one walks down into it.
 - **A sinkhole** is a place where the land has sunk onto a cave (`worldgen/sinkholes.rs`). No hole is cut in it. The ground itself lies lower there, with
   its grass on it, and in the bare rock of its wall the cave opens by the rule above. So whatever reads the ground of a column reads a sinkhole,
   at every level of detail, and nothing had to learn what one is.
@@ -205,7 +207,7 @@ next leave no way round.
     other end. No shaft and no great hall is there. The slope lies across from that passage, so that who comes down looks in, or it is turned from there by 30 degrees:
     whichever way the land lies best, the lower at its end the better. It lies well where the land at the end of the slope is at most 17 over the floor and no more than 8 under it, and
     the two sides of the mouth are as high as each other within 4 blocks. On a hillside that falls to one side the same shape is a scar.
-  - None where the slope could not be walked, where water is near (64 blocks), on a canyon's own ground, where the floor would lie under the sea's level, or where the
+  - None where the slope could not be walked, where water is near (64 blocks), in a canyon, on its floors no more than on its walls, where the floor would lie under the sea's level, or where the
     land would sink by more than `DISTANT_CAVE_DEPTH` (24), which is what the far land allows for. Of nodes beside each other that are all fit, the one with the lowest
     number has it. So no two meet.
   - That makes about two a square kilometre of land, as many round each of the four eyes of the gate [M]: 1.9 to 2.3, and 2.45 on the tests' land.
@@ -309,7 +311,7 @@ cuts the two highest storeys off in every valley, so the chance went up from 0.3
 | **How long a cave is**, walking every passage once at 5 blocks a second | On the main levels a quarter of all passage lies in caves under 370 blocks (a minute), half under 1,160 (4 minutes), a quarter over 4,200 (14 minutes), a tenth over 10,300 (34 minutes). The longest in 64 km²: 29 km. (In step 1, on the land of before: 360, 1,030, 3,200, 7,700 and 26 km) |
 | **For who climbs down shafts** | Nearly all of it is one cave. One place in four that can have a shaft has one (`SHAFTS`), and that joins every storey to the next. Fewer of them keep the caves apart for him too: at one in 16 half of the passage lies in caves under 2.3 km and a tenth over 25 [M, no land over it]. Stepping off the edge kills him: a fall of 32 blocks |
 | **In the deep** | Half of the passage lies in pieces under 420 blocks, a tenth in caves over 3,900. Short lone passages, found by digging |
-| **Dead ends, rooms, loops** | Of the nodes on the main levels that have a passage 44% are dead ends, 38% lead on, and at 18% three or four ways meet in a room. 34% of all passage lies in a cave with a loop |
+| **Dead ends, rooms, loops** | Of the nodes on the main levels that have a passage 44% are dead ends, 38% lead on, and at 18% three or four ways meet in a room. 34% of all passage lies in a cave with a loop (counted before the mountains of #357: their valleys lie deeper and cut more caves in two, 26% on five lands against 29% on the same five without them) |
 | **Seeing ahead** | A crack bends every 33 blocks. At half of the places in a gallery one sees no farther on than 27 blocks, at one in ten over 52, and nowhere more than 127 |
 | **Ways in** | The mouths of a canyon's wall (15 a kilometre of wall, §10 step 2) and two sinkholes a square kilometre of land (1.9 to 2.3 round the four eyes of the gate, 2.45 on the tests' land). Each leads on under the ground for a hundred blocks and more |
 | **Where he must dig** | Inside a system: only where the roof cuts a gallery short under rising ground. Between systems: always. From a dead end, 100 blocks on along the same line stands the next node, and three times in four it has a cave [C] |
@@ -514,7 +516,7 @@ Not asked: waterfalls under the ground, water that rises to a level, a current t
 - A storey is one height, so the mouths in a wall lie in rows. Few passages reach a wall, so what he sees is a mouth here and there (set 3).
   A passage comes out of bare rock as high as it is (§4.6).
 - `V` goes through the canyons' ground rule: lifted land has its main levels under its own ground, and the squares on the river keep the
-  river's level. A wall 390 high shows the plateau's levels high up and the river's low down, with the thin deep of the plateau between.
+  river's level, whatever floor the canyon has (§12.21.13). A wall 390 high shows the plateau's levels high up and the river's low down, with the thin deep of the plateau between.
 - **A canyon stays an obstacle.** A mouth is a hole in a wall: he climbs or builds to it, or walks in from the terrace beside it. No piece is made to join rim and floor. A chain of
   ramps and shafts down ten storeys of the deep is possible and rare [E]; `the_ways_up_a_canyon_through_its_caves` walks
   the test canyons block by block, into every mouth and out of every other (step 5). Along 68 km of the narrow one's wall and 54 km

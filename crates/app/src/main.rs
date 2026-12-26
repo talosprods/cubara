@@ -18,6 +18,7 @@
 
 mod arena_capacity;
 mod bench;
+mod biomes;
 mod caps;
 mod capture;
 mod clipboard;
@@ -44,7 +45,6 @@ mod game;
 #[cfg(test)]
 #[path = "../../render/tests/common/gpu_lifecycle.rs"]
 mod gpu_lifecycle;
-mod lands;
 #[cfg(test)]
 mod late_cover;
 mod late_nodes;
@@ -135,8 +135,8 @@ struct App {
     far: Option<far_streaming::FarStreaming>,
     /// Where the world and the settings live (`--world`, else the standard).
     paths: paths::SavePaths,
-    /// `--biomes wood`: the world hosted here is under one giant forest (`lands.rs`).
-    wood: bool,
+    /// `--biomes`: which land the world hosted here has (`biomes.rs`).
+    biomes: biomes::Biomes,
     /// This PC's settings (`settings.rs`), read when the window opens.
     settings: settings::Settings,
     /// The options screen is open, over the pause menu.
@@ -743,7 +743,7 @@ impl ApplicationHandler for App {
             window_use == present::WindowUse::Play,
             arena_capacity::capacity_for(rings.schedule(), streaming::VERTICAL_LOD_SQUASH),
             &cubara_render::materials::Palette {
-                wood: self.wood,
+                wood: self.biomes.has_woods(),
                 ..Default::default()
             },
         );
@@ -797,7 +797,7 @@ impl ApplicationHandler for App {
                 self.game.load();
             }
         }
-        let structures = lands::structures(self.wood);
+        let structures = biomes::structures(self.biomes.has_woods());
         let ores = load_ore_registry();
         // Every background pool's size, decided once (issue #454).
         let threads = threads::ThreadBudget::of_this_machine();
@@ -814,8 +814,7 @@ impl ApplicationHandler for App {
         .with_light(self.light);
         self.game.light_by(streaming.land());
         let mut far = far_streaming::FarStreaming::new(
-            self.game.world().seed(),
-            Arc::clone(self.game.world().maps()),
+            self.game.world().worldgen(),
             self.settings.far,
             threads,
         )
@@ -1184,9 +1183,9 @@ impl ApplicationHandler for App {
                 if let Some(far) = self.far.as_mut() {
                     // Whatever changed the world -- New World, a load, a join --
                     // changed its seed, and the far terrain follows the seed.
-                    let seed = self.game.world().seed();
-                    if far.seed() != seed {
-                        far.reset(seed, Arc::clone(self.game.world().maps()), renderer);
+                    let world = self.game.world().worldgen();
+                    if far.seed() != world.seed() {
+                        far.reset(world, renderer);
                         if let Some(w) = self.frame_watch.as_mut() {
                             w.settle();
                         }
@@ -1438,6 +1437,15 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // `--biomes off|wood|on` (`biomes.rs`).
+    let biomes = biomes::asked_for(&args).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
+    if biomes == biomes::Biomes::On && args.iter().any(|a| a == "--bench") {
+        eprintln!("--biomes on goes with --screenshot and with a window, not with --bench");
+        std::process::exit(2);
+    }
 
     // The dedicated server: `cubara server [options]`.
     //
@@ -1581,20 +1589,6 @@ fn main() {
             Some("off") => false,
             _ => {
                 eprintln!("--far-trees needs off or on");
-                std::process::exit(2);
-            }
-        },
-    };
-    // `--biomes wood` (docs/BIOMES.md step 1): the land under one giant forest, for a
-    // screenshot from an eye, the benches and a window on a world of its own
-    // (`--world`). Off, the game is what it is without it.
-    let wood = match args.iter().position(|a| a == "--biomes") {
-        None => false,
-        Some(i) => match args.get(i + 1).map(String::as_str) {
-            Some("wood") => true,
-            Some("off") => false,
-            _ => {
-                eprintln!("--biomes needs wood or off");
                 std::process::exit(2);
             }
         },
@@ -2114,7 +2108,7 @@ fn main() {
                     .then_some(far_streaming::FarQuality::High)),
                 far_quad_scale,
                 far_trees,
-                wood,
+                wood: biomes.has_woods(),
                 // Without `--far` too: the near ground the game draws.
                 rings: ring_schedule::Rings::at(far_streaming::FarQuality::High, rings),
                 hour,
@@ -2159,10 +2153,26 @@ fn main() {
             eprintln!("--stand and --eye both place the eye: give one of them");
             std::process::exit(2);
         }
+        // `--canyon-floor drawn|river|green|dry`: one kind of floor in every canyon,
+        // for the owner to judge. A shot from an eye only, and refused rather than
+        // defaulted, as above.
+        let floors = args.iter().any(|a| a == "--canyon-floor").then(|| {
+            value("--canyon-floor")
+                .and_then(screenshot::parse_floors)
+                .unwrap_or_else(|| {
+                    eprintln!("--canyon-floor needs drawn, river, green or dry");
+                    std::process::exit(2);
+                })
+        });
+        if floors.is_some() && stand.is_none() && !args.iter().any(|a| a == "--eye") {
+            eprintln!("--canyon-floor needs an eye: give --eye X,Y,Z or --stand X,Z");
+            std::process::exit(2);
+        }
+        let floors = floors.unwrap_or_default();
         let eye = match stand {
             Some((x, z)) => {
-                let gen = cubara_world::WorldGen::new(cubara_world::World::new().seed());
-                let eye = screenshot::standing_eye(&gen, x, z);
+                let world = biomes::world(screenshot::world_with(floors), biomes);
+                let eye = screenshot::standing_eye(world.worldgen(), x, z);
                 log::info!("--stand {x},{z}: the eye at {eye:?}");
                 Some(eye)
             }
@@ -2186,7 +2196,7 @@ fn main() {
                         std::process::exit(2);
                     })
             }),
-            wood,
+            wood: biomes.has_woods(),
         };
         if palette.soil.is_some() && eye.is_none() {
             eprintln!("--dirt-color needs an eye: give --eye X,Y,Z or --stand X,Z");
@@ -2205,6 +2215,7 @@ fn main() {
                 .unwrap_or((1920, 1080)),
             far_quad_scale,
             far_trees,
+            floors,
             palette,
             water_look,
             light,
@@ -2214,7 +2225,7 @@ fn main() {
         // --menu "line one\nline two"`, `\n` unescaped since a shell arg
         // can't carry a real newline).
         let menu = value("--menu").map(|m| m.replace("\\n", "\n"));
-        screenshot::run(path, view, menu, &paths, &hours);
+        screenshot::run(path, view, menu, &paths, &hours, biomes);
         return;
     }
 
@@ -2234,18 +2245,23 @@ fn main() {
             }
         });
 
-    // The game's own saves never open with a land that is only being tried.
-    if wood && (connect_to.is_some() || paths == paths::SavePaths::standard()) {
-        eprintln!("--biomes wood in a window needs --world <dir>, and a world of its own");
+    // The window keeps what it plays: a land that is only being tried never in the
+    // owner's own world, and a world joined is its server's.
+    let its_own = connect_to.is_none() && present::refuse_owners_world(&paths).is_ok();
+    if biomes != biomes::Biomes::Off && !its_own {
+        eprintln!("--biomes in a window needs --world <dir>: a test's own world");
         std::process::exit(2);
     }
 
     let mut app = App {
         _profiler: Profiler::init(),
         connect_to,
-        game: Game::with_paths(paths.clone()),
+        game: Game::over(
+            paths.clone(),
+            cubara_server::Server::over(biomes::world(cubara_world::World::new(), biomes)),
+        ),
         paths,
-        wood,
+        biomes,
         bench,
         no_tune,
         far_quad_scale,
@@ -2266,9 +2282,6 @@ fn main() {
         hour: day::Hour::of_flags(hour.map(|m| m.days), day_seconds, window_walk),
         ..App::default()
     };
-    if wood {
-        app.game.grow_woods(lands::forest());
-    }
     // A benchmark is not somebody's game: it keeps nothing.
     if app.bench.is_some() {
         app.game.no_autosave();

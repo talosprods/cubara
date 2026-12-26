@@ -216,7 +216,9 @@ fn vs_main(in: VsIn) -> WaterOut {
     let origin = node_origins[vertex_node_index(in)];
     let face = vertex_face(in);
     let at = seen(in, origin, water_pos(in, origin));
-    let hour = water_light(face);
+    // Towards the join a side of it takes the light of its surface, as the far
+    // terrain's water has: there a river's step is no wall but a line across it.
+    let hour = mix(water_light(face), water_light(FACE_UP), at.toward_join);
     let light = seen_light(at.sky, hour);
     // A lamp's light on it (`lamp.wgsl`; word 1, as a block's face has it), at
     // each corner of its own: a pond beside a fire grows lighter toward it as

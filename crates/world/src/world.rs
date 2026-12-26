@@ -370,6 +370,13 @@ impl World {
         Self::with_worldgen(WorldGen::with_maps(seed, maps))
     }
 
+    /// **This land as nobody has touched it**, over the same maps and with all that its
+    /// generator is switched to ([`WorldGen::fresh`]): a client's copy of its
+    /// server's world, which hears of the edits one by one.
+    pub fn untouched(&self) -> Self {
+        Self::with_worldgen(self.terrain.worldgen.fresh())
+    }
+
     /// The land of the picture tests with the game's caves
     /// ([`WorldGen::with_cracks`]).
     #[cfg(feature = "test-land")]
@@ -378,17 +385,20 @@ impl World {
         self
     }
 
-    /// The land of the picture tests under woods ([`WorldGen::with_wood`]).
-    #[cfg(feature = "test-land")]
-    pub fn with_wood(mut self, wood: crate::worldgen::wood::Wood) -> Self {
-        self.terrain.worldgen = self.terrain.worldgen.with_wood(wood);
+    /// This world **with the biomes** ([`WorldGen::with_biomes`]). Asked where
+    /// a world is made, as [`with_cracks`](Self::with_cracks) is.
+    pub fn with_biomes(mut self, surfaces: Arc<crate::biome::Surfaces>) -> Self {
+        debug_assert_eq!(self.edit_count(), 0, "a world with edits keeps its ground");
+        self.terrain.worldgen = self.terrain.worldgen.with_biomes(surfaces);
         self
     }
 
-    /// This world's land with woods on it (`docs/BIOMES.md` step 1, `--biomes wood`),
-    /// and none of its edits: asked before anybody plays on it.
-    pub fn in_a_wood(&self, wood: crate::worldgen::wood::Wood) -> Self {
-        Self::with_maps(self.seed(), self.maps().with_wood(wood))
+    /// This world **under woods** ([`WorldGen::with_wood`]), asked where a world is
+    /// made too.
+    pub fn with_wood(mut self, wood: crate::worldgen::wood::Wood) -> Self {
+        debug_assert_eq!(self.edit_count(), 0, "a world with edits keeps its trees");
+        self.terrain.worldgen = self.terrain.worldgen.with_wood(wood);
+        self
     }
 
     fn with_worldgen(worldgen: WorldGen) -> Self {
@@ -727,8 +737,9 @@ impl WorldSnapshot {
         self.worldgen.column(x, z)
     }
 
-    /// The generator of this world's land.
-    pub fn generator(&self) -> &WorldGen {
+    /// The generator of this world's land. Another reader of it takes
+    /// [`WorldGen::fresh`].
+    pub fn worldgen(&self) -> &WorldGen {
         &self.worldgen
     }
 
@@ -1184,6 +1195,18 @@ impl WorldSnapshot {
             return false;
         }
         !self.is_edited(node)
+    }
+
+    /// **The highest block that water may stand at** in the space of `node`, of level 0, and
+    /// one block round it: over it there is none, whatever else there is, and nobody has to
+    /// look. No bound where a player has changed something there, or where this world is not
+    /// `node`'s own ([`over_ground`](Self::over_ground)).
+    pub(crate) fn highest_water_beside(&self, node: NodeKey) -> i32 {
+        let (o, size) = (node.world_origin(), Chunk::SIZE as i32);
+        if (self.edits).any_in_box(o.map(|v| v - 1), o.map(|v| v + size + 1)) {
+            return i32::MAX;
+        }
+        self.worldgen.water_bound()
     }
 
     /// Whether anything in the space of `node` is not as the generator made it.
@@ -1651,6 +1674,7 @@ mod tests {
             stone: BlockId::STONE,
             rock: TerrainBlocks::plain_rock(BlockId::STONE),
             ore: TerrainBlocks::plain_rock(BlockId::STONE),
+            loose: TerrainBlocks::no_loose(BlockId::STONE),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
@@ -1730,6 +1754,7 @@ mod tests {
             grass: stone,
             rock: TerrainBlocks::plain_rock(stone),
             ore: TerrainBlocks::plain_rock(stone),
+            loose: TerrainBlocks::no_loose(stone),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             soil: stone,
@@ -1743,7 +1768,7 @@ mod tests {
         // soil and steps, and solid ones: a box wholly under the ground pins
         // only caves.
         // The chunk row the surface at the origin lies in.
-        const MIDDLE_LAYER: i32 = 14;
+        const MIDDLE_LAYER: i32 = 12;
         let ground = world.surface_height(0, 0);
         assert_eq!(
             ground.div_euclid(16),
@@ -1772,16 +1797,14 @@ mod tests {
         println!(
             "{chunks} chunks, {tris} tris; {with_sky} with air, {solid} solid, surface {ground}"
         );
-        // 75 chunks in the box: 36 are all air (not counted), 38 hold ground
-        // under open sky and 1 is solid. (On the land of world version 9, #569:
-        // the origin stands at 226 on a slope. Before it: 35, 32 and 8, with
-        // 40 chunks and 11,844 triangles, round a surface in layer 8.)
-        //
-        // On that land with the caves along cracks (world version 16, #535): 33 with air
-        // and 6 solid, and 12,404 triangles for 15,370. Five chunks more are solid: the
-        // only air in them was that of the caves of before.
-        assert_eq!((with_sky, solid), (33, 6));
-        assert_eq!((chunks, tris), (39, 12404));
+        // 75 chunks in the box: 24 are all air (not counted), 31 hold ground
+        // under open sky and 20 are solid. (On the steep land of world version
+        // 18, #357: the origin stands at 198, and no cave opens round it. On the
+        // land of version 9, #569, with the caves along cracks of version 16,
+        // #535: 36, 33 and 6, with 39 chunks and 12,404 triangles, round a
+        // surface at 226.)
+        assert_eq!((with_sky, solid), (31, 20));
+        assert_eq!((chunks, tris), (51, 7482));
     }
 
     #[test]
@@ -1806,6 +1829,7 @@ mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
@@ -2327,6 +2351,7 @@ mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
@@ -2515,6 +2540,7 @@ mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),

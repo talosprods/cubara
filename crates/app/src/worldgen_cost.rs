@@ -809,7 +809,7 @@ const WOOD_PATCHES: i32 = 3;
 pub fn wood_run(eye: [f32; 3]) -> WoodReport {
     let layer_of = |_: &str| 0;
     let sides = [false, true].map(|wood| {
-        let structures = crate::lands::structures(wood);
+        let structures = crate::biomes::structures(wood);
         let mut registry = cubara_render::load_registry();
         if wood {
             registry = registry.with_leaf_shades(cubara_render::WOOD_LEAVES);
@@ -817,7 +817,7 @@ pub fn wood_run(eye: [f32; 3]) -> WoodReport {
         let blocks = TerrainBlocks::from_registry(&registry)
             .with_oak(&structures, &registry)
             .with_ores(&crate::game::load_ore_registry(), &registry);
-        (crate::lands::new_world(wood), registry, blocks)
+        (crate::biomes::world_of_the_bench(wood), registry, blocks)
     });
     let (x, z) = (eye[0] as i32, eye[2] as i32);
     let around = |n: i32| (0..n * n).map(move |k| [k % n - n / 2, k / n - n / 2]);
@@ -871,7 +871,7 @@ pub fn wood_run(eye: [f32; 3]) -> WoodReport {
             };
             clocked(&|| {
                 for &key in &keys {
-                    std::hint::black_box(far::generate_with(world.generator(), key, Some(trees)));
+                    std::hint::black_box(far::generate_with(world.worldgen(), key, Some(trees)));
                 }
             })
         });

@@ -101,7 +101,7 @@ pub struct View {
     /// Whether the far terrain draws the world's trees (issue #433 item 1):
     /// yes, unless `--far-trees off` asks for the same commit's bare ground.
     pub far_trees: bool,
-    /// `--biomes wood`: the land under one giant forest (`lands.rs`).
+    /// `--biomes wood`: the land under one giant forest (`biomes.rs`).
     pub wood: bool,
     /// The voxel rings the region is selected by: the game's, or
     /// `--ring-schedule`'s (issue #492), cut off at the radius measured
@@ -343,7 +343,7 @@ pub fn run(
     // Meshing happens through `cubara_world::mesh` (this crate is the one place
     // allowed to depend on both `cubara-render` and `cubara-world`,
     // `ARCHITECTURE.md` §1) and hands the renderer already-built geometry.
-    let world = crate::lands::new_world(view.wood);
+    let world = crate::biomes::world_of_the_bench(view.wood);
     let palette = cubara_render::materials::Palette {
         wood: view.wood,
         ..Default::default()
@@ -518,14 +518,7 @@ pub fn run(
                 .with_oak(&mesh_assets.structures, &mesh_assets.registry);
             let with_trees =
                 crate::far_trees::with_trees(tree_blocks, &view, height).filter(|_| far_trees_on);
-            let patches = cubara_world::far::build_with(
-                &cubara_world::WorldGen::with_maps(
-                    world.seed(),
-                    std::sync::Arc::clone(world.maps()),
-                ),
-                &view,
-                with_trees,
-            );
+            let patches = cubara_world::far::build_with(world.worldgen(), &view, with_trees);
             log::info!(
                 "far terrain: {} patches, built in {:.2} s (single thread)",
                 patches.len(),
@@ -549,8 +542,8 @@ pub fn run(
                 patches.len(),
                 "the far terrain did not fit -- the bench would measure a view with parts missing"
             );
-            let params =
-                crate::far_streaming::to_far_params(hole, crate::far_streaming::far_materials());
+            let materials = crate::biomes::far_materials(world.worldgen(), &palette);
+            let params = crate::far_streaming::to_far_params(hole, materials);
             terrain.set_params(&queue, params);
             let mut on_it = cubara_render::load_far_trees(&device, &queue, &mesh_assets, anchor);
             for (id, p) in patches.iter().enumerate() {
@@ -559,7 +552,7 @@ pub fn run(
             on_it.set_hole(params.hole);
             let tint = far_trees_on.then(|| {
                 cubara_render::FarTreeTint::new(
-                    &cubara_world::far_trees::density_in(world.generator(), tree_blocks),
+                    &cubara_world::far_trees::density_in(world.worldgen(), tree_blocks),
                     on_it.stand_ins(),
                 )
             });
@@ -1112,10 +1105,10 @@ pub const WOOD_QUALITY: crate::far_streaming::FarQuality = crate::far_streaming:
 
 /// The wood eye (`cubara_world::eyes::wood_eye`): over a forest that fills the view.
 pub fn wood_eye() -> GateEye {
-    let world = crate::lands::new_world(true);
+    let world = crate::biomes::world_of_the_bench(true);
     GateEye {
         name: "wood",
-        eye: cubara_world::eyes::wood_eye(world.generator()).expect("a wood"),
+        eye: cubara_world::eyes::wood_eye(world.worldgen()).expect("a wood"),
         must_see: true,
     }
 }
@@ -1671,13 +1664,16 @@ mod tests {
         use cubara_world::eyes::{Landscape, Spot};
         let spot = |x, z, surface| Spot { x, z, surface };
         let recorded = Landscape {
-            // World version 9 (#569, the decided land): the range of the gate
-            // seed stands elsewhere and higher, and the rules found these.
-            peak: spot(-15936, -2688, 1100),
-            second_peak: spot(-16320, -6080, 1068),
-            valley: spot(-11783, -6648, 511),
-            pass: spot(-16000, -2624, 1073),
-            flight_y: 3000,
+            // World version 18 (#357, the land with mountains): summits stand
+            // alone and higher than the range did (1,100 at the most before),
+            // and the flight eye 1,500 over the highest sample. The pass, the
+            // highest sample on the way between two such summits, is the first
+            // one down from the highest.
+            peak: spot(5760, 6861, 1586),
+            second_peak: spot(-7040, 5120, 1447),
+            valley: spot(7788, 2816, 201),
+            pass: spot(5824, 6784, 1513),
+            flight_y: 3077,
         };
         let (eyes, found) = landscape_eyes();
         assert_eq!(found, recorded, "the rules moved: record the new points");
@@ -1700,7 +1696,7 @@ mod tests {
                 ]
             );
         }
-        assert_eq!(eyes[3].eye, [0.5, 3000.0, 0.5]);
+        assert_eq!(eyes[3].eye, [0.5, 3077.0, 0.5]);
     }
 
     /// `--old-eyes` keeps the three fixed points every row before #349

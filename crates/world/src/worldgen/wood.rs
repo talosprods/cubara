@@ -28,6 +28,13 @@ const STEP: i32 = 2;
 /// design's levers, which has them from level 1 on); from this level on fewer.
 const FEWER_BOXES_FROM: u32 = 2;
 
+/// Whether ground of this cover carries a wood: the land's own, and the lush floor of a
+/// canyon. A ledge in a canyon's wall is rock with grass on it, and nothing grows on what
+/// lies loose on its floor.
+pub(super) fn grows_on(cover: Cover) -> bool {
+    matches!(cover, Cover::Land | Cover::Lush)
+}
+
 /// The woods of a world (`docs/BIOMES.md` step 1: one forest of oaks over the whole
 /// land): how many trees stand, and how they are shaped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -287,7 +294,7 @@ impl WorldGen {
     /// Whether a wood stands at the column: thick enough to be one, on ground that
     /// carries trees.
     pub fn is_wooded(&self, x: i32, z: i32) -> bool {
-        self.wooded(x, z) >= WOOD_FROM && self.wears_its_surface(&self.column(x, z))
+        self.wooded(x, z) >= WOOD_FROM && self.carries_a_wood(&self.column(x, z))
     }
 
     /// [`wooded`](Self::wooded) of a whole square: asked at its middle.
@@ -384,7 +391,7 @@ impl WorldGen {
     }
 
     /// The height of the column's ground where a tree of the wood may stand on it: dry
-    /// ground that wears its surface block, no cave under it, no step beside it.
+    /// ground that [carries one](grows_on), no cave under it, no step beside it.
     fn carries_a_tree(&self, x: i32, z: i32) -> Option<i32> {
         let own = self.ground_at(x, z);
         let surface = own.surface;
@@ -392,7 +399,7 @@ impl WorldGen {
         (!own.sunk
             && !own.in_a_river()
             && own.water.is_none()
-            && self.layer_at(surface, own.cover, false, surface) == GroundLayer::Surface
+            && grows_on(own.cover)
             && level(1, 0)
             && level(-1, 0)
             && level(0, 1)

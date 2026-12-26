@@ -83,6 +83,9 @@ pub struct ClimbGraph<'a> {
     pub z0: i64,
     pub diagonal: &'a [u8],
     pub costs: &'a Costs,
+    /// How high a mountain's own form carries each node, 1/256 block
+    /// ([`Steepness::lift`](super::steepness::Steepness::lift)); empty where nothing does.
+    pub lift: &'a [i32],
     /// What the parent's lines gave (see `Seeds`).
     pub seed_dir: &'a [u8],
     pub seed_area: &'a [i64],
@@ -113,6 +116,10 @@ pub fn climb<R: Rise>(
     let n = g.n;
     let nn = n * n;
     let sc = &g.costs.shore_cost;
+    // What a mountain's own form adds to a step: all it rises, whatever the rock, and
+    // nothing back on the way down, so that a river runs down it.
+    let lift = |v: usize| g.lift.get(v).map_or(0, |&l| i64::from(l));
+    let rises = |from: usize, to: usize| (lift(to) - lift(from)).max(0);
     let (mut key, mut dn, mut done, mut ord) = (
         vec![NO_KEY; nn],
         vec![NO_DIR; nn],
@@ -135,7 +142,8 @@ pub fn climb<R: Rise>(
                 );
             }
         } else if sc[v].is_finite() {
-            key[v] = (rise.start_at_sea(v, (sc[v] * factor[v] * 256.0) as i64) << KEY_SHIFT)
+            key[v] = ((rise.start_at_sea(v, (sc[v] * factor[v] * 256.0) as i64) + lift(v))
+                << KEY_SHIFT)
                 + 1
                 + (g.costs.shore_frac[v] as f64 * g.spacing / 8.0) as i64;
             dn[v] = g.costs.shore_dir[v] | 128;
@@ -205,10 +213,12 @@ pub fn climb<R: Rise>(
                 v == q
             };
             let halves = if v_first { [w[0], w[1]] } else { [w[1], w[0]] };
-            let up = rise.up(v, u, k >> KEY_SHIFT, halves, factor[v].max(factor[u]));
+            let by_form = rises(v, u);
+            let up = rise.up(v, u, k >> KEY_SHIFT, halves, factor[v].max(factor[u])) + by_form;
             if flags[u] & flag::SEED != 0 {
-                // A river is never above the land beside it.
-                let z = if seed { up } else { k >> KEY_SHIFT };
+                // A river is never above the land beside it, but for what a mountain's form
+                // rises between the two.
+                let z = if seed { up } else { (k >> KEY_SHIFT) + by_form };
                 if key[u] >> KEY_SHIFT > z {
                     key[u] = (z << KEY_SHIFT) | (seed_key[u] & KEY_MASK);
                     heap.push(Reverse((key[u], u as u32)));
@@ -294,6 +304,7 @@ mod tests {
             z0: 0,
             diagonal: &diagonal,
             costs: &costs,
+            lift: &[],
             seed_dir: &seed_dir,
             seed_area: &seed_area,
         };

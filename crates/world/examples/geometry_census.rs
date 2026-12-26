@@ -94,7 +94,11 @@ fn main() {
         let blocks = [blocks, blocks.with_oak(&structures, &registry)];
         // (As the renderer meshes them: a tree's leaves in its own green.)
         let registry = registry.with_leaf_shades("cubara:oak_leaves");
-        wood_census([&world, &world.in_a_wood(wood)], &registry, blocks);
+        wood_census(
+            [&world, &world.untouched().with_wood(wood)],
+            &registry,
+            blocks,
+        );
         return;
     }
     if std::env::var_os("CENSUS_LIGHT").is_some() {
@@ -471,7 +475,7 @@ const SILHOUETTE: u64 = 110;
 
 /// What a wood costs (`docs/BIOMES.md` §8.3, §11): `worlds` without and with it.
 fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBlocks; 2]) {
-    let gen = worlds[1].generator();
+    let gen = worlds[1].worldgen();
     let wood = gen.wood().expect("a wood");
     let eye = cubara_world::eyes::wood_eye(gen).expect("a wood eye");
     let at = eye.map(f64::from);
@@ -617,7 +621,7 @@ fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBl
             let mut last = None;
             for _ in 0..3 {
                 let started = std::time::Instant::now();
-                last = Some(generate_with(worlds[on].generator(), key, with));
+                last = Some(generate_with(worlds[on].worldgen(), key, with));
                 ms = ms.min(started.elapsed().as_secs_f64() * 1e3);
             }
             let patch = last.expect("three rounds");

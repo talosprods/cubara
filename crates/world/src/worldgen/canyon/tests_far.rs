@@ -197,14 +197,15 @@ fn a_far_quad_reads_the_walls_where_its_canyon_is_half_a_quad_across() {
                         let g = f.g(xx, zz);
                         let lift = c.lift_at(xx, zz);
                         let mut wide = |px, pz| walls.winner_wide(px, pz, w);
-                        let (ground, cover) = ground_in(lift, Some(&walls), &mut wide, g, xx, zz);
+                        let shaped = ground_in(lift, Some(&walls), &mut wide, g, xx, zz);
+                        let (ground, cover) = (shaped.ground, shaped.cover);
                         assert_eq!(
                             far.surface_cover(xx, zz),
                             (SEA_LEVEL + ground.div_euclid(256), cover),
                             "{kind:?}: quad of {q} at {xx} {zz}"
                         );
                         let mut every = |px, pz| walls.winner(px, pz);
-                        let (all, _) = ground_in(lift, Some(&walls), &mut every, g, xx, zz);
+                        let all = ground_in(lift, Some(&walls), &mut every, g, xx, zz).ground;
                         count[n][match ground.cmp(&all) {
                             std::cmp::Ordering::Equal => 0,
                             std::cmp::Ordering::Greater => 1,

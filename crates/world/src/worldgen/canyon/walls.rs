@@ -22,6 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use super::floor::{self, Floor};
 use super::lift::{self, Course, Lifts};
 use super::Canyon;
 use crate::worldgen::hydro::{Hydro, Near};
@@ -29,7 +30,7 @@ use crate::worldgen::map::cache::RegionKey;
 use crate::worldgen::map::maps::{fold_mix, Maps, FOLD_LATTICE};
 use crate::worldgen::map::node::wet_state;
 use crate::worldgen::map::rivers::RiverNode;
-use crate::worldgen::map::rock::{fault_bend, FaultLine, Stack, FAULT_CELL};
+use crate::worldgen::map::rock::{fault_bend, faults_over, FaultLine, Stack, FAULT_CELL};
 use crate::worldgen::map::steepness::Steepness;
 use crate::worldgen::map::{REGION_NODES, SPACING};
 use crate::worldgen::Cover;
@@ -37,6 +38,11 @@ use crate::worldgen::Cover;
 /// The bank beside a channel, blocks: the floor of a line is its channel's half
 /// width and this (§12.20's bank).
 pub const BANK: f64 = 10.0;
+
+/// The narrowest ledge that wears grass, blocks. A narrower one is bare rock: as a
+/// green line along the lip of a cliff the owner found it odd (2026-12-24).
+/// PROVISIONAL.
+pub const GRASS_LEDGE: f64 = 8.0;
 
 /// The least area a line drains, in cells of 32 x 32 blocks, for it to keep its
 /// level and cut a canyon of its own: 30 km2, a river 4 blocks wide where it is
@@ -238,6 +244,7 @@ pub struct WallPiece {
 
 /// Part 3 of one canyon's record.
 #[derive(Debug, PartialEq)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Walls {
     /// The canyon's wall steepness, blocks a block (a plain wall in this pull
     /// request: `W(e) = s * e`).
@@ -270,6 +277,9 @@ pub struct Walls {
     /// The faults that can reach the lists' cells, in the order a place reads
     /// them (the rock's `fault`), each with its throw.
     faults: Vec<(FaultLine, f64)>,
+    /// What lies between the walls (§12.21.13), where the canyon has a floor of its
+    /// own.
+    floor: Option<Floor>,
 }
 
 /// A segment of a piece: from its point, by `(dx, dz)`, and `1 / (dx² + dz²)`
@@ -307,6 +317,12 @@ impl Walls {
             + self.widths.len() * 8
             + (self.start.len() + self.index.len() + self.tilt_at.len()) * 4
             + self.corners.len() * 8
+            + self.floor.as_ref().map_or(0, Floor::bytes)
+    }
+
+    /// The canyon's own floor, if it has one.
+    pub fn floor(&self) -> Option<&Floor> {
+        self.floor.as_ref()
     }
 
     /// The climb the walls take.
@@ -462,15 +478,24 @@ impl Walls {
         self.climb.stack.up_cliff(t, l.floor() as i64, self.cost(e))
     }
 
-    /// What a column whose ground is a wall of this record at `w` wears, at
-    /// tilt `t` (both 1/256 block; §12.21.2): bare rock where the wall climbs
-    /// `s * H >= 1` a block (45 degrees or more), grass on the rock where it
-    /// climbs less (a bench) and on a hard layer's top (a ledge).
-    pub fn cover(&self, w: i32, t: i64) -> Cover {
-        match self.climb.stack.wall_slope_at(i64::from(w) - t) {
+    /// What a column whose ground is a wall of this record at `w` wears, at tilt `t`,
+    /// where the wall climbs from a line at `l` (all 1/256 block; §12.21.2): bare rock
+    /// where the wall climbs `s * H >= 1` a block (45 degrees or more), grass on the rock
+    /// where it climbs less (a bench) and on a hard layer's top (a ledge) of at least
+    /// [`GRASS_LEDGE`].
+    pub fn cover(&self, w: i32, l: i64, t: i64) -> Cover {
+        let h = i64::from(w) - t;
+        match self.climb.stack.wall_slope_at(h) {
             Some(inv) if self.steep * 65_536.0 >= inv as f64 => Cover::Bare,
+            None if self.ledge_width(l - t, h) < GRASS_LEDGE => Cover::Bare,
             _ => Cover::Bench,
         }
+    }
+
+    /// How wide the ledge at height `h` is on a wall that climbs from `from` (both
+    /// 1/256 block, within the stack), blocks.
+    fn ledge_width(&self, from: i64, h: i64) -> f64 {
+        self.climb.stack.ledge_run(from, h) as f64 / (self.steep * 256.0)
     }
 
     /// The least a piece's key can be at `e` blocks beyond its widest floor,
@@ -638,25 +663,52 @@ impl Walls {
     /// canyons is `g` (1/256 block): `g + u` on the floor, else the higher of
     /// that and the wall (§12.21.2).
     pub fn term(&self, i: u32, g: i32, x: i32, z: i32, t: i64) -> i32 {
-        self.term_of(i, g, x, z, t).0
+        self.term_of(i, [g; 2], x, z, t).0
     }
 
-    /// [`term`](Self::term), and whether it is the land's own ground lifted by
-    /// `u` (on the floor, or where the wall stands under it) rather than the
-    /// wall: what the column wears then (§12.21.2, "What covers it").
-    pub fn term_of(&self, i: u32, g: i32, x: i32, z: i32, t: i64) -> (i32, bool) {
+    /// [`term`](Self::term), and the level of the line the wall there climbs from
+    /// (1/256 block), or `None` where the term is the land's own ground lifted by `u` (on
+    /// the floor, or where the wall stands under it): what the column wears comes from it
+    /// (§12.21.2, "What covers it"). Where the canyon has a floor of its own `own` is the
+    /// ground that floor makes of `g` (§12.21.13): only a line at the trunk's level stands
+    /// on it. A lifted line is a side canyon's and climbs from the land, or the trunk's
+    /// floor would come up inside it.
+    pub fn term_of(
+        &self,
+        i: u32,
+        [g, own]: [i32; 2],
+        x: i32,
+        z: i32,
+        t: i64,
+    ) -> (i32, Option<i64>) {
         #[cfg(test)]
         TERMS.with(|c| c.set(c.get() + 1));
         let n = self.near(i, f64::from(x), f64::from(z));
-        let land = (i64::from(g) + n.u.floor() as i64).min(i64::from(i32::MAX));
+        let from = if n.u > 0.0 { g } else { own };
+        let land = (i64::from(from) + n.u.floor() as i64).min(i64::from(i32::MAX));
         if n.d <= n.f {
-            return (land as i32, true);
+            return (land as i32, None);
         }
         let wall = self.wall(t, n.l, n.d - n.f);
         if wall <= land {
-            (land as i32, true)
+            (land as i32, None)
         } else {
-            (wall.min(i64::from(i32::MAX)) as i32, false)
+            (
+                wall.min(i64::from(i32::MAX)) as i32,
+                Some(n.l.floor() as i64),
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+impl Walls {
+    /// These walls over the valley's own ground: the canyon as it is without a floor of
+    /// its own.
+    pub(crate) fn bare(&self) -> Walls {
+        Walls {
+            floor: None,
+            ..self.clone()
         }
     }
 }
@@ -900,6 +952,9 @@ pub(crate) fn made(hydro: &Hydro, canyon: &Canyon, climb: Arc<Climb>) -> Made {
     walls.tilt_from(&every);
     // How wide its canyon is at each point, rim to rim (§12.21.5).
     walls.set_widths(|p| squares.width(p, canyon.steep));
+    walls.floor = canyon
+        .bottom
+        .and_then(|kind| floor::make(maps.seed(), canyon, kind, &courses, &lifts));
     Made {
         walls,
         every,
@@ -943,25 +998,6 @@ pub(super) fn tilt_of(corners: &[f64], faults: &[(FaultLine, f64)], x: i32, z: i
         }
     }
     ((fold + throw) * 256.0).floor() as i64
-}
-
-/// The faults that can throw the rock somewhere in `[lo, hi]`, blocks, in the order
-/// a place reads them, each with its throw.
-pub(super) fn faults_over(seed: u64, lo: [i32; 2], hi: [i32; 2]) -> Vec<(FaultLine, f64)> {
-    let fc = |v: i32| (f64::from(v) / FAULT_CELL).floor() as i64;
-    let mut faults = Vec::new();
-    // A column reads the lines of its own cell of faults and the eight round it,
-    // these in the order the rock's `fault` reads them.
-    for j in fc(lo[1]) - 1..=fc(hi[1]) + 1 {
-        for i in fc(lo[0]) - 1..=fc(hi[0]) + 1 {
-            if let Some(line) = FaultLine::of_cell(seed, i, j) {
-                if line.may_reach(lo.map(f64::from), hi.map(f64::from)) {
-                    faults.push((line, line.amp()));
-                }
-            }
-        }
-    }
-    faults
 }
 
 /// What a cell of [`LIST`] blocks from the corner `low` keeps for [`tilt_of`], for a
@@ -1241,6 +1277,7 @@ fn assemble(
         tilt_at: vec![FLAT; w * h],
         corners: Vec::new(),
         faults: Vec::new(),
+        floor: None,
     }
 }
 

@@ -61,7 +61,6 @@ use cubara_sim::REACH;
 /// [`Server::within_reach`].
 const HALF_DIAGONAL: f32 = 0.866_025_4;
 use cubara_voxel::{BlockId, DropRule, Face, FixedVec3, Interact, ItemId, ItemStack, ItemState};
-use cubara_world::wood::Wood;
 use cubara_world::{
     placed_edits, BlockEntity, ChestStack, ChunkEdits, ChunkState, Furnace, SmeltCtx,
     TerrainBlocks, TimedProcess, World, SEA_LEVEL,
@@ -113,10 +112,12 @@ const SPAWN_LAND_REACH: i32 = 65_536;
 
 /// How spawn picks the gentlest of the nearby land (#350 decision 9): of the
 /// first `SPAWN_CANDIDATES` land points of the rings (no pit opening within
-/// `SPAWN_NO_PIT_REACH` of them), the one with the lowest relief -- highest
-/// minus lowest ground over a 9 x 9 grid of columns `SPAWN_GENTLE_GRID` apart
-/// out to `SPAWN_GENTLE_REACH` each way --, the first in ring order on a tie,
-/// and the walk stops early at `SPAWN_GENTLE_ENOUGH`. **Chosen, not derived**:
+/// `SPAWN_NO_PIT_REACH` of them), the one with the lowest relief, the first in
+/// ring order on a tie, and the walk stops early at `SPAWN_GENTLE_ENOUGH`. The
+/// relief is that of **the nodes of map level 3** within `SPAWN_GENTLE_REACH`
+/// each way: the highest less the lowest of the 64. (Until #357 it was read off the
+/// ground of 81 columns, which is far dearer: each is a plane fitted through 25 of
+/// those nodes, and turned through the layers of the rock.) **Chosen, not derived**:
 /// the world has no flat land (the relief over 500 random dry places within
 /// 16 km is 41 at the 5th percentile and 71 at the median on the default
 /// seed; 23 / 47 on another map), so this takes the gentlest there is in
@@ -127,8 +128,21 @@ const SPAWN_LAND_REACH: i32 = 65_536;
 const SPAWN_CANDIDATES: u32 = 64;
 const SPAWN_GENTLE_ENOUGH: i32 = 24;
 const SPAWN_GENTLE_REACH: i32 = 128;
-const SPAWN_GENTLE_GRID: i32 = 32;
 const SPAWN_NO_PIT_REACH: i32 = 32;
+
+/// **By a coast where that is gentle** (#350 decision 9: the start is gentle, by a coast,
+/// with mountains in reach): of the candidates, those of `SPAWN_GENTLE` relief or less
+/// with the sea within `SPAWN_COAST_REACH` along both axes come before all others. Until
+/// #357 the relief alone decided, and the flat land was the coast's. With the rock in the
+/// climb a mountain has benches: on the default world the flattest candidates (relief 34
+/// to 49) lie 300 to 570 high and 5,500 to 7,500 blocks from the sea, beside 50 on the
+/// coast. While none of the first `SPAWN_CANDIDATES` is one, the walk goes on to
+/// `SPAWN_COAST_CANDIDATES`. **Chosen, not derived**: the corner of the largest ring is
+/// 4,950 off. The sea is looked for at places `SPAWN_COAST_STEP` apart.
+const SPAWN_GENTLE: i32 = 60;
+const SPAWN_COAST_CANDIDATES: u32 = 512;
+const SPAWN_COAST_REACH: i32 = 3_500;
+const SPAWN_COAST_STEP: usize = 500;
 
 /// How far above the sea a column must stand for spawn to count it land.
 const SPAWN_LAND_ABOVE_SEA: i32 = 2;
@@ -262,9 +276,6 @@ pub struct Server {
     /// chunks were last recomputed. The memo that skips the recompute keys off
     /// the player's chunk, which does not move when an assignment does.
     assigned_changed: bool,
-    /// The woods over every world this server makes or loads
-    /// ([`grow_woods`](Self::grow_woods)); none in the game.
-    wood: Option<Wood>,
     /// What the water is run with (`docs/WATER_FLOW.md` §6.4). Of the world's state
     /// nothing is here.
     fluids: fluid::Fluids,
@@ -588,8 +599,14 @@ impl Server {
     /// point; [`set_assets`](Self::set_assets) is what stands them on the
     /// ground once it does.
     pub fn new() -> Self {
+        Self::over(World::new())
+    }
+
+    /// [`new`](Self::new) over an unedited world made elsewhere. The worlds that come
+    /// after it, a loaded one and a new one, have the biomes and the woods it has.
+    pub fn over(world: World) -> Self {
         let mut server = Self {
-            world: Arc::new(World::new()),
+            world: Arc::new(world),
             sim: Sim::new(
                 0,
                 Player::new(
@@ -604,7 +621,6 @@ impl Server {
             recipes: None,
             smelting: None,
             sim_centre: None,
-            wood: None,
             fluids: fluid::Fluids::default(),
             homes: homes::Homes::default(),
             views: BTreeMap::new(),
@@ -627,23 +643,6 @@ impl Server {
         // -- it is one whose edits never reach the screen.
         server.open_view(PlayerId::LOCAL);
         server
-    }
-
-    /// Put the world of this server under woods, and every one it makes or loads from
-    /// here on (`--biomes wood`, `docs/BIOMES.md` step 1). Before
-    /// [`set_assets`](Self::set_assets), which stands the player on its ground.
-    pub fn grow_woods(&mut self, wood: Wood) {
-        self.wood = Some(wood);
-        self.world = Arc::new(self.untouched(self.world.seed()));
-    }
-
-    /// The world of `seed` as nobody has touched it, on this server's land.
-    fn untouched(&self, seed: u64) -> World {
-        let world = World::with_seed(seed);
-        match &self.wood {
-            Some(wood) => world.in_a_wood(wood.clone()),
-            None => world,
-        }
     }
 
     /// A server with every definition loaded and the save at `dir` restored, if
@@ -675,7 +674,7 @@ impl Server {
         recipes: RecipeBook,
     ) {
         let mut structures = assets::load_structure_registry();
-        if self.wood.is_some() {
+        if self.world.worldgen().wood().is_some() {
             structures = structures.in_a_wood();
         }
         self.terrain = Some(
@@ -852,6 +851,16 @@ impl Server {
     /// whole search) at any height within `SPAWN_TEMPERATE_MARGIN` of the
     /// coarse ground, and the fine ground only for what is left.
     fn is_temperate_land(&self, cx: i32, cz: i32) -> bool {
+        let Some(climate) = self.may_be_temperate_land(cx, cz) else {
+            return false;
+        };
+        let surface = self.world.surface_height(cx, cz);
+        surface >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA && climate.is_temperate(surface)
+    }
+
+    /// The part of [`is_temperate_land`](Self::is_temperate_land) that asks no fine ground:
+    /// the climate of a column that may be temperate land.
+    fn may_be_temperate_land(&self, cx: i32, cz: i32) -> Option<cubara_world::climate::Climate> {
         let maps = self.world.maps();
         if !cubara_world::climate::may_be_temperate_above_sea(
             maps.climate_rules(),
@@ -859,21 +868,18 @@ impl Server {
             cx,
             cz,
         ) {
-            return false;
+            return None;
         }
         let coarse = self.coarse_ground(cx, cz);
         if coarse < SEA_LEVEL + SPAWN_LAND_ABOVE_SEA - SPAWN_COARSE_MARGIN {
-            return false;
+            return None;
         }
         let climate = cubara_world::climate::climate(maps, cx, cz);
-        if !climate.is_temperate_between(
+        let (low, high) = (
             coarse - SPAWN_TEMPERATE_MARGIN,
             coarse + SPAWN_TEMPERATE_MARGIN,
-        ) {
-            return false;
-        }
-        let surface = self.world.surface_height(cx, cz);
-        surface >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA && climate.is_temperate(surface)
+        );
+        climate.is_temperate_between(low, high).then_some(climate)
     }
 
     /// The pits test: whether a pit opens within `SPAWN_NO_PIT_REACH`.
@@ -890,29 +896,32 @@ impl Server {
             })
     }
 
-    /// The relief round `(cx, cz)`: highest minus lowest ground over the grid.
-    fn relief_round(&self, cx: i32, cz: i32) -> i32 {
-        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
-        let reach = SPAWN_GENTLE_REACH;
-        for dz in (-reach..=reach).step_by(SPAWN_GENTLE_GRID as usize) {
-            for dx in (-reach..=reach).step_by(SPAWN_GENTLE_GRID as usize) {
-                let h = self.world.surface_height(cx + dx, cz + dz);
-                lo = lo.min(h);
-                hi = hi.max(h);
-            }
-        }
-        hi - lo
+    /// Whether the sea comes within `SPAWN_COAST_REACH` of `(cx, cz)`: the land field alone,
+    /// which makes no region.
+    fn sea_near(&self, cx: i32, cz: i32) -> bool {
+        let land = self.world.maps().land();
+        let round = |c: i32| {
+            (c - SPAWN_COAST_REACH..=c + SPAWN_COAST_REACH)
+                .step_by(SPAWN_COAST_STEP)
+                .map(f64::from)
+        };
+        round(cz).any(|z| round(cx).any(|x| land.sample(x, z).0 < 0.0))
     }
 
-    /// The candidate of the rings (`SPAWN_LAND_STEP`, out to
-    /// `SPAWN_TEMPERATE_REACH`) with the lowest relief among the first
-    /// `SPAWN_CANDIDATES` candidates (temperate land,
-    /// [`is_temperate_land`](Self::is_temperate_land)); the first in ring
-    /// order on a tie; early at `SPAWN_GENTLE_ENOUGH`. A point that does not
-    /// beat the best so far is not asked about pits (it could not win), and
-    /// one that does must have none within `SPAWN_NO_PIT_REACH`.
+    /// The best candidate of the rings (`SPAWN_LAND_STEP`, out to
+    /// `SPAWN_TEMPERATE_REACH`): the one with the lowest relief of the gentle ones by a
+    /// coast (`SPAWN_GENTLE`) among the first `SPAWN_CANDIDATES`, else the first such one
+    /// of `SPAWN_COAST_CANDIDATES`, else the one with the lowest relief of those; the
+    /// first in ring order on a tie; early at `SPAWN_GENTLE_ENOUGH` by a coast.
+    ///
+    /// A candidate is temperate land by the node of map level 3 it stands by. The ground
+    /// itself is asked only of one that would be the best so far: it has to be temperate
+    /// land there too ([`is_temperate_land`](Self::is_temperate_land)), with no pit within
+    /// `SPAWN_NO_PIT_REACH`.
     fn gentlest_land(&self) -> Option<(i32, i32)> {
-        let mut best: Option<(i32, (i32, i32))> = None;
+        // Whether it is another than a gentle place by a coast, and its relief: the
+        // least is the best.
+        let mut best: Option<((bool, i32), (i32, i32))> = None;
         let mut seen = 0;
         for land_ring in 0..=SPAWN_TEMPERATE_REACH / SPAWN_LAND_STEP {
             for lz in -land_ring..=land_ring {
@@ -921,17 +930,33 @@ impl Server {
                         continue;
                     }
                     let (cx, cz) = (lx * SPAWN_LAND_STEP, lz * SPAWN_LAND_STEP);
-                    if !self.is_temperate_land(cx, cz) {
+                    let Some(climate) = self.may_be_temperate_land(cx, cz) else {
+                        continue;
+                    };
+                    let maps = self.world.maps();
+                    let (own, low, high) = maps.nodes_round(cx, cz, SPAWN_GENTLE_REACH);
+                    let ground = SEA_LEVEL + own.div_euclid(256);
+                    if ground < SEA_LEVEL + SPAWN_LAND_ABOVE_SEA || !climate.is_temperate(ground) {
                         continue;
                     }
-                    seen += 1;
-                    let relief = self.relief_round(cx, cz);
-                    if best.is_none_or(|(b, _)| relief < b) && !self.pit_near(cx, cz) {
-                        best = Some((relief, (cx, cz)));
-                    }
-                    if best.is_some_and(|(b, _)| b <= SPAWN_GENTLE_ENOUGH)
-                        || seen >= SPAWN_CANDIDATES
+                    let relief = (high - low).div_euclid(256);
+                    let beats = |rank: (bool, i32)| best.is_none_or(|(b, _)| rank < b);
+                    let by_a_coast =
+                        relief <= SPAWN_GENTLE && beats((false, relief)) && self.sea_near(cx, cz);
+                    let rank = (!by_a_coast, relief);
+                    // Past the first `SPAWN_CANDIDATES` only a gentle place by a coast wins.
+                    if (by_a_coast || seen < SPAWN_CANDIDATES)
+                        && beats(rank)
+                        && self.is_temperate_land(cx, cz)
+                        && !self.pit_near(cx, cz)
                     {
+                        best = Some((rank, (cx, cz)));
+                    }
+                    seen += 1;
+                    let found = best.is_some_and(|((inland, relief), _)| {
+                        !inland && (relief <= SPAWN_GENTLE_ENOUGH || seen >= SPAWN_CANDIDATES)
+                    });
+                    if found || seen >= SPAWN_COAST_CANDIDATES {
                         return best.map(|(_, at)| at);
                     }
                 }
@@ -1427,8 +1452,8 @@ impl Server {
         if !dir.join("level.ron").exists() {
             return false;
         }
-        let land = |seed| self.untouched(seed);
-        match cubara_sim::load_world_on(dir, registry, items, blocks, land) {
+        let unedited = |seed| self.unedited(seed);
+        match cubara_sim::load_world_into(dir, registry, items, blocks, unedited) {
             Ok((mut sim, world)) => {
                 // **Whoever is watching keeps a body.** A load replaces every
                 // player with the save's, and a client already seated here --
@@ -1481,6 +1506,18 @@ impl Server {
         }
     }
 
+    /// An unedited world of `seed` with the biomes and the woods this server's world has.
+    fn unedited(&self, seed: u64) -> World {
+        let (mut world, land) = (World::with_seed(seed), self.world.worldgen());
+        if let Some(surfaces) = land.surfaces() {
+            world = world.with_biomes(surfaces.clone());
+        }
+        if let Some(wood) = land.wood() {
+            world = world.with_wood(wood.clone());
+        }
+        world
+    }
+
     /// Replace this world with a fresh one on `seed` -- the pause menu's New
     /// World (`ROADMAP.md`, the owner's starting shape for the menu).
     ///
@@ -1523,7 +1560,7 @@ impl Server {
             sim.leave(PlayerId::LOCAL);
         }
         self.sim = sim;
-        self.world = Arc::new(self.untouched(seed));
+        self.world = Arc::new(self.unedited(seed));
         self.fluids = fluid::Fluids::default();
         self.sim_centre = None;
         self.mining.clear();
@@ -2316,6 +2353,7 @@ impl Server {
             stone: cubara_voxel::BlockId::AIR,
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
             ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
+            loose: TerrainBlocks::no_loose(cubara_voxel::BlockId::AIR),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId::AIR,

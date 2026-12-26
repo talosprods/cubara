@@ -30,8 +30,10 @@
 use crate::far_rock::{Beds, Rock};
 use crate::far_trees::FarTree;
 use crate::far_wood::Wooded;
+use crate::worldgen::biome::SurfaceId;
 use crate::worldgen::map::maps::lod_level;
 use crate::worldgen::wood::{Stand, SQUARE};
+use crate::worldgen::GROUND_DIRECTIONS;
 use crate::{TerrainBlocks, WorldGen};
 
 /// Quads along one side of a patch.
@@ -676,6 +678,10 @@ fn highest_sample(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> i32 {
     ) + 1
 }
 
+/// [`QuadGround::surface`] of the land's grass on a canyon's lush floor, where
+/// [`LUSH_TREES`](crate::LUSH_TREES) times as many trees stand.
+pub const LUSH: u8 = SurfaceId::LUSH.0;
+
 /// What a quad's faces show besides their height, from what level 0 shows
 /// over the same ground ([`WorldGen::ground_faces`]), in 255ths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -699,6 +705,12 @@ pub struct QuadGround {
     /// far terrain tints a top by where its trees are no longer drawn one by
     /// one (issue #433 item 1). 0 in a world without trees.
     pub trees: u8,
+    /// **The ground the quad wears** ([`WorldGen::top_wears`],
+    /// `docs/BIOMES.md` §10): whose colours the surface's and the soil's share of
+    /// [`top`](Self::top) and [`sides`](Self::sides) are drawn in, and how close
+    /// its trees stand. Bare rock is not named here: it is the stone's share, in
+    /// the face's own colour of rock.
+    pub surface: u8,
 }
 
 impl QuadGround {
@@ -710,6 +722,7 @@ impl QuadGround {
         sides: [[255, 0]; 4],
         side_open: [255; 4],
         trees: 0,
+        surface: 0,
     };
 
     /// What a wet quad shows ([`standing`]): none of its ground is drawn.
@@ -721,6 +734,7 @@ impl QuadGround {
         sides: [[0, 0]; 4],
         side_open: [255; 4],
         trees: 0,
+        surface: 0,
     };
 
     /// **The one place a face's material and occlusion are decided**, on
@@ -744,12 +758,15 @@ impl QuadGround {
     /// **How wooded the quad is** ([`trees`](Self::trees)) is read off the
     /// same columns, in the same pass ([`WorldGen::top_cover`]), for a
     /// world with trees (`blocks`).
+    ///
+    /// **How much of a wide quad is bare rock** its own fall says, to the tops of
+    /// the four quads `beside` it ([`WorldGen::bare_rock`], `docs/BIOMES.md` §10).
     pub fn of(
         gen: &WorldGen,
         key: PatchKey,
-        i: i32,
-        j: i32,
+        [i, j]: [i32; 2],
         top: i32,
+        beside: [i32; 4],
         blocks: Option<TerrainBlocks>,
     ) -> Self {
         use crate::worldgen::GroundLayer;
@@ -757,7 +774,7 @@ impl QuadGround {
         let [ox, oz] = key.origin();
         let (x0, z0) = (ox + i as i64 * q, oz + j as i64 * q);
         // `top - 1`: the top block, which the top face is one above.
-        let (layer, trees) = gen.top_cover(
+        let cover = gen.top_wears(
             x0 as i32,
             z0 as i32,
             q as i32,
@@ -765,26 +782,34 @@ impl QuadGround {
             top - 1,
             blocks,
         );
-        let wears = match layer {
-            GroundLayer::Surface => [255, 0],
-            GroundLayer::Soil => [0, 255],
+        let unit = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        // A wide quad's bare rock is a share of its faces: what a canyon bares, and
+        // what the quad's fall does of the land's own.
+        let [bare_top, bare_wall] = gen
+            .bare_rock(q as i32, beside)
+            .map(|bare| bare * cover.sloping);
+        let loose = unit(1.0 - cover.bare - bare_top);
+        let wears = match cover.layer {
+            GroundLayer::Surface => [loose, 0],
+            GroundLayer::Soil => [0, loose],
             GroundLayer::Stone => [0, 0],
         };
         let faces = gen.ground_faces(x0 as i32, z0 as i32, q as i32, face_samples(key));
-        let unit = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let all: [f32; 3] = [0, 1, 2].map(|l| faces.sides.iter().map(|s| s[l]).sum());
         let total: f32 = all.iter().sum();
+        let not_bare = 1.0 - bare_wall;
+        let mix = |surface: f32, soil: f32| [unit(surface * not_bare), unit(soil * not_bare)];
         let fallback = if total > 0.0 {
-            [unit(all[0] / total), unit(all[1] / total)]
+            mix(all[0] / total, all[1] / total)
         } else {
-            [255, 0]
+            mix(1.0, 0.0)
         };
         let sides = [0, 1, 2, 3].map(|d| {
             match (
                 faces.share(d, GroundLayer::Surface),
                 faces.share(d, GroundLayer::Soil),
             ) {
-                (Some(surface), Some(soil)) => [unit(surface), unit(soil)],
+                (Some(surface), Some(soil)) => mix(surface, soil),
                 _ => fallback,
             }
         });
@@ -793,7 +818,8 @@ impl QuadGround {
             top_open: unit(faces.top_open),
             sides,
             side_open: faces.side_open.map(unit),
-            trees: unit(trees),
+            trees: unit(cover.trees * (1.0 - bare_top)),
+            surface: cover.surface.0,
         }
     }
 }
@@ -841,9 +867,12 @@ fn finer_reads_other_ground(q: i64) -> bool {
 
 /// [`patch_gen`] over the area of `key`, for quads `read` blocks wide: the
 /// patch's own, or the next finer level's, which the error is measured against.
+/// Where it reads the ground of the voxels it works each column out once
+/// ([`WorldGen::remembering`]): a top, the faces beside it and its ground ask the
+/// same ones over and over.
 fn patch_gen_for(gen: &WorldGen, key: PatchKey, read: i64) -> WorldGen {
     let (min, max) = patch_area(key);
-    gen.lod(read as i32, min, max)
+    gen.lod(read as i32, min, max).remembering()
 }
 
 /// The columns a patch's generator is made for: its own, a quad's rim and
@@ -933,14 +962,11 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
             // A wet quad's too: at rest none of it is drawn (`mesh` shows
             // water's, `QuadGround::WATER`), but a quad standing in on its
             // envelope may stand out of its water, and then wears it.
-            ground.push(QuadGround::of(
-                gen,
-                key,
-                i,
-                j,
-                tops[at],
-                trees.map(|t| t.blocks),
-            ));
+            let beside = GROUND_DIRECTIONS.map(|[dx, dz]| {
+                tops[at.wrapping_add_signed((dz * TOPS_SIDE as i32 + dx) as isize)]
+            });
+            let blocks = trees.map(|t| t.blocks);
+            ground.push(QuadGround::of(gen, key, [i, j], tops[at], beside, blocks));
         }
     }
     let min = heights.iter().copied().fold(f32::INFINITY, f32::min);
@@ -1215,6 +1241,9 @@ pub struct Face {
     /// the bands' edges). Always 0 for a face that shows no stone, and for
     /// water.
     pub rock: u8,
+    /// **The ground the face wears** ([`QuadGround::surface`], a [`SurfaceId`]): 0 for
+    /// the land's own, and for a face that shows nothing of another's own.
+    pub surface: u8,
     /// How much of the mean of all rock is in that colour, of
     /// [`MEAN_WHOLE`](crate::far_rock::MEAN_WHOLE) (`docs/ROCK_LAYERS.md` §3); the rest
     /// is the rock's own. A far face in rock that winds covers more beds than one, and
@@ -1342,6 +1371,42 @@ pub fn mesh(key: PatchKey, tops: &[i32], water: &[i32], ground: &[QuadGround]) -
 /// renderer's `FAR_MAX_FACES`.
 pub const PATCH_MAX_FACES: usize = 16_384;
 
+/// **The tallest one wall face says**: what the renderer's thirteen bits of a
+/// face's rise hold (`FarFace::pack`; `docs/BIOMES.md` §10). The world spans
+/// more, 10,596 blocks from the deepest sea floor to the highest ground, so a
+/// wall taller than this is drawn as faces one above the other.
+pub const FACE_MAX_RISE: u32 = 8_191;
+
+/// Put `face` in `faces`, as more than one where it is too tall for one: from
+/// the top down, only the lowest keeping `border`, for the skirt hangs from the
+/// wall's foot.
+fn push_face(faces: &mut Vec<Face>, mut face: Face) {
+    while face.rise > FACE_MAX_RISE {
+        faces.push(Face {
+            rise: FACE_MAX_RISE,
+            border: false,
+            ..face
+        });
+        face.top -= FACE_MAX_RISE as i32;
+        face.rise -= FACE_MAX_RISE;
+    }
+    faces.push(face);
+}
+
+/// Which ground a face that shows the share `mix` of the surface block and of soil
+/// names, on a quad that wears `surface`: none (0) where it shows nothing of that
+/// ground's own. The soil under a ground every world has is the land's own, so such a
+/// one is named only for its surface block.
+fn named(mix: [u8; 2], surface: u8) -> u8 {
+    let biomes = surface >= SurfaceId::COMMON.0;
+    let shown = mix[0] > 0 || (biomes && mix[1] > 0);
+    if shown {
+        surface
+    } else {
+        0
+    }
+}
+
 /// Whether a face that shows the share `mix` of the surface block and of soil shows
 /// any stone.
 pub(crate) fn shows_stone(mix: [u8; 2]) -> bool {
@@ -1429,6 +1494,7 @@ fn mesh_walls(
             && ga.top == gb.top
             && ga.top_open == gb.top_open
             && ga.trees == gb.trees
+            && ga.surface == gb.surface
             && top_rock(a % N, a / N) == top_rock(b % N, b / N)
             && stand((a % N) as i32, (a / N) as i32) == stand((b % N) as i32, (b / N) as i32)
     };
@@ -1469,6 +1535,7 @@ fn mesh_walls(
                 water,
                 rock,
                 mean,
+                surface: named(shown.top, shown.surface),
             });
         }
     }
@@ -1504,7 +1571,12 @@ fn mesh_walls(
             let rock = rock
                 .filter(|_| !wet && shows_stone(g.sides[d]))
                 .and_then(|rock| rock.wall([i, j], [oi, oj], lower));
-            (g.sides[d], g.side_open[d], rock)
+            // (A side has no trees: lush grass is grass there.)
+            let surface = match named(g.sides[d], g.surface) {
+                LUSH => 0,
+                surface => surface,
+            };
+            ((g.sides[d], surface), g.side_open[d], rock)
         };
         for line in 0..=N as i32 {
             // The wall on this line beside quad `k` of the run, if any:
@@ -1547,16 +1619,16 @@ fn mesh_walls(
                     k += 1;
                     continue;
                 };
-                let (dir, top, rise, border, water, (mix, open, rock)) = this;
+                let (dir, top, rise, border, water, ((mix, surface), open, rock)) = this;
                 let foot = top - rise as i32;
                 // The wall goes on along the run where the next is the same one.
                 let goes_on = |next: usize| {
                     let Some(next) = wall(next) else {
                         return false;
                     };
-                    let (.., (next_mix, next_open, next_rock)) = next;
+                    let (.., (shows, next_open, next_rock)) = next;
                     (next.0, next.1, next.2, next.3, next.4) == (dir, top, rise, border, water)
-                        && (next_mix, next_open) == (mix, open)
+                        && (shows, next_open) == ((mix, surface), open)
                         && match (rock, next_rock) {
                             (None, None) => true,
                             (Some(rock), Some(next)) => {
@@ -1589,6 +1661,7 @@ fn mesh_walls(
                     trees: 0,
                     water,
                     rock,
+                    surface,
                     mean,
                 };
                 match rock {
@@ -1596,7 +1669,7 @@ fn mesh_walls(
                     // alone: the layer of the block under its foot. One that
                     // is not cut wears its top block's.
                     Some(rock) if rise == 0 || !cut => {
-                        faces.push(face(top, rise, border, rock.band(top - 1).0));
+                        push_face(&mut faces, face(top, rise, border, rock.band(top - 1).0));
                     }
                     // Rock: one face a layer, from the top down.
                     Some(rock) => {
@@ -1605,14 +1678,15 @@ fn mesh_walls(
                             let (shown, lowest) = rock.band(y);
                             let lowest = lowest.max(foot);
                             let last = lowest == foot;
-                            faces.push(face(y + 1, (y + 1 - lowest) as u32, border && last, shown));
+                            let rise = (y + 1 - lowest) as u32;
+                            push_face(&mut faces, face(y + 1, rise, border && last, shown));
                             if last {
                                 break;
                             }
                             y = lowest - 1;
                         }
                     }
-                    None => faces.push(face(top, rise, border, (0, 0))),
+                    None => push_face(&mut faces, face(top, rise, border, (0, 0))),
                 }
                 k = end;
             }
@@ -1741,6 +1815,32 @@ pub(crate) mod tests {
     use std::collections::HashMap;
 
     const SEED: u64 = 0x005E_ED00_00C0_FFEE;
+
+    /// A face names its quad's ground where it shows something of that ground's own.
+    /// The soil under a ground every world has is the land's own, so a face that shows
+    /// soil alone names it only on a ground of the biomes.
+    #[test]
+    fn a_face_names_the_ground_it_shows_something_of() {
+        let (common, of_a_biome) = (1, SurfaceId::COMMON.0);
+        assert_eq!(named([255, 0], common), common);
+        assert_eq!(named([0, 255], common), 0);
+        assert_eq!(named([255, 0], of_a_biome), of_a_biome);
+        assert_eq!(named([0, 255], of_a_biome), of_a_biome);
+        assert_eq!(named([0, 0], of_a_biome), 0);
+    }
+
+    /// A near patch asks its columns for their height and again for what stands beside
+    /// them and on them: its generator remembers each (`patch_gen_for`), or every one
+    /// is worked out over and over.
+    #[test]
+    fn a_near_patch_works_each_column_out_once() {
+        let gen = crate::WorldGen::new(SEED);
+        for level in [1, 3, 4] {
+            let key = PatchKey::new(level, 0, 0);
+            let job = patch_gen_for(&gen, key, key.quad());
+            assert_eq!(job.columns_worked_out(), Some(0), "level {level}");
+        }
+    }
 
     /// 1080p, the 60° field of view the camera uses, quads of 8 px.
     fn ratio() -> f64 {
@@ -2405,8 +2505,10 @@ pub(crate) mod tests {
                     under = under.min(f64::from(water) - lo);
                     over = over.min(hi - f64::from(water + 1));
                     let plane = tile.plane_height(x, z);
+                    // One block over it is the rounding of a river's bed against that of
+                    // the ground fitted through it, on steep rock.
                     assert!(
-                        water <= plane,
+                        water <= plane + 1,
                         "{name}: a river's water at ({x}, {z}) stands at {water}, \
                          over the land before the rivers at {plane}"
                     );
@@ -3539,6 +3641,38 @@ mod block_tests {
         assert_eq!(height(&faces), height(&cut));
     }
 
+    /// **A wall too tall for one face is two** (§10): from the deepest sea floor
+    /// beside the highest ground, every face fits the renderer's bits, the walls
+    /// cover the same height, and only the lowest keeps the skirt.
+    #[test]
+    fn a_wall_too_tall_for_a_face_is_two() {
+        let key = PatchKey {
+            level: 9,
+            x: 0,
+            z: 0,
+        };
+        let (lo, hi) = (-6_480, 4_116);
+        let tops: Vec<i32> = (0..TOPS_SIDE * TOPS_SIDE)
+            .map(|at| if at % TOPS_SIDE < 16 { hi } else { lo })
+            .collect();
+        let ground = vec![QuadGround::WATER; PATCH_QUADS * PATCH_QUADS];
+        let faces = mesh(key, &tops, &NO_WATER, &ground);
+        let walls: Vec<&Face> = faces.iter().filter(|f| f.rise > 0).collect();
+        assert!(walls.iter().all(|f| f.rise <= FACE_MAX_RISE), "{walls:?}");
+        let tall: Vec<&&Face> = walls.iter().filter(|f| f.top == hi).collect();
+        assert!(!tall.is_empty(), "no wall from the top");
+        for upper in tall {
+            let under = walls.iter().find(|f| {
+                f.top == hi - FACE_MAX_RISE as i32
+                    && (f.dir, f.i0, f.j0, f.i1, f.j1)
+                        == (upper.dir, upper.i0, upper.j0, upper.i1, upper.j1)
+            });
+            let under = under.expect("the rest of the wall");
+            assert_eq!(under.top - under.rise as i32, lo, "{under:?}");
+            assert!(!upper.border, "{upper:?}");
+        }
+    }
+
     /// **A wall of a canyon's rock is one face a band, in that band's
     /// colour** (§12.21.9): every block of a 200-block cliff is covered by
     /// exactly one face, which wears the colour level 0's block wears there
@@ -3887,6 +4021,7 @@ mod block_tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
@@ -3929,8 +4064,8 @@ mod block_tests {
                             ((x0 as i64 - px) / step as i64) as i32,
                             ((z0 as i64 - pz) / step as i64) as i32,
                         );
-                        let far =
-                            QuadGround::of(gen, key, i, j, quad_top(gen, key, i, j), None).top;
+                        let top = quad_top(gen, key, i, j);
+                        let far = QuadGround::of(gen, key, [i, j], top, [top; 4], None).top;
                         let voxel = match block {
                             b if b == blocks.grass => [255, 0],
                             b if b == blocks.soil => [0, 255],
@@ -4007,7 +4142,8 @@ mod block_tests {
                     ((x0 as i64 - px) / q as i64) as i32,
                     ((z0 as i64 - pz) / q as i64) as i32,
                 );
-                let wears = QuadGround::of(&gen, key, i, j, quad_top(&gen, key, i, j), None).top;
+                let top = quad_top(&gen, key, i, j);
+                let wears = QuadGround::of(&gen, key, [i, j], top, [top; 4], None).top;
                 shown += (wears != [255, 0]) as u32;
             }
             println!(
@@ -4041,8 +4177,9 @@ mod block_tests {
                     .all(|&(dx, dz)| gen.column_top(x + dx, z + dz) >= h);
                 if level {
                     found += 1;
+                    let top = quad_top(&gen, key, i, j);
                     assert_eq!(
-                        QuadGround::of(&gen, key, i, j, quad_top(&gen, key, i, j), None).sides,
+                        QuadGround::of(&gen, key, [i, j], top, [top; 4], None).sides,
                         [[255, 0]; 4],
                         "the column at ({x}, {z})"
                     );
@@ -4270,6 +4407,7 @@ mod block_tests {
                 trees: 0,
                 water: false,
                 rock: 0,
+                surface: 0,
                 mean: 0,
             }),
             "{flat:?}"
@@ -4302,6 +4440,7 @@ mod block_tests {
             trees: 0,
             water: false,
             rock: 0,
+            surface: 0,
             mean: 0,
         };
         assert_eq!(inner, vec![wall(0, 16), wall(16, 32)]);
@@ -4970,6 +5109,7 @@ mod water_tests {
             sides: [[150, 40]; 4],
             side_open: [120; 4],
             trees: 77,
+            surface: 0,
         };
         // Wooded ground west of quad line 16, bare ground east of it; a lake
         // at 20 over both, with one island at (20, 20).
@@ -5281,6 +5421,7 @@ mod join_tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: BlockId(u16::MAX),

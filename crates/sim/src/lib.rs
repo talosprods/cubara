@@ -30,7 +30,7 @@ pub use player::{
 };
 pub use rng::WorldRng;
 pub use save::{
-    load_world, load_world_on, plan_save, save_world, LoadError, SaveError, SavePlan,
+    load_world, load_world_into, plan_save, save_world, LoadError, SaveError, SavePlan,
     FORMAT_VERSION,
 };
 
@@ -367,6 +367,7 @@ mod tests {
             stone: cubara_voxel::BlockId::STONE,
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::STONE),
             ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::STONE),
+            loose: TerrainBlocks::no_loose(cubara_voxel::BlockId::STONE),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),

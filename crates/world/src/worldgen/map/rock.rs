@@ -152,6 +152,13 @@ impl Stack {
     /// The stack of a seed. With `hardness_one` every layer has `H = 1`: the plain
     /// world (a test that proves the machinery adds nothing of its own).
     pub fn new(seed: u64, hardness_one: bool) -> Self {
+        Self::with_top(seed, hardness_one, 2.8)
+    }
+
+    /// The stack with the hardest layers' hardness `top` instead of 2.8. The
+    /// layers, their edges and their classes are the same.
+    pub fn with_top(seed: u64, hardness_one: bool, top: f64) -> Self {
+        let span = ((top - 1.6) * 65_536.0) as i64;
         let layer = |i: i64| -> (i64, i64, bool) {
             let h = hash(seed + 620, i, 5);
             let t = THICKNESS[((h & 0xffff_ffff) >> 26) as usize];
@@ -165,7 +172,7 @@ impl Stack {
             } else if class < 0xAAAA_AAAA {
                 52_429 + ((26_214 * v) >> 32)
             } else {
-                104_858 + ((78_643 * v) >> 32)
+                104_858 + ((span * v) >> 32)
             };
             (t, (ONE << 16) / hh, !hardness_one && class >= 0xAAAA_AAAA)
         };
@@ -363,6 +370,13 @@ impl Stack {
         *self.inv.iter().max().expect("layers")
     }
 
+    /// The least and the most a block of height costs anywhere, 16.16: in the hardest and
+    /// the softest layer, or in the plain rock beyond the table.
+    pub fn inverses(&self) -> [i64; 2] {
+        let all = || self.inv.iter().copied().chain([ONE]);
+        [all().min().unwrap_or(ONE), all().max().unwrap_or(ONE)]
+    }
+
     /// Where a climb of `cost` (1/256 block of the plain world) from height `h`
     /// ends, in the stack tilted by `tilt` (all 1/256 block). Never below `h`;
     /// rises with `h` and with `cost`.
@@ -417,6 +431,19 @@ impl Stack {
             return None;
         }
         Some(if k == last { ONE } else { self.inv[k] })
+    }
+
+    /// What a climb from `from` pays to cross the hard layer whose top is `h` (both
+    /// within the stack; a cost as [`up`](Self::up) takes it): the run that is its
+    /// ledge ([`up_cliff`](Self::up_cliff)). Less than the whole layer's where the
+    /// climb starts inside it, and 0 where `h` is no hard layer's top.
+    pub fn ledge_run(&self, from: i64, h: i64) -> i64 {
+        match self.b.binary_search(&h) {
+            Ok(k) if k > 0 && self.hard[k - 1] => {
+                (self.r[k] - self.r(from.clamp(self.b[k - 1], h))) >> 16
+            }
+            _ => 0,
+        }
     }
 
     /// The hard layer holding the height `w` within the stack, as `[from, to)`
@@ -521,6 +548,10 @@ pub const FAULT_BEND: f64 = 900.0 + 250.0;
 /// The farthest from its (bent) line a fault throws the stack, blocks.
 pub const FAULT_REACH: f64 = 1500.0;
 
+/// How far to either side of its line the throw of a fault goes from the one side's to the
+/// other's, blocks.
+const FAULT_STEP: f64 = 25.0;
+
 /// One fault line: a pure function of the [`FAULT_CELL`] it starts in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FaultLine {
@@ -621,11 +652,28 @@ impl FaultLine {
         smooth(t.min(1.0 - t) * 5.0)
     }
 
+    /// How far up the step of the throw a place `sd` blocks across the line is: a half under
+    /// its middle on the one side, a half over it on the other, and all between within
+    /// [`FAULT_STEP`] blocks of the line.
+    fn step(sd: f64) -> f64 {
+        smooth((sd + FAULT_STEP) / (2.0 * FAULT_STEP)) - 0.5
+    }
+
     /// The throw of the stack across the line at a place `t` along it and `sd`
     /// across it, blocks, its [`amp`](Self::amp) being `amp`.
     pub fn throw(amp: f64, t: f64, sd: f64) -> f64 {
-        let d = sd.abs();
-        amp * Self::taper(t) * (smooth((sd + 25.0) / 50.0) - 0.5) * smooth(1.0 - d / 1500.0)
+        Self::throw_at(amp, t, sd, Self::step(sd))
+    }
+
+    /// The same if the place were `step` up the step.
+    fn throw_at(amp: f64, t: f64, sd: f64, step: f64) -> f64 {
+        amp * Self::taper(t) * step * smooth(1.0 - sd.abs() / FAULT_REACH)
+    }
+
+    /// Whether a place in fault cell `cell` reads the line: from its own cell and the eight
+    /// round it.
+    fn is_read_from(&self, cell: (i64, i64)) -> bool {
+        (self.cell.0 - cell.0).abs() <= 1 && (self.cell.1 - cell.1).abs() <= 1
     }
 
     /// The line's lowest factor on the steepness, at `t` along it and `sd`
@@ -635,6 +683,120 @@ impl FaultLine {
         let wd = 220.0f64.max(0.6 * node);
         let f = 0.3 + 0.2 * lo01(hash(self.seed + 643, self.cell.0, self.cell.1));
         1.0 - (1.0 - f) * smooth(1.0 - d / wd) * Self::taper(t)
+    }
+}
+
+/// The faults that can throw the rock somewhere in `[lo, hi]`, blocks, in the order
+/// a place reads them, each with its throw.
+pub(crate) fn faults_over(seed: u64, lo: [i32; 2], hi: [i32; 2]) -> Vec<(FaultLine, f64)> {
+    let fc = |v: i32| (f64::from(v) / FAULT_CELL).floor() as i64;
+    let mut faults = Vec::new();
+    // A column reads the lines of its own cell of faults and the eight round it,
+    // these in the order the rock's `fault` reads them.
+    for j in fc(lo[1]) - 1..=fc(hi[1]) + 1 {
+        for i in fc(lo[0]) - 1..=fc(hi[0]) + 1 {
+            if let Some(line) = FaultLine::of_cell(seed, i, j) {
+                if line.may_reach(lo.map(f64::from), hi.map(f64::from)) {
+                    faults.push((line, line.amp()));
+                }
+            }
+        }
+    }
+    faults
+}
+
+/// **The side of the faults that a column lies on.** A fault throws the rock by 50 to 300
+/// blocks within 50. Who mixes places on both sides of one, each as it stands in the layers
+/// under itself, finds them as far apart as that where the land is flat; so he has to see them
+/// all in the rock as it lies on his own side ([`moved`](Self::moved)).
+pub(crate) struct Side<'a> {
+    seed: u64,
+    at: [f64; 2],
+    reach: f64,
+    /// Each line that throws the rock round the column in two ways, its throw, and how far up
+    /// the step the column is; 0 for a line that the column does not read.
+    lines: Vec<(&'a FaultLine, f64, f64)>,
+}
+
+impl<'a> Side<'a> {
+    /// The faults to find the side of any column of `[min, max]` by, for places at most
+    /// `reach` blocks away.
+    pub fn faults(seed: u64, min: [i32; 2], max: [i32; 2], reach: f64) -> Vec<(FaultLine, f64)> {
+        let far = reach.ceil() as i32;
+        faults_over(seed, min.map(|v| v - far), max.map(|v| v + far))
+    }
+
+    /// That of column `(x, z)` at the faults `all` of the area round it, for places at most
+    /// `reach` blocks away. `None` where every fault throws the rock there in one way.
+    pub fn of(
+        seed: u64,
+        all: &'a [(FaultLine, f64)],
+        (x, z): (f64, f64),
+        reach: f64,
+    ) -> Option<Side<'a>> {
+        if all.is_empty() {
+            return None;
+        }
+        // (The bend goes over by less than 0.7 of a block a block, `fault_bend`.)
+        let near = FAULT_STEP + 1.7 * reach;
+        let cell = |x: f64, z: f64| {
+            let of = |v: f64| (v / FAULT_CELL).floor() as i64;
+            (of(x), of(z))
+        };
+        let own = cell(x, z);
+        // Some lines end at a cell's edge, for who lies beyond it does not read them.
+        let at_an_edge = cell(x - reach, z - reach) != own || cell(x + reach, z + reach) != own;
+        let mut bend = None;
+        let mut lines = Vec::new();
+        for (line, amp) in all {
+            let straight = line.across(x, z, 0.0).abs();
+            let far = if at_an_edge { FAULT_REACH + near } else { near };
+            if straight > FAULT_BEND + far {
+                continue;
+            }
+            let bend = *bend.get_or_insert_with(|| fault_bend(seed, x, z));
+            let sd = line.across(x, z, bend);
+            if sd.abs() > far {
+                continue;
+            }
+            let step = if line.is_read_from(own) {
+                FaultLine::step(sd)
+            } else {
+                0.0
+            };
+            lines.push((line, *amp, step));
+        }
+        (!lines.is_empty()).then_some(Side {
+            seed,
+            at: [x, z],
+            reach,
+            lines,
+        })
+    }
+
+    /// How much higher the rock at `(x, z)` would lie if the place were on the column's side,
+    /// blocks: exactly 0 where it is.
+    pub fn moved(&self, x: f64, z: f64) -> f64 {
+        let (dx, dz) = (x - self.at[0], z - self.at[1]);
+        if dx * dx + dz * dz > self.reach * self.reach {
+            return 0.0;
+        }
+        let cell = |v: f64| (v / FAULT_CELL).floor() as i64;
+        let own = (cell(x), cell(z));
+        let bend = fault_bend(self.seed, x, z);
+        let of = |&(line, amp, step): &(&FaultLine, f64, f64)| {
+            let Some(t) = line.along(x, z) else {
+                return 0.0;
+            };
+            let sd = line.across(x, z, bend);
+            let its = if line.is_read_from(own) {
+                FaultLine::step(sd)
+            } else {
+                0.0
+            };
+            FaultLine::throw_at(amp, t, sd, step - its)
+        };
+        self.lines.iter().map(of).sum()
     }
 }
 
@@ -668,6 +830,12 @@ pub fn fault(seed: u64, x: f64, z: f64, node: f64) -> (f64, f64) {
             let Some(t) = line.along(x, z) else {
                 continue;
             };
+            // Farther off the straight line than any bend brings within reach (with
+            // room to spare), a line has no factor and no throw: the bend's two
+            // noises are not asked for.
+            if line.across(x, z, 0.0).abs() > 1.5 * FAULT_BEND + FAULT_REACH.max(0.6 * node) {
+                continue;
+            }
             // Signed distance to the line, which bends.
             // The bend does not depend on the line: made once, when a line is first
             // in reach.
@@ -946,6 +1114,82 @@ mod tests {
             worst_throw > 20.0,
             "no fault throws the stack: {worst_throw}"
         );
+    }
+
+    /// **Whoever looks across a fault from one side of it sees the rock there as it lies on
+    /// his own side** ([`Side`]): over the breadth of a fit the throw then goes over as
+    /// gently as a fault fades, not by the 50 to 300 blocks of the step. Where a line steps,
+    /// and at the edge of a cell beyond which no column reads it.
+    #[test]
+    fn a_place_across_a_fault_lies_in_the_rock_of_the_looker() {
+        const REACH: f64 = 52.8;
+        let (mut worst, mut stepped, mut cut) = (0.0f64, 0, 0);
+        for seed in [1000u64, 1, 2, 4000] {
+            let throw = |[x, z]: [f64; 2]| fault(seed, x, z, 32.0).1;
+            for (i, j) in (-3..=3).flat_map(|i| (-3..=3).map(move |j| (i, j))) {
+                let Some(line) = FaultLine::of_cell(seed, i, j) else {
+                    continue;
+                };
+                // The line itself, bent, and where along it the columns stop reading it.
+                let on = |t: f64| {
+                    let (px, pz) = (
+                        line.sx + line.ux * t * line.len,
+                        line.sz + line.uz * t * line.len,
+                    );
+                    let mut off = 0.0;
+                    for _ in 0..30 {
+                        off = -fault_bend(seed, px + line.uz * off, pz - line.ux * off);
+                    }
+                    [px + line.uz * off, pz - line.ux * off]
+                };
+                let read = |[x, z]: [f64; 2]| {
+                    let cell = |v: f64| (v / FAULT_CELL).floor() as i64;
+                    line.is_read_from((cell(x), cell(z)))
+                };
+                let mut spots: Vec<[f64; 2]> = (1..10).map(|k| on(k as f64 / 10.0)).collect();
+                for k in 0..200 {
+                    let (mut a, mut b) = (k as f64 / 200.0, (k + 1) as f64 / 200.0);
+                    if read(on(a)) == read(on(b)) {
+                        continue;
+                    }
+                    for _ in 0..40 {
+                        let half = (a + b) / 2.0;
+                        if read(on(half)) == read(on(a)) {
+                            a = half;
+                        } else {
+                            b = half;
+                        }
+                    }
+                    // (The step is there too: beside it the edge is alone.)
+                    let [x, z] = on(a);
+                    spots.extend([-600.0, 0.0, 600.0].map(|d| [x + line.uz * d, z - line.ux * d]));
+                    cut += 1;
+                }
+                for [px, pz] in spots {
+                    for k in 0..240i64 {
+                        let near = |salt: i64, far: f64| (hi01(hash(9, k, salt)) - 0.5) * 2.0 * far;
+                        let (cx, cz) = (px + near(1, 120.0), pz + near(2, 120.0));
+                        let n = [cx + near(3, REACH), cz + near(4, REACH)];
+                        if (n[0] - cx).powi(2) + (n[1] - cz).powi(2) > REACH * REACH {
+                            continue;
+                        }
+                        let at = [cx, cz].map(|v| v.floor() as i32);
+                        let all = Side::faults(seed, at, at.map(|v| v + 1), REACH);
+                        let side = Side::of(seed, &all, (cx, cz), REACH);
+                        let moved = side.map_or(0.0, |side| side.moved(n[0], n[1]));
+                        let (own, its) = (throw([cx, cz]), throw(n));
+                        worst = worst.max((own - (its + moved)).abs());
+                        stepped += usize::from((own - its).abs() > 60.0);
+                    }
+                }
+            }
+        }
+        println!(
+            "at most {worst:.1} blocks apart; {stepped} pairs over 60 without; {cut} cut lines"
+        );
+        assert!(worst < 20.0, "the rock steps by {worst} blocks still");
+        assert!(stepped > 1000, "only {stepped} pairs lie across a step");
+        assert!(cut > 3, "only {cut} lines end at the edge of a cell");
     }
 
     #[test]

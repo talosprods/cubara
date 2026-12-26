@@ -7,7 +7,7 @@
 //! **Found on the land before the rivers** ([`WorldGen::plane_height`], #354):
 //! the heights a search compares are the maps' plane, not the ground a river
 //! climbs from and cuts. So a place is where it was before the rivers were in
-//! the blocks, a gorge's wall is not taken for the rock world's first cliff, and
+//! the blocks, a gorge's wall is not taken for a face of rock, and
 //! a search costs what it did: a column asked alone reads the river lines round
 //! it, which a ring search of thousands of columns cannot afford (the rock
 //! world's mountain took 294 s in release over the carved ground, 8.5 s over the
@@ -15,10 +15,14 @@
 //! the surface), an eye's height, a river's place. A test then reads the real
 //! ground at the place it is given.
 
+use std::collections::BTreeMap;
+
 use super::cracks::{apart2, Piece, BLOCK, WHOLE};
 use super::hydro::{Hydro, Near};
 use super::map::lakes::{Lake, LAKE_REACH};
 use super::map::node::wet_state;
+use super::map::rock::fault;
+use super::map::steepness::Steepness;
 use super::sinkholes::Sinkhole;
 use super::{Column, WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
 
@@ -231,9 +235,9 @@ pub fn coast_line(gen: &WorldGen, columns: i32) -> (i32, i32) {
 }
 
 /// The first column, nearest the origin on a lattice of `step`, with a step
-/// of at least `min_step` blocks to the column beside it: a cliff. `None`
-/// where the ground has none within `rings` rings (the game's, without rock).
-pub fn cliff(gen: &WorldGen, step: i32, rings_out: i32, min_step: i32) -> Option<(i32, i32)> {
+/// of at least `min_step` blocks to the column beside it. `None` where the ground
+/// has none within `rings` rings: the game's, whose cliffs are a [`face`].
+fn cliff(gen: &WorldGen, step: i32, rings_out: i32, min_step: i32) -> Option<(i32, i32)> {
     rings(step, rings_out).find(|&(x, z)| {
         let h = height(gen, x, z);
         // Dry round it for the 16-block windows the tests count in (a cliff
@@ -245,6 +249,69 @@ pub fn cliff(gen: &WorldGen, step: i32, rings_out: i32, min_step: i32) -> Option
         }) && ((height(gen, x + 1, z) - h).abs() >= min_step
             || (height(gen, x, z + 1) - h).abs() >= min_step)
     })
+}
+
+/// The middle of the canyon nearest the origin, of those whose cells lie round it; `None` where
+/// there is none. Its walls are the sheer cliffs of the game's land: up to 72 blocks from one
+/// column to the next, where the ground round the highest summit has 16 at most.
+pub fn canyon(gen: &WorldGen) -> Option<[i32; 2]> {
+    let cells = (0..25).map(|k| (k % 5 - 2, k / 5 - 2));
+    let plans = cells.filter_map(|(i, j)| gen.maps().canyon_cell(i, j));
+    let middles = plans.flat_map(|plan| {
+        let middle = |stretch: &[[f64; 2]]| stretch[stretch.len() / 2].map(|v| v as i32);
+        let middles = plan.canyons.iter().map(|canyon| middle(&canyon.stretch));
+        middles.collect::<Vec<_>>()
+    });
+    middles.min_by_key(|at| at.iter().map(|&v| i64::from(v).pow(2)).sum::<i64>())
+}
+
+/// How many columns in a row a [`face`] is measured over, and what they climb at the least:
+/// more than fifty degrees. (On the game's land of five seeds the [`steepest`] climb 14 to 16
+/// blocks; with no rock in the land's climb they climb 5 to 7.)
+pub const FACE: [i32; 2] = [8, 11];
+
+/// **A face of rock**: the [`steepest`] flank of the mountains, where it is one. On land that
+/// has no rock in its climb, the picture tests' for one, the nearest step of five blocks.
+/// `None` where there is neither.
+pub fn face(gen: &WorldGen) -> Option<(i32, i32)> {
+    if gen.on_test_land() || gen.maps().steepness().rock().is_none() {
+        return cliff(gen, 32, 250, 5);
+    }
+    let (climb, at) = steepest(gen);
+    (climb >= FACE[1]).then_some(at)
+}
+
+/// Where the ground climbs the most over the columns of a [`FACE`], and by how much: of the
+/// lines down from the highest summits ([`peaks`]), 800 blocks each way along the axes. The
+/// hard layers of the rock make the faces (P3 §12.15), and they run round a mountain: a line
+/// down from its top crosses them.
+///
+/// Not beside a fault, where the rock on one side lies tens of blocks higher than on the
+/// other: a rule of ours that is wrong there makes a false slope. The step of five blocks
+/// that the tests asked of this land before stood nowhere else (#357).
+pub fn steepest(gen: &WorldGen) -> (i32, (i32, i32)) {
+    const ROUND: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    let throw = |x: i32, z: i32| fault(gen.maps().seed(), x.into(), z.into(), 32.0).1;
+    let whole = |(x, z): (i32, i32)| {
+        let here = throw(x, z);
+        let near = |(dx, dz): (i32, i32)| (throw(x + 64 * dx, z + 64 * dz) - here).abs() < 1.0;
+        ROUND.into_iter().all(near)
+    };
+    let mut best = (0, (0, 0));
+    for (x, z) in peaks(gen, 8) {
+        for (dx, dz) in ROUND {
+            let at = |k: i32| (x + k * dx, z + k * dz);
+            let line: Vec<i32> = (0..=800).map(|k| height(gen, at(k).0, at(k).1)).collect();
+            for k in FACE[0]..=800 {
+                let climb = (line[k as usize] - line[(k - FACE[0]) as usize]).abs();
+                let middle = at(k - FACE[0] / 2);
+                if climb > best.0 && whole(middle) {
+                    best = (climb, middle);
+                }
+            }
+        }
+    }
+    best
 }
 
 /// The `n` highest summits on a lattice of 64 within 9.6 km: columns higher
@@ -298,8 +365,8 @@ pub fn pits(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
         .collect()
 }
 
-/// The ground the tests of coarse risers stand on: a cliff where the world
-/// has one, else the steepest slope that has 40, 20 or 10 blocks of relief
+/// The ground the tests of coarse risers stand on: a face of rock ([`face`]) where the
+/// world has one, else the steepest slope that has 40, 20 or 10 blocks of relief
 /// within 64.
 pub fn mountain(gen: &WorldGen) -> (i32, i32) {
     // Dry for 96 blocks each way: the windows of nodes the tests count in are
@@ -311,7 +378,7 @@ pub fn mountain(gen: &WorldGen) -> (i32, i32) {
                 .all(|dx| height(gen, x + dx, z + dz) > SEA_LEVEL + 6)
         })
     };
-    cliff(gen, 32, 250, 5)
+    face(gen)
         .or_else(|| {
             [40, 20, 10].into_iter().find_map(|min| {
                 rings(128, 150).find(|&(x, z)| dry(x, z) && relief(gen, x, z) >= min)
@@ -412,19 +479,36 @@ pub fn gallery(gen: &WorldGen) -> Option<[[f64; 3]; 2]> {
     }))
 }
 
-/// Where a cave opens in a wall, found by rule: the nearest column to `(x, z)`, within
-/// `reach` blocks, with two rows of a cave open to the air beside it. The lowest of its
-/// open blocks, and the way out.
-pub fn mouth(gen: &WorldGen, [x, z]: [i32; 2], reach: i32) -> Option<([i32; 3], [i32; 2])> {
+/// Where a cave opens in a wall, found by rule: the nearest column to `at`, within `reach`
+/// blocks, with two rows of a cave open to the air beside it. The lowest of its open blocks,
+/// and the way out.
+pub fn mouth(gen: &WorldGen, at: [i32; 2], reach: i32) -> Option<([i32; 3], [i32; 2])> {
+    mouths(gen, at, reach, 0).next()
+}
+
+/// The [`mouth`]s in walls of `high` blocks or more, the nearest first, each 48 blocks or more
+/// from those before it.
+pub fn mouths(
+    gen: &WorldGen,
+    [x, z]: [i32; 2],
+    reach: i32,
+    high: i32,
+) -> impl Iterator<Item = ([i32; 3], [i32; 2])> {
     let far = reach + 1;
     let gen = gen.tiled([x - far, z - far], [x + far, z + far]);
-    rings(1, reach).find_map(|(dx, dz)| {
+    let mut found: Vec<[i32; 2]> = vec![];
+    rings(1, reach).filter_map(move |(dx, dz)| {
         let (x, z) = (x + dx, z + dz);
         let top = gen.surface_height(x, z);
         let beside = |[dx, dz]: [i32; 2]| (gen.surface_height(x + dx, z + dz), [dx, dz]);
         let (low, out) = GROUND_DIRECTIONS.map(beside).into_iter().min()?;
+        let is_near = |f: &[i32; 2]| (f[0] - x).abs().max((f[1] - z).abs()) < 48;
+        if top - low < high || found.iter().any(is_near) {
+            return None;
+        }
         let is_open = |y: i32| !gen.solid_on(x, y, z, top);
         let floor = (low + 1..top - 2).find(|&y| is_open(y) && is_open(y + 1))?;
+        found.push([x, z]);
         Some(([x, floor, z], out))
     })
 }
@@ -529,4 +613,295 @@ mod tests {
             }
         }
     }
+}
+
+// ── Where the grounds of a world with biomes show (`docs/BIOMES.md` §14) ────
+
+/// Where a picture is taken from, and which way it looks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Eye {
+    pub at: [f64; 3],
+    pub look: [f32; 3],
+}
+
+impl Eye {
+    /// `above` blocks over the ground of `(x, z)`, looking at `to`.
+    fn over(gen: &WorldGen, (x, z): (i32, i32), above: f64, to: [f64; 3]) -> Self {
+        let ground = gen.surface_height(x, z).max(SEA_LEVEL);
+        let at = [
+            f64::from(x) + 0.5,
+            f64::from(ground) + 1.0 + above,
+            f64::from(z) + 0.5,
+        ];
+        let look = std::array::from_fn(|a| (to[a] - at[a]) as f32);
+        Eye { at, look }
+    }
+}
+
+/// The sixteen ways a walker's eye is turned, as steps of about the same length.
+const HEADINGS: [(i32, i32); 16] = [
+    (10, 0),
+    (9, 4),
+    (7, 7),
+    (4, 9),
+    (0, 10),
+    (-4, 9),
+    (-7, 7),
+    (-9, 4),
+    (-10, 0),
+    (-9, -4),
+    (-7, -7),
+    (-4, -9),
+    (0, -10),
+    (4, -9),
+    (7, -7),
+    (9, -4),
+];
+
+/// What a column shows to somebody who looks at it from the beach.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shows {
+    Sand,
+    Water,
+    Land,
+    /// Higher than the eye by so much that it hides what is behind it.
+    Wall,
+}
+
+/// How much of a beach lies ahead of an eye on `(x, z)` turned to `(hx, hz)`,
+/// and on which side its sea is (1 right of the eye, -1 left): the sand is in
+/// front of the eye, the water on one side and green land on the other. `None`
+/// where it is not so. Counted in columns of a wedge as wide as the picture.
+fn beach_view(
+    shows: &mut impl FnMut(i32, i32) -> (Shows, i32),
+    (x, z): (i32, i32),
+    (hx, hz): (i32, i32),
+) -> Option<(u32, i32)> {
+    // Of the columns to the left, ahead and to the right: how many, and of
+    // those how many of each kind.
+    let mut count = [[0u32; 4]; 3];
+    let (mut near, mut near_sand) = (0, 0);
+    for d in [4, 7, 10, 14, 18, 23, 29, 36] {
+        for quarter in -4..=4 {
+            // `quarter` of the distance to the side: to 45 degrees each way.
+            let side = d * quarter / 4;
+            let at = (x + (hx * d - hz * side) / 10, z + (hz * d + hx * side) / 10);
+            let (what, rise) = shows(at.0, at.1);
+            // Nothing close by stands up in front of the eye.
+            if d <= 10 && rise > 1 {
+                return None;
+            }
+            count[(quarter.signum() + 1) as usize][what as usize] += 1;
+            if d <= 18 && quarter.abs() <= 1 {
+                near += 1;
+                near_sand += u32::from(what == Shows::Sand);
+            }
+        }
+    }
+    let total: u32 = count.iter().flatten().sum();
+    let sand: u32 = count.iter().map(|c| c[Shows::Sand as usize]).sum();
+    let walls: u32 = count.iter().map(|c| c[Shows::Wall as usize]).sum();
+    if walls * 16 > total || near_sand * 4 < near * 3 || sand * 3 < total {
+        return None;
+    }
+    [1, -1].into_iter().find_map(|sea| {
+        let wet = &count[(sea + 1) as usize];
+        let dry = &count[(1 - sea) as usize];
+        let (of_wet, of_dry): (u32, u32) = (wet.iter().sum(), dry.iter().sum());
+        let water = wet[Shows::Water as usize];
+        let land = dry[Shows::Land as usize];
+        // A fifth of its side each, and more of either counts up to half.
+        (water * 5 >= of_wet && land * 5 >= of_dry)
+            .then(|| (sand + water.min(of_wet / 2) + land.min(of_dry / 2), sea))
+    })
+}
+
+/// An eye on a beach: its score, the column it stands on, its heading, and on
+/// which side the sea is.
+type BeachEye = (u32, (i32, i32), (i32, i32), i32);
+
+/// **A warm beach with room on it**, seen by somebody who walks on it: of the
+/// coasts, the nearest with an eye on the sand, standing height, that looks
+/// along the shore with the sand in front, the sea on one side and the land on
+/// the other; and the same coast from 60 blocks up.
+pub fn beach(gen: &WorldGen) -> Option<(Eye, Eye)> {
+    let surfaces = gen.surfaces()?;
+    let sand = |x: i32, z: i32| {
+        let ground = surfaces.get(gen.surface_at(x, z));
+        !ground.rock && ground.top == surfaces.sand()
+    };
+    let dry = |x: i32, z: i32| gen.surface_height(x, z) >= SEA_LEVEL;
+    // A desert's shore is sand all over: the beach looked for is one with
+    // something else behind it, and a desert's only where there is none.
+    let green = |x: i32, z: i32| {
+        gen.biome_at(x, z)
+            .is_some_and(|b| surfaces.get(surfaces.of_biome(b)).top != surfaces.sand())
+    };
+    let coasts_with = [true, false]
+        .into_iter()
+        .flat_map(|behind| coasts(gen).take(400).map(move |c| (c, behind)));
+    for ((cx, cz), behind) in coasts_with {
+        // The land field's coast is a node or two off the blocks': look round.
+        let stands: Vec<(i32, i32)> = rings(4, 24)
+            .map(|(dx, dz)| (cx + dx, cz + dz))
+            .filter(|&(x, z)| dry(x, z) && sand(x, z) && (!behind || green(x, z)))
+            // A few blocks from the water: not on its edge.
+            .filter(|&(x, z)| {
+                GROUND_DIRECTIONS.iter().all(|&d| {
+                    let (dx, dz) = (d[0] * 4, d[1] * 4);
+                    dry(x + dx, z + dz)
+                })
+            })
+            .take(48)
+            .collect();
+        if stands.is_empty() {
+            continue;
+        }
+        let mut seen = BTreeMap::new();
+        let mut best: Option<BeachEye> = None;
+        for &(x, z) in &stands {
+            let eye = gen.surface_height(x, z);
+            let mut shows = |x: i32, z: i32| {
+                let (height, sandy) = *seen
+                    .entry((x, z))
+                    .or_insert_with(|| (gen.surface_height(x, z), sand(x, z)));
+                let what = if height > eye + 3 {
+                    Shows::Wall
+                } else if height < SEA_LEVEL {
+                    Shows::Water
+                } else if sandy {
+                    Shows::Sand
+                } else {
+                    Shows::Land
+                };
+                (what, height - eye)
+            };
+            for heading in HEADINGS {
+                if let Some((score, sea)) = beach_view(&mut shows, (x, z), heading) {
+                    if best.is_none_or(|b| score > b.0) {
+                        best = Some((score, (x, z), heading, sea));
+                    }
+                }
+            }
+        }
+        if let Some((_, (x, z), (hx, hz), sea)) = best {
+            let (ax, az) = (f64::from(hx) / 10.0, f64::from(hz) / 10.0);
+            // To the side of the sea, a unit long.
+            let (ox, oz) = (-az * f64::from(sea), ax * f64::from(sea));
+            let ground = f64::from(gen.surface_height(x, z));
+            // A little down: the horizon stays in the picture's upper half.
+            let to = [
+                f64::from(x) + 0.5 + 40.0 * ax,
+                ground + 2.6 - 7.0,
+                f64::from(z) + 0.5 + 40.0 * az,
+            ];
+            let near = Eye::over(gen, (x, z), 1.6, to);
+            let back = (
+                x + (60.0 * ox - 90.0 * ax) as i32,
+                z + (60.0 * oz - 90.0 * az) as i32,
+            );
+            let high = Eye::over(
+                gen,
+                back,
+                60.0,
+                [
+                    f64::from(x) + 90.0 * ax - 18.0 * ox,
+                    f64::from(SEA_LEVEL) - 2.0,
+                    f64::from(z) + 90.0 * az - 18.0 * oz,
+                ],
+            );
+            return Some((near, high));
+        }
+    }
+    None
+}
+
+/// **The border of two lands that look different**, from a height on one side:
+/// the nearest, walking out along the four axes, where the ground of the biome
+/// changes its top block on dry land.
+pub fn biome_border(gen: &WorldGen) -> Option<Eye> {
+    let surfaces = gen.surfaces()?;
+    let top = |x: i32, z: i32| {
+        let biome = gen.biome_at(x, z).expect("a world with biomes");
+        (gen.surface_height(x, z) > SEA_LEVEL + 4)
+            .then(|| surfaces.get(surfaces.of_biome(biome)).top)
+    };
+    let axes = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    for k in 1..2_000 {
+        for (dx, dz) in axes {
+            let at = |d: i32| (dx * d, dz * d);
+            let (a, b) = (at((k - 1) * 256), at(k * 256));
+            let (ta, tb) = (top(a.0, a.1), top(b.0, b.1));
+            if ta.is_none() || tb.is_none() || ta == tb {
+                continue;
+            }
+            let (mut lo, mut hi) = ((k - 1) * 256, k * 256);
+            while hi - lo > 4 {
+                let mid = (lo + hi) / 2;
+                let p = at(mid);
+                if top(p.0, p.1) == ta {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            // Dry on both sides for a way, or it is a shore and no border.
+            let dry = (-8..=8).all(|s| {
+                let p = at(lo + s * 32);
+                gen.surface_height(p.0, p.1) > SEA_LEVEL
+            });
+            if !dry {
+                continue;
+            }
+            let border = at(lo);
+            // The highest ground 200 to 300 blocks to this side of it.
+            let stand = (-10..=10)
+                .flat_map(|s| (7..=10).map(move |d| (d * 32, s * 32)))
+                .map(|(back, side)| {
+                    (
+                        border.0 - dx * back + dz * side,
+                        border.1 - dz * back + dx * side,
+                    )
+                })
+                .max_by_key(|&(x, z)| gen.surface_height(x, z))?;
+            let to = [
+                f64::from(border.0),
+                f64::from(gen.surface_height(border.0, border.1)),
+                f64::from(border.1),
+            ];
+            return Some(Eye::over(gen, stand, 45.0, to));
+        }
+    }
+    None
+}
+
+/// **A mountainside of bare rock over green**: of the summits near the origin,
+/// the one with the most bare rock round it, seen from low ground before it.
+pub fn bare_flank(gen: &WorldGen) -> Option<Eye> {
+    let surfaces = gen.surfaces()?;
+    let bare = |x: i32, z: i32| surfaces.get(gen.surface_at(x, z)).rock;
+    let rock_round = |(px, pz): (i32, i32)| {
+        (-20..=20)
+            .flat_map(|i| (-20..=20).map(move |j| (px + i * 12, pz + j * 12)))
+            .filter(|&(x, z)| gen.surface_height(x, z) >= SEA_LEVEL && bare(x, z))
+            .count()
+    };
+    let summit = peaks(gen, 12).into_iter().max_by_key(|&p| rock_round(p))?;
+    let stand = (-12..=12)
+        .flat_map(|i| (-12..=12).map(move |j| (i * 48, j * 48)))
+        .filter(|&(dx, dz)| {
+            let d2 = dx * dx + dz * dz;
+            (350 * 350..=550 * 550).contains(&d2)
+        })
+        .map(|(dx, dz)| (summit.0 + dx, summit.1 + dz))
+        .filter(|&(x, z)| gen.surface_height(x, z) > SEA_LEVEL)
+        .min_by_key(|&(x, z)| gen.surface_height(x, z))?;
+    let top = f64::from(gen.surface_height(summit.0, summit.1));
+    let ground = f64::from(gen.surface_height(stand.0, stand.1));
+    let to = [
+        f64::from(summit.0),
+        ground + (top - ground) * 0.55,
+        f64::from(summit.1),
+    ];
+    Some(Eye::over(gen, stand, 30.0, to))
 }

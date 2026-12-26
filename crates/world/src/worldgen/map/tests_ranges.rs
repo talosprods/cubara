@@ -29,7 +29,7 @@ fn builder(seed: u64) -> RegionBuilder<RangeSteepness> {
 
 /// The first `count` plateaus of `seed` in the cells around the origin, nearest
 /// cell first, with the cell they came from.
-fn plateaus(s: &RangeSteepness, count: usize) -> Vec<((i64, i64), Plateau)> {
+pub(super) fn plateaus(s: &RangeSteepness, count: usize) -> Vec<((i64, i64), Plateau)> {
     let mut cells: Vec<(i64, i64)> = (-6..6).flat_map(|j| (-6..6).map(move |i| (i, j))).collect();
     cells.sort_by_key(|&(i, j)| (i * i + j * j, j, i));
     cells
@@ -42,7 +42,7 @@ fn plateaus(s: &RangeSteepness, count: usize) -> Vec<((i64, i64), Plateau)> {
 /// `n` unit vectors round the circle, counter-clockwise from east, by halving
 /// the angle between the four axes with `sqrt` alone (no trigonometry in this
 /// module). `n` is 4 times a power of two.
-fn circle(n: usize) -> Vec<(f64, f64)> {
+pub(super) fn circle(n: usize) -> Vec<(f64, f64)> {
     let mut points: Vec<(f64, f64)> = vec![(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
     while points.len() < n {
         let mut next = Vec::with_capacity(points.len() * 2);
