@@ -65,6 +65,13 @@ pub(super) const CRACK_SINK: u64 = 748;
 pub(super) const BEND_T_SALT: u64 = 1140;
 pub(super) const BEND_WET_SALT: u64 = 1150;
 
+/// Where a cell's summit stands and how large it is, how its ridges bend (two), and
+/// where the hills are steep (`map/summits.rs`).
+pub(super) const SUMMIT: u64 = 750;
+pub(super) const SUMMIT_FOOT: u64 = 751;
+pub(super) const STEEP_HILLS: u64 = 752;
+pub(super) const SUMMIT_BEND: u64 = 753;
+
 /// The salts held by streams that keep theirs where they are used, whole ranges
 /// where a salt counts on by map level, by octave or by edge.
 #[cfg(test)]
@@ -139,7 +146,9 @@ mod tests {
         ];
         let mut all: Vec<_> = own.map(|salt| (salt..=salt, "the rock's")).to_vec();
         all.extend(cracks.map(|salt| (salt..=salt, "the cracks'")));
+        let summits = [SUMMIT, SUMMIT_FOOT, STEEP_HILLS, SUMMIT_BEND];
         all.extend(floors.map(|salt| (salt..=salt, "the canyons' floors'")));
+        all.extend(summits.map(|salt| (salt..=salt, "the summits'")));
         all.extend(ELSEWHERE);
         all.sort_by_key(|(salts, _)| *salts.start());
         for two in all.windows(2) {

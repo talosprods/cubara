@@ -7,7 +7,7 @@
 //! **Found on the land before the rivers** ([`WorldGen::plane_height`], #354):
 //! the heights a search compares are the maps' plane, not the ground a river
 //! climbs from and cuts. So a place is where it was before the rivers were in
-//! the blocks, a gorge's wall is not taken for the rock world's first cliff, and
+//! the blocks, a gorge's wall is not taken for a face of rock, and
 //! a search costs what it did: a column asked alone reads the river lines round
 //! it, which a ring search of thousands of columns cannot afford (the rock
 //! world's mountain took 294 s in release over the carved ground, 8.5 s over the
@@ -22,6 +22,8 @@ use super::cracks::{apart2, Piece, BLOCK, WHOLE};
 use super::hydro::{Hydro, Near};
 use super::map::lakes::{Lake, LAKE_REACH};
 use super::map::node::wet_state;
+use super::map::rock::fault;
+use super::map::steepness::Steepness;
 use super::sinkholes::Sinkhole;
 use super::{Column, WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
 
@@ -234,9 +236,9 @@ pub fn coast_line(gen: &WorldGen, columns: i32) -> (i32, i32) {
 }
 
 /// The first column, nearest the origin on a lattice of `step`, with a step
-/// of at least `min_step` blocks to the column beside it: a cliff. `None`
-/// where the ground has none within `rings` rings (the game's, without rock).
-pub fn cliff(gen: &WorldGen, step: i32, rings_out: i32, min_step: i32) -> Option<(i32, i32)> {
+/// of at least `min_step` blocks to the column beside it. `None` where the ground
+/// has none within `rings` rings: the game's, whose cliffs are a [`face`].
+fn cliff(gen: &WorldGen, step: i32, rings_out: i32, min_step: i32) -> Option<(i32, i32)> {
     rings(step, rings_out).find(|&(x, z)| {
         let h = height(gen, x, z);
         // Dry round it for the 16-block windows the tests count in (a cliff
@@ -248,6 +250,69 @@ pub fn cliff(gen: &WorldGen, step: i32, rings_out: i32, min_step: i32) -> Option
         }) && ((height(gen, x + 1, z) - h).abs() >= min_step
             || (height(gen, x, z + 1) - h).abs() >= min_step)
     })
+}
+
+/// The middle of the canyon nearest the origin, of those whose cells lie round it; `None` where
+/// there is none. Its walls are the sheer cliffs of the game's land: up to 72 blocks from one
+/// column to the next, where the ground round the highest summit has 16 at most.
+pub fn canyon(gen: &WorldGen) -> Option<[i32; 2]> {
+    let cells = (0..25).map(|k| (k % 5 - 2, k / 5 - 2));
+    let plans = cells.filter_map(|(i, j)| gen.maps().canyon_cell(i, j));
+    let middles = plans.flat_map(|plan| {
+        let middle = |stretch: &[[f64; 2]]| stretch[stretch.len() / 2].map(|v| v as i32);
+        let middles = plan.canyons.iter().map(|canyon| middle(&canyon.stretch));
+        middles.collect::<Vec<_>>()
+    });
+    middles.min_by_key(|at| at.iter().map(|&v| i64::from(v).pow(2)).sum::<i64>())
+}
+
+/// How many columns in a row a [`face`] is measured over, and what they climb at the least:
+/// more than fifty degrees. (On the game's land of five seeds the [`steepest`] climb 14 to 16
+/// blocks; with no rock in the land's climb they climb 5 to 7.)
+pub const FACE: [i32; 2] = [8, 11];
+
+/// **A face of rock**: the [`steepest`] flank of the mountains, where it is one. On land that
+/// has no rock in its climb, the picture tests' for one, the nearest step of five blocks.
+/// `None` where there is neither.
+pub fn face(gen: &WorldGen) -> Option<(i32, i32)> {
+    if gen.on_test_land() || gen.maps().steepness().rock().is_none() {
+        return cliff(gen, 32, 250, 5);
+    }
+    let (climb, at) = steepest(gen);
+    (climb >= FACE[1]).then_some(at)
+}
+
+/// Where the ground climbs the most over the columns of a [`FACE`], and by how much: of the
+/// lines down from the highest summits ([`peaks`]), 800 blocks each way along the axes. The
+/// hard layers of the rock make the faces (P3 §12.15), and they run round a mountain: a line
+/// down from its top crosses them.
+///
+/// Not beside a fault, where the rock on one side lies tens of blocks higher than on the
+/// other: a rule of ours that is wrong there makes a false slope. The step of five blocks
+/// that the tests asked of this land before stood nowhere else (#357).
+pub fn steepest(gen: &WorldGen) -> (i32, (i32, i32)) {
+    const ROUND: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    let throw = |x: i32, z: i32| fault(gen.maps().seed(), x.into(), z.into(), 32.0).1;
+    let whole = |(x, z): (i32, i32)| {
+        let here = throw(x, z);
+        let near = |(dx, dz): (i32, i32)| (throw(x + 64 * dx, z + 64 * dz) - here).abs() < 1.0;
+        ROUND.into_iter().all(near)
+    };
+    let mut best = (0, (0, 0));
+    for (x, z) in peaks(gen, 8) {
+        for (dx, dz) in ROUND {
+            let at = |k: i32| (x + k * dx, z + k * dz);
+            let line: Vec<i32> = (0..=800).map(|k| height(gen, at(k).0, at(k).1)).collect();
+            for k in FACE[0]..=800 {
+                let climb = (line[k as usize] - line[(k - FACE[0]) as usize]).abs();
+                let middle = at(k - FACE[0] / 2);
+                if climb > best.0 && whole(middle) {
+                    best = (climb, middle);
+                }
+            }
+        }
+    }
+    best
 }
 
 /// The `n` highest summits on a lattice of 64 within 9.6 km: columns higher
@@ -301,8 +366,8 @@ pub fn pits(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
         .collect()
 }
 
-/// The ground the tests of coarse risers stand on: a cliff where the world
-/// has one, else the steepest slope that has 40, 20 or 10 blocks of relief
+/// The ground the tests of coarse risers stand on: a face of rock ([`face`]) where the
+/// world has one, else the steepest slope that has 40, 20 or 10 blocks of relief
 /// within 64.
 pub fn mountain(gen: &WorldGen) -> (i32, i32) {
     // Dry for 96 blocks each way: the windows of nodes the tests count in are
@@ -314,7 +379,7 @@ pub fn mountain(gen: &WorldGen) -> (i32, i32) {
                 .all(|dx| height(gen, x + dx, z + dz) > SEA_LEVEL + 6)
         })
     };
-    cliff(gen, 32, 250, 5)
+    face(gen)
         .or_else(|| {
             [40, 20, 10].into_iter().find_map(|min| {
                 rings(128, 150).find(|&(x, z)| dry(x, z) && relief(gen, x, z) >= min)
@@ -415,19 +480,36 @@ pub fn gallery(gen: &WorldGen) -> Option<[[f64; 3]; 2]> {
     }))
 }
 
-/// Where a cave opens in a wall, found by rule: the nearest column to `(x, z)`, within
-/// `reach` blocks, with two rows of a cave open to the air beside it. The lowest of its
-/// open blocks, and the way out.
-pub fn mouth(gen: &WorldGen, [x, z]: [i32; 2], reach: i32) -> Option<([i32; 3], [i32; 2])> {
+/// Where a cave opens in a wall, found by rule: the nearest column to `at`, within `reach`
+/// blocks, with two rows of a cave open to the air beside it. The lowest of its open blocks,
+/// and the way out.
+pub fn mouth(gen: &WorldGen, at: [i32; 2], reach: i32) -> Option<([i32; 3], [i32; 2])> {
+    mouths(gen, at, reach, 0).next()
+}
+
+/// The [`mouth`]s in walls of `high` blocks or more, the nearest first, each 48 blocks or more
+/// from those before it.
+pub fn mouths(
+    gen: &WorldGen,
+    [x, z]: [i32; 2],
+    reach: i32,
+    high: i32,
+) -> impl Iterator<Item = ([i32; 3], [i32; 2])> {
     let far = reach + 1;
     let gen = gen.tiled([x - far, z - far], [x + far, z + far]);
-    rings(1, reach).find_map(|(dx, dz)| {
+    let mut found: Vec<[i32; 2]> = vec![];
+    rings(1, reach).filter_map(move |(dx, dz)| {
         let (x, z) = (x + dx, z + dz);
         let top = gen.surface_height(x, z);
         let beside = |[dx, dz]: [i32; 2]| (gen.surface_height(x + dx, z + dz), [dx, dz]);
         let (low, out) = GROUND_DIRECTIONS.map(beside).into_iter().min()?;
+        let is_near = |f: &[i32; 2]| (f[0] - x).abs().max((f[1] - z).abs()) < 48;
+        if top - low < high || found.iter().any(is_near) {
+            return None;
+        }
         let is_open = |y: i32| !gen.solid_on(x, y, z, top);
         let floor = (low + 1..top - 2).find(|&y| is_open(y) && is_open(y + 1))?;
+        found.push([x, z]);
         Some(([x, floor, z], out))
     })
 }

@@ -6,12 +6,13 @@
 //!   chunk borders, and is black past fifteen;
 //! - on the game's own land, at a pit and under a tree, every corner of
 //!   every face of level 0 is the mean of the open cells that touch it;
+//! - on a cliff a wall is in daylight where two levels of detail meet on it;
 //! - the order nodes are meshed in, and what the cache of the land's facts
 //!   already holds, change no vertex;
 //! - without light every corner is in full daylight, and a node in the open
 //!   is the same mesh with light and without.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use cubara_voxel::{
@@ -399,7 +400,9 @@ impl WorldLight<'_> {
 
     /// The light of a face of the chunk `of` whose front cell `p` lets none
     /// through: daylight at the top of the bare land, a level less a block
-    /// under it. A chunk with daylight in every open cell shows daylight.
+    /// under it. The land as it is, or as the level above draws it where that
+    /// is lower: only over that one's ground is such a face seen. A chunk with
+    /// daylight in every open cell shows daylight.
     fn covered(&mut self, of: ChunkCoord, p: [i32; 3]) -> u32 {
         let (world, land, room) = (self.world, self.land, &mut self.room);
         let own = self
@@ -409,7 +412,12 @@ impl WorldLight<'_> {
         if own.sky == Channel::Uniform(15) {
             return 15;
         }
-        (15 + (p[1] - self.bare_top(p[0], p[2])).min(0)).max(0) as u32
+        let above = self.world.snapshot().cell_ground(p[0] & !1, p[2] & !1, 2);
+        let above = above
+            .water_top
+            .map_or(above.top, |water| water.max(above.top));
+        let top = self.bare_top(p[0], p[2]).min(above);
+        (15 + (p[1] - top).min(0)).max(0) as u32
     }
 
     /// The four cells that touch the corner of a face whose front cell is
@@ -589,6 +597,168 @@ fn every_corner_is_the_mean_of_the_open_cells_that_touch_it() {
             "{name}: only {daylit} corners over the land"
         );
     }
+}
+
+/// **A cliff is in daylight where two levels of detail meet on it** (§6.1, as built). A wall
+/// on a node's border that a neighbour of its own level covers is drawn for one at another
+/// level, which draws its ground lower there, and is seen over that ground: in the open air.
+/// With its own level's top alone it was dark from 15 blocks under that on, a black strip
+/// down the whole cliff (#357).
+///
+/// Held round the three caves nearest a canyon's middle that come out of a wall of 40 blocks or
+/// more, at every level, on the corners that rock of the node's own level covers and a neighbour
+/// at another level leaves in the open. By caves, because a chunk with daylight in every open
+/// cell shows daylight there too, whatever the rule says.
+#[test]
+fn a_cliff_is_in_daylight_where_two_levels_meet() {
+    let (world, registry, blocks) = setup();
+    let gen = WorldGen::new(DEFAULT_SEED);
+    let land = FactsCache::new(blocks, &registry);
+    let snapshot = world.snapshot();
+    let middle = places::canyon(&gen).expect("a canyon round the origin");
+    let mouths: Vec<[i32; 3]> = places::mouths(&gen, middle, 400, 40)
+        .map(|(mouth, _)| mouth)
+        .take(3)
+        .collect();
+    assert_eq!(mouths.len(), 3, "caves in its wall");
+    // The top a level draws over the column: a block of level 0, or its cell's.
+    let top = |[x, z]: [i32; 2], level: u32| {
+        let (ground, water) = if level == 0 {
+            let column = snapshot.column(x, z);
+            (column.top, column.water_top)
+        } else {
+            let w = 1 << level;
+            let cell = snapshot.cell_ground(x & -w, z & -w, w);
+            (cell.top, cell.water_top)
+        };
+        water.map_or(ground, |water| water.max(ground))
+    };
+    for level in 0..=3 {
+        // Corners held, and those of them that their own level's top alone would leave dark.
+        let (mut held, mut deep) = (0, 0);
+        for &[x, _, z] in &mouths {
+            for built in meshed(
+                &world,
+                &registry,
+                blocks,
+                &nodes_of_a_wall([x, z], level, &top),
+                Some(&land),
+            ) {
+                let counts = held_to_the_open_air(&built, &world, blocks, &top);
+                held += counts[0];
+                deep += counts[1];
+            }
+        }
+        println!("level {level} by {mouths:?}: {held} corners, {deep} of them deep");
+        assert!(
+            deep > 20,
+            "level {level}: only {deep} corners that would be dark"
+        );
+    }
+}
+
+/// The nodes of a level that hold the wall by the column, and those beside them.
+fn nodes_of_a_wall(
+    [x, z]: [i32; 2],
+    level: u32,
+    top: &impl Fn([i32; 2], u32) -> i32,
+) -> Vec<NodeKey> {
+    let w = 1 << level;
+    let beside = || (-1..=1).flat_map(|j| (-1..=1).map(move |i| [i, j]));
+    let tops: Vec<i32> = beside()
+        .map(|[i, j]| top([x + 2 * i, z + 2 * j], 0))
+        .collect();
+    let (low, high) = (tops.iter().min().unwrap(), tops.iter().max().unwrap());
+    let rows = low.div_euclid(SIZE)..=high.div_euclid(SIZE);
+    let nodes: BTreeSet<NodeKey> = beside()
+        .flat_map(|[i, j]| {
+            rows.clone()
+                .map(move |y| [x + i * SIZE * w, y * SIZE, z + j * SIZE * w])
+        })
+        .map(|[x, y, z]| NodeKey::containing(ChunkCoord::from_block(x, y, z), level))
+        .collect();
+    nodes.into_iter().collect()
+}
+
+/// Asserts full daylight on every corner of the walls on the borders of `built` that rock of its
+/// own level covers and a neighbour at another level leaves in the open. How many corners that
+/// were, and how many of them their own level's top alone would leave dark: 15 blocks and more
+/// under it, and not in a chunk with daylight in every open cell, which shows that there too.
+fn held_to_the_open_air(
+    built: &BuiltNode,
+    world: &World,
+    blocks: TerrainBlocks,
+    top: &impl Fn([i32; 2], u32) -> i32,
+) -> [usize; 2] {
+    let Some(geometry) = &built.geometry else {
+        return [0, 0];
+    };
+    let (level, origin) = (built.node.level, built.node.world_origin());
+    let w = 1 << level;
+    let quads = || geometry.mesh.quads().filter(|q| !q[0].is_latent());
+    let has_own_light = level > 0 || quads().any(|q| q.iter().any(|v| v.sky() < 15));
+    let (mut held, mut deep) = (0, 0);
+    for quad in quads() {
+        let normal = quad[0].face().normal().map(|n| n as i32);
+        let Some(k) = [0, 2].into_iter().find(|&k| normal[k] != 0) else {
+            continue;
+        };
+        let at: Vec<[i32; 3]> = quad.iter().map(|&v| place(built, v)).collect();
+        let border = origin[k] + if normal[k] > 0 { SIZE * w } else { 0 };
+        if at.iter().any(|p| p[k] != border) {
+            continue;
+        }
+        let sum = [0, 1, 2].map(|k| at.iter().map(|p| p[k]).sum::<i32>());
+        for (&v, p) in quad.iter().zip(&at) {
+            // The cell the wall looks into at this corner.
+            let front: [i32; 3] = std::array::from_fn(|j| match j {
+                _ if j == k => p[j] - if normal[j] < 0 { w } else { 0 },
+                1 => p[1] - i32::from(4 * p[1] > sum[1]),
+                _ => p[j] - if 4 * p[j] > sum[j] { w } else { 0 },
+            });
+            let own = top([front[0], front[2]], level);
+            // The corner shows the mean of the cells in front that touch it, so a cave that opens
+            // beside it counts in it.
+            let is_open = |[up, along]: [i32; 2]| {
+                let mut cell = front;
+                cell[1] = p[1] - up;
+                cell[2 - k] = p[2 - k] - along;
+                !world.is_solid_at(cell[0], cell[1], cell[2], blocks)
+            };
+            let round = [[0, 0], [0, 1], [1, 0], [1, 1]];
+            let by_a_cave = level == 0 && round.into_iter().any(is_open);
+            let [x, y, z] = front;
+            if y > own || by_a_cave {
+                continue;
+            }
+            // The ground of the neighbours at the levels beside: the cell that holds this one,
+            // and the half cells that touch the wall.
+            let mut lowest = top([x, z], level + 1);
+            if level > 0 {
+                let near = front[k] + if normal[k] < 0 { w / 2 } else { 0 };
+                for along in [0, w / 2] {
+                    let mut half = [x + along, z + along];
+                    half[k / 2] = near;
+                    lowest = lowest.min(top(half, level - 1));
+                }
+            }
+            if y > lowest {
+                held += 1;
+                deep += usize::from(has_own_light && own - y >= 15);
+                assert_eq!(
+                    (v.sky(), v.parent_sky()),
+                    (15, 15),
+                    "{:?}: the corner at {p:?} of a {:?} face, {} blocks under the top of its own \
+                     level and {} over the ground a neighbour draws",
+                    built.node,
+                    quad[0].face(),
+                    own - y,
+                    y - lowest
+                );
+            }
+        }
+    }
+    [held, deep]
 }
 
 /// The blocks that `quad` of `built` is the face of. One that has no height until
@@ -847,7 +1017,9 @@ fn a_coarse_node_is_lit_by_the_tops_of_its_cells() {
             };
             // The nine nodes round the place, and then ring by ring until
             // there is enough to hold: a vertex is put on an edge where tops
-            // of two sizes meet, and on land without pits few do.
+            // of two sizes meet, and on land without pits few do. Each node is
+            // the one its own ground is in: on the flank of a summit that is
+            // soon another row than the summit's, which holds hardly a top.
             let mut sum = CoarseHeld::default();
             let mut ring = 0;
             while ring < 4 && !enough(&sum) {
@@ -856,7 +1028,10 @@ fn a_coarse_node_is_lit_by_the_tops_of_its_cells() {
                     .flat_map(|dz| (-ring..=ring).map(move |dx| (dx, dz)))
                     .filter(|&(dx, dz): &(i32, i32)| ring == 1 || dx.abs().max(dz.abs()) == ring)
                     .map(|(dx, dz)| {
-                        NodeKey::new(level, [mid.pos[0] + dx, mid.pos[1], mid.pos[2] + dz])
+                        let w = SIZE << level;
+                        let [x, z] = [mid.pos[0] + dx, mid.pos[2] + dz].map(|v| v * w + w / 2);
+                        let ground = world.column(x, z).surface;
+                        NodeKey::containing(ChunkCoord::from_block(x, ground, z), level)
                     })
                     .collect();
                 for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {

@@ -40,10 +40,10 @@ fn round(places: impl IntoIterator<Item = (i32, i32)>) -> Vec<[i32; 2]> {
     places.into_iter().flat_map(nine).collect()
 }
 
-/// Dry ground: the nearest there is, and the nearest steep slope and cliff.
+/// Dry ground: the nearest there is, the nearest steep slope and a face of rock.
 fn on_land(gen: &WorldGen) -> Vec<[i32; 2]> {
     let steep = places::steep_place(gen, 128, 40);
-    let cliff = places::cliff(gen, 32, 40, 5);
+    let cliff = places::face(gen);
     round(
         [places::dry_land(gen)]
             .into_iter()
@@ -494,6 +494,135 @@ fn the_ground_is_whole() {
     assert!(opened > 60, "{opened} opened");
 }
 
+/// What of the ground in a square of `side` blocks holds on neither to what lies under it
+/// nor to what lies beyond the square, as a block of it and how many; and how many of its
+/// columns have a hole in their side.
+fn loose_ground(gen: &WorldGen, first: [i32; 2], side: i32) -> (usize, Vec<([i32; 3], i32)>) {
+    let last = first.map(|v| v + side - 1);
+    let tile = gen.tiled(first.map(|v| v - 1), last.map(|v| v + 1));
+    let at = |k: i32| [first[0] + k % side, first[1] + k / side];
+    let own: Vec<Ground> = (0..side * side)
+        .map(|k| tile.ground_at(at(k)[0], at(k)[1]))
+        .collect();
+    let surfaces = || own.iter().map(|g| g.surface);
+    let low = surfaces().min().expect("columns") - 48;
+    // (The rows a job asks its caves for are bits of one word.)
+    let slabs: Vec<WorldGen> = (low..=surfaces().max().expect("columns"))
+        .step_by(48)
+        .map(|y| {
+            let (min, max) = ([first[0], y, first[1]], [last[0], y + 47, last[1]]);
+            tile.clone().over_caves(min, max)
+        })
+        .collect();
+    // The runs of ground in each column, from the lowest up.
+    let mut holes = 0;
+    let column = |k: i32| {
+        let ([x, z], g) = (at(k), own[k as usize]);
+        let beside = tile.beside(x, z);
+        let is_ground = |y: i32| {
+            let of = &slabs[((y - low) / 48) as usize];
+            matches!(
+                of.level0(x, y, z, g, &beside),
+                Level0::Ground | Level0::Sealed
+            )
+        };
+        let mut runs: Vec<[i32; 2]> = Vec::new();
+        for y in (low..=g.surface).filter(|&y| is_ground(y)) {
+            match runs.last_mut().filter(|r| r[1] == y - 1) {
+                Some(run) => run[1] = y,
+                None => runs.push([y, y]),
+            }
+        }
+        let bare = (0..4).map(|d| beside(d).surface).min().expect("four") + 1;
+        let left: i32 = runs
+            .iter()
+            .map(|r| (r[1] - r[0].max(bare) + 1).max(0))
+            .sum();
+        holes += usize::from(left < g.surface - bare + 1);
+        runs
+    };
+    let runs: Vec<Vec<[i32; 2]>> = (0..side * side).map(column).collect();
+    // From below and from beyond, to whatever touches what holds.
+    let mut holds: Vec<Vec<bool>> = runs.iter().map(|r| vec![false; r.len()]).collect();
+    let mut next = Vec::new();
+    for k in 0..side * side {
+        let is_edge = [k % side, k / side]
+            .iter()
+            .any(|&v| v == 0 || v == side - 1);
+        for (n, held) in holds[k as usize].iter_mut().enumerate() {
+            if n == 0 || is_edge {
+                *held = true;
+                next.push((k, n));
+            }
+        }
+    }
+    while let Some((k, n)) = next.pop() {
+        let [a, b] = runs[k as usize][n];
+        for [dx, dz] in GROUND_DIRECTIONS {
+            let [x, z] = [k % side + dx, k / side + dz];
+            if x < 0 || z < 0 || x >= side || z >= side {
+                continue;
+            }
+            let q = z * side + x;
+            for (m, &[c, d]) in runs[q as usize].iter().enumerate() {
+                if c <= b && a <= d && !holds[q as usize][m] {
+                    holds[q as usize][m] = true;
+                    next.push((q, m));
+                }
+            }
+        }
+    }
+    let mut loose = Vec::new();
+    for k in 0..side * side {
+        for (n, &[a, b]) in runs[k as usize].iter().enumerate() {
+            if !holds[k as usize][n] {
+                loose.push(([at(k)[0], a, at(k)[1]], b - a + 1));
+            }
+        }
+    }
+    (holes, loose)
+}
+
+/// **Nothing hangs in the air on a mountain's flank** (#357): where a cave comes out of
+/// one that is steep, every block of the rock that is left over it holds on to the rest.
+/// Of the squares round the eight highest summits of eight worlds the ones with the most
+/// holes, all where the land has sunk; the one where a passage comes out of the flank by
+/// itself (seed 2); and two where one runs close under the slope (seed 5): a roof of one
+/// block would hang there.
+#[test]
+fn nothing_hangs_in_the_air_on_a_steep_flank() {
+    const SIDE: i32 = 96;
+    let worlds: [(u64, &[[i32; 2]]); 6] = [
+        (crate::DEFAULT_SEED, &[[5_952, 6_848]]),
+        (2, &[[-5_088, 3_840]]),
+        (3, &[[4_608, -2_656]]),
+        (5, &[[-3_392, 7_968], [-3_488, 7_968]]),
+        (6, &[[-4_992, 7_264], [-4_992, 7_456]]),
+        (
+            7,
+            &[
+                [6_368, -4_352],
+                [6_368, -4_256],
+                [-64, 8_032],
+                [-640, 7_648],
+                [-768, 8_640],
+            ],
+        ),
+    ];
+    let (mut holes, mut loose) = (0, Vec::new());
+    for (seed, squares) in worlds {
+        let gen = WorldGen::new(seed);
+        for &first in squares {
+            let (n, found) = loose_ground(&gen, first, SIDE);
+            holes += n;
+            loose.extend(found.into_iter().map(|at| (seed, at)));
+        }
+    }
+    println!("{holes} columns with a hole in their side, loose {loose:?}");
+    assert!(holes > 150, "{holes} columns with a hole in their side");
+    assert!(loose.is_empty(), "in the air: {loose:?}");
+}
+
 /// **A block is cave, or it is not, whoever asks**: the chunk it lies in, the block
 /// alone from a generator that has kept nothing yet and from one that has, a job over
 /// more than the chunk, and every question of whether it is solid.
@@ -865,8 +994,11 @@ impl Systems {
 /// longer, and some have a loop. (The bounds lie round what this land has. §5 counted
 /// four times as much of it, and its longest caves are longer. The last of the four
 /// lengths goes by a dozen caves at the most, the longest: 5,120 on the land before world
-/// version 9, 3,893 on this. The other three and the passage a km2 are what they were, to
-/// a tenth.)
+/// version 9, 3,893 on the one after it, 3,738 on this. The other three and the passage a
+/// km2 are what they were, to a tenth. And the valleys between the mountains of #357 lie
+/// deeper, and cut in two more of the caves that went round: of all passage on five lands
+/// 26% lies in a cave with a loop, 29% on the same five without the mountains, 21% on this
+/// one.)
 #[test]
 fn systems_are_as_long_as_the_sum_says() {
     const HALF: i32 = 2_048;
@@ -932,7 +1064,7 @@ fn systems_are_as_long_as_the_sum_says() {
     ]) {
         assert!((least..most).contains(&is), "{lengths:.0?}");
     }
-    for (is, sum) in shares.into_iter().zip([0.44, 0.38, 0.17, 0.32]) {
+    for (is, sum) in shares.into_iter().zip([0.44, 0.38, 0.17, 0.26]) {
         assert!((is - sum).abs() < 0.08, "{shares:.2?}");
     }
     assert!((22.0..33.0).contains(&each), "{each:.1}");

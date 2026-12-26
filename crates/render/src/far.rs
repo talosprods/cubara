@@ -3860,6 +3860,47 @@ mod tests {
         }
     }
 
+    /// **What stands over the voxels' box is the far terrain's to draw** (#357): from the foot of
+    /// a steep mountain its top can lie higher than the box reaches (`docs/MOUNTAINS.md` §5.5).
+    /// Wherever over the box a quad or a wall stands with its top at the box's ceiling or higher, it
+    /// stays as it is; at a height the box holds the same one makes room for the voxels.
+    #[test]
+    fn a_top_over_the_box_is_drawn_by_the_far_terrain() {
+        let hole = (
+            Vec3::new(-1024.0, -1064.0, -1024.0),
+            Vec3::new(1024.0, 984.0, 1024.0),
+        );
+        let hidden = hidden_height(hole.0, hole.1, Vec3::new(8.0, 120.0, 8.0), 20.0);
+        // In the middle of the box, and in a corner of it.
+        for origin in [[0.0, 0.0], [768.0, 768.0]] {
+            let patch = (origin, 8.0, 40.0);
+            let mut stay = [0; 4];
+            for (n, top) in [983, 984, 985, 1_200].into_iter().enumerate() {
+                for (i, j) in (0..32).flat_map(|i| (0..32).map(move |j| (i, j))) {
+                    let quad = unit_top(i, j, top);
+                    let wall = FarFace {
+                        dir: FarDir::PosX,
+                        i1: quad.i0,
+                        rise: 30,
+                        ..quad
+                    };
+                    for face in [quad, wall] {
+                        let as_it_is = |v: &FarVertex| {
+                            place(v, patch, Some(hole), hidden) == place(v, patch, None, 0.0)
+                        };
+                        stay[n] += usize::from(face.corners().iter().all(as_it_is));
+                    }
+                }
+            }
+            assert_eq!(
+                stay[1..],
+                [2 * 32 * 32; 3],
+                "{origin:?}: from the ceiling up"
+            );
+            assert!(stay[0] < 100, "{origin:?}: {} under it stay", stay[0]);
+        }
+    }
+
     /// Patches wholly inside the voxels' hole are not drawn; the rest are,
     /// nearest first.
     #[test]

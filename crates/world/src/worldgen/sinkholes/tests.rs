@@ -673,7 +673,7 @@ fn a_node_asks_for_the_land_round_it_once() {
         asked += used;
     }
     println!("{asked} nodes asked for the land round them, {fit} of them are fit");
-    assert!(fit > 40 && asked > u64::from(fit), "{fit} of {asked}");
+    assert!(fit > 30 && asked > u64::from(fit), "{fit} of {asked}");
     let holes = gen.sinkholes(min, max);
     let before = gen.river_queries();
     assert_eq!(gen.sinkholes(min, max), holes);
@@ -803,5 +803,7 @@ fn the_sinkholes_are_the_same_on_every_system() {
             sum = hash(sum, ground.surface.into(), is_rock);
         }
     }
-    assert_eq!((holes.len(), sum), (41, 0x49a2_3f2f_ba89_2b4f), "{sum:#x}");
+    // (41 of them, 0x49a2_3f2f_ba89_2b4f, before the mountains: #357, `WORLDGEN_VERSION` 18. The
+    // caves they open and the land they lie in are others.)
+    assert_eq!((holes.len(), sum), (33, 0x2a70_8f99_6298_41f9), "{sum:#x}");
 }

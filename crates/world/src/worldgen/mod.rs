@@ -1066,7 +1066,12 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// **17** (issue #348, §12.21.13): every giant canyon has a floor of its own, a
 /// river from wall to wall, a green valley or red sand. Only columns inside a
 /// canyon change.
-pub const WORLDGEN_VERSION: u32 = 17;
+///
+/// **18** (issue #357, `docs/MOUNTAINS.md` §8): the mountains. The rock is in the climb, so
+/// they have cliffs and ledges; summits stand alone, and hills are suddenly steep in
+/// patches. A canyon's ledges under 8 blocks wide are bare rock. The climb of every map
+/// level changes, so every column does.
+pub const WORLDGEN_VERSION: u32 = 18;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -4405,10 +4410,11 @@ pub(crate) mod tests {
     /// **The land in a range is steeper than the land between** (§12.4): at
     /// places with a high range weight the relief within 128 blocks (highest
     /// minus lowest over 9 x 9 columns 32 apart) has a larger median than at
-    /// places with a low one. Dry places on a 512 lattice within 20 km.
+    /// places with a low one. Dry places on a 512 lattice within 20 km, off the lone
+    /// summits and the steep hills, which lie in and between the ranges alike.
     #[test]
     fn the_land_in_a_range_is_steeper_than_the_land_between() {
-        for seed in [DEFAULT_TEST_SEED, 0x5EED, 119] {
+        let of_seed = |seed: u64| {
             let gen = WorldGen::new(seed);
             // The weights are the maps' own. (Mutation to see it red: XOR a
             // constant into this seed, and the same relief is judged by the
@@ -4417,8 +4423,16 @@ pub(crate) mod tests {
             use map::steepness::Steepness as _;
             let steep = maps.steepness();
             let near = steep.near([-20_000.0, -20_000.0], [20_000.0, 20_000.0]);
+            let game = gen.maps().steepness();
+            let by = game.near([-20_000.0, -20_000.0], [20_000.0, 20_000.0]);
             let mut places: Vec<(f64, i32)> = vec![];
-            for (x, z) in (-40..=40).flat_map(|i| (-40..=40).map(move |k| (i * 512, k * 512))) {
+            for (x, z) in (-15..=15).flat_map(|i| (-15..=15).map(move |k| (i * 1344, k * 1344))) {
+                let at = (f64::from(x), f64::from(z));
+                if game.summit_weight(&by, at.0, at.1) > 0.0
+                    || map::summits::hills_weight(maps.seed(), at.0, at.1) > 0.0
+                {
+                    continue;
+                }
                 let (mut lo, mut hi) = (i32::MAX, i32::MIN);
                 for dz in (-128..=128).step_by(32) {
                     for dx in (-128..=128).step_by(32) {
@@ -4450,28 +4464,34 @@ pub(crate) mod tests {
                 high[0].0,
                 median(high)
             );
-            // **Chosen, not derived**: the three seeds measure 1.20, 2.0 and
-            // 1.55 times; 1.1 leaves room.
-            assert!(
-                median(high) * 10 >= median(low) * 11,
-                "seed {seed:#x}: the land in a range (median relief {}) is no steeper than between ({})",
-                median(high),
-                median(low)
-            );
-        }
+            f64::from(median(high)) / f64::from(median(low))
+        };
+        let seeds = [DEFAULT_TEST_SEED, 0x5EED, 119, 1, 2, 3, 4, 5];
+        let mut steeper: Vec<f64> = std::thread::scope(|scope| {
+            let asked = seeds.map(|seed| scope.spawn(move || of_seed(seed)));
+            asked.map(|one| one.join().expect("a world")).to_vec()
+        });
+        steeper.sort_by(f64::total_cmp);
+        println!("so many times as steep in the ranges: {steeper:.2?}");
+        // **Chosen, not derived.** The middle one of eight worlds, for one alone says little: the
+        // rock in the climb makes the land between steeper too, which is what it is for, and in
+        // a world with ranges nearly everywhere there is little land between.
+        assert!(steeper[3] >= 1.15, "{steeper:.2?}");
     }
 
     #[test]
     fn mountains_have_cliffs() {
-        // Ridged, not rolling: somewhere a single step sideways climbs several
-        // blocks at once. This is content, and the cliffs are the rock
-        // layers' (#531): the game's ground without rock is smooth by design
-        // (no step of two blocks in 90,000 columns round the origin), so the
-        // test runs on the rock world, and the game gets it when the rock is
-        // switched on (#519).
-        let (_, gen) = worlds().remove(1);
-        let steepest = places::cliff(&gen, 32, 250, 5);
-        assert!(steepest.is_some(), "no step of 5 blocks within 12 km");
+        // Ridged, not rolling: the flanks of the game's mountains have faces that climb more
+        // than fifty degrees. This is content, and the faces are the rock layers' (#531): the
+        // maps' land without them has none.
+        let seed = maps_seed(DEFAULT_TEST_SEED);
+        let maps = [
+            map::maps::Maps::new(seed),
+            map::maps::Maps::for_the_game(seed),
+        ];
+        let [was, is] = maps.map(|m| places::steepest(&WorldGen::with_maps(DEFAULT_TEST_SEED, m)));
+        let least = places::FACE[1];
+        assert!(is.0 >= least && was.0 < least, "{was:?} -> {is:?}");
     }
 
     #[test]
@@ -4552,10 +4572,12 @@ pub(crate) mod tests {
         // columns round the start are steeper there (an island's, a range's
         // edge), and the bound of the finest level adds a share of its nodes'
         // spread (`OVERSHOOT`), so a steep top is bounded looser. 420 is
-        // **chosen, not derived**, as 130 was.
+        // **chosen, not derived**, as 130 was. A summit is a point with flanks
+        // of 45 degrees and more since version 18, so the nodes round its top
+        // are spread wider still: 193 to 495, so 540.
         assert!(
-            slack.iter().all(|&s| s <= 420),
-            "an area's bound is more than 420 above what stands in it: {slack:?}"
+            slack.iter().all(|&s| s <= 540),
+            "an area's bound is more than 540 above what stands in it: {slack:?}"
         );
     }
 
@@ -4891,15 +4913,15 @@ pub(crate) mod tests {
 
     /// The corners the ground tests walk on `gen`, found by rule: the dry
     /// land nearest the origin, three places of ground that varies by at
-    /// least 40, 20 and 10 blocks within 64 (nearest first), the first cliff
-    /// (a step of 5) where the world has one, three summits and four wide
-    /// pits. Each search stops at its first place, on a coarse lattice.
+    /// least 40, 20 and 10 blocks within 64 (nearest first), a face of rock
+    /// where the world has one, three summits and four wide pits. Each search
+    /// but those of the mountains stops at its first place, on a coarse lattice.
     pub(crate) fn ground_corners(gen: &WorldGen) -> Vec<(i32, i32)> {
         let mut corners = vec![places::dry_land(gen)];
         for relief in [40, 20, 10] {
             corners.extend(places::steep_place(gen, 128, relief));
         }
-        corners.extend(places::cliff(gen, 32, 250, 5));
+        corners.extend(places::face(gen));
         corners.extend(places::peaks(gen, 3));
         corners.extend(places::pits(gen, 4));
         corners.dedup();
@@ -5730,6 +5752,40 @@ pub(crate) mod tests {
             f64::MAX,
         );
         (rivers, [cx, cz])
+    }
+
+    /// **A chunk among the lines of a mountain works out few climbs and few folds of the rock**
+    /// (#357): of the hundreds of lines in reach of a point only those that can pull it
+    /// lowest, and the folds once for each corner of a cell of 16 blocks. Going through every
+    /// line and folding the rock for every column, a chunk column cost four times what it did
+    /// without the rock. Here 4,078 climbs at most, a column's own up to five among them, and
+    /// 20 folds; with a bound that held for the softest layer it was 48,372 climbs.
+    #[test]
+    fn a_chunk_in_the_mountains_works_out_few_climbs_and_folds() {
+        use super::{map::steepness::FOLDS, river_ground::CLIMBS};
+        let blocks = test_blocks();
+        let gen = WorldGen::new(1000);
+        let mut most = (0, 0);
+        // The dearest of 160 places tried, and four more of a range near it.
+        for (x, z) in [
+            (-6944, -2432),
+            (-6912, -2432),
+            (-6944, -2336),
+            (-7040, -2432),
+            (-6800, -2400),
+        ] {
+            let y = gen.surface_height(x + 8, z + 8).div_euclid(16) * 16;
+            // The ground's own fits are made with the first, once for all jobs.
+            gen.generate([x, y, z], 1, blocks);
+            let before = (CLIMBS.get(), FOLDS.get());
+            gen.generate([x, y, z], 1, blocks);
+            let (climbs, folds) = (CLIMBS.get() - before.0, FOLDS.get() - before.1);
+            eprintln!("chunk {x} {y} {z}: {climbs} climbs, {folds} folds");
+            most = (climbs.max(most.0), folds.max(most.1));
+        }
+        assert!(most.0 > 300, "no lines there: {most:?}");
+        // (25 folds: the corners of the cells a chunk and its edge stand in.)
+        assert!(most.0 <= 6_000 && most.1 <= 25, "{most:?}");
     }
 
     /// **The winner at a lattice point is the full search's, to the bit**: the pruned
@@ -8015,10 +8071,20 @@ pub(crate) mod tests {
     #[test]
     fn the_flooded_fraction_of_a_4_km_square() {
         let gen = WorldGen::new(0);
-        // Round a coast, found by rule: the sea is a continent's, thousands
+        // By a coast, found by rule: the sea is a continent's, thousands
         // of blocks across, so a square at the origin may be all land or
-        // all sea.
+        // all sea. Its middle lies 1,000 blocks inland, for a square round a
+        // place on the shore is half sea by itself (0.42 to 0.52 of it on five
+        // seeds, and 0.20 to 0.34 that far in).
         let (cx, cz) = places::coast(&gen, 96);
+        let inland = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .into_iter()
+            .find(|&(dx, dz)| {
+                gen.plane_height(cx - 96 * dx, cz - 96 * dz) < SEA_LEVEL - 2
+                    && gen.plane_height(cx + 96 * dx, cz + 96 * dz) > SEA_LEVEL + 3
+            });
+        let (dx, dz) = inland.expect("land behind the shore");
+        let (cx, cz) = (cx + 1000 * dx, cz + 1000 * dz);
         let (mut wet, mut all) = (0u32, 0u32);
         for z in (cz - 2000..cz + 2000).step_by(8) {
             for x in (cx - 2000..cx + 2000).step_by(8) {
@@ -8061,7 +8127,9 @@ pub(crate) mod tests {
         // 0x80be_c620_ad93_3d8e before #569 (`WORLDGEN_VERSION` 9): the land
         // as the owner decided it, so the coast these chunks lie on is another.
         // 0x66e0_cc4c_4671_8bc7 before #535 (`WORLDGEN_VERSION` 16): no cave floods now.
-        assert_eq!(hash, 0xb92f_d603_d14c_56c6, "the water pin: {hash:#018x}");
+        // 0xb92f_d603_d14c_56c6 before #357 (`WORLDGEN_VERSION` 18): the rock in the climb
+        // and the summits move the ground, and the rivers' beds with it.
+        assert_eq!(hash, 0xef81_6091_0479_f32a, "the water pin: {hash:#018x}");
     }
 
     #[test]

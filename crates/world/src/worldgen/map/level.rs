@@ -21,7 +21,7 @@ use super::climb::{climb, ClimbGraph, PlainRise, RockRise};
 use super::edges::{edge_costs, NodeFacts};
 use super::gradient::{clamp01, pow_m04};
 use super::hashing::{hash, hi01, lo01};
-use super::lakes::{cheaper, lake_radii, Lake, LakeFacts};
+use super::lakes::{cheaper, lake_radii, Lake, LakeFacts, LAKE_LIFT_REACH};
 use super::lattice::{edge, quad};
 use super::node::{
     flag, wet_state, MapNode, NodeGrid, DX, DZ, KEY_MASK, KEY_SHIFT, NO_DIR, NO_KEY,
@@ -29,7 +29,7 @@ use super::node::{
 use super::provisional::BASIN_CHANCE;
 use super::river_line::LineEnv;
 use super::seeds::Seeds;
-use super::steepness::{winding_yardstick, Steepness};
+use super::steepness::{winding_yardstick, Steepness, LIFTS_WITHIN};
 use super::water::{make_water, WaterIn};
 use super::{Window, CELL_AREA, LOWEST_FACTOR, SPACING};
 
@@ -157,6 +157,23 @@ pub fn compute_window<S: Steepness>(
         }
     }
 
+    // What carries each node: nothing, on nearly all land.
+    let middle = |a: i64| (a as f64 + 0.5 * n as f64) * sp;
+    let wide = (n + 2) as f64 * sp;
+    let may = lv > 0
+        && (wide > LIFTS_WITHIN
+            || env
+                .steep
+                .lifts_within(env.near, middle(x0), middle(z0), wide));
+    let mut lift: Vec<i32> = Vec::new();
+    if may {
+        let at = |v: usize| env.steep.lift(env.near, lv, seeds.x[v], seeds.z[v]);
+        lift.extend((0..nn).map(|v| (at(v) * 256.0).floor() as i32));
+        if lift.iter().all(|&l| l == 0) {
+            lift.clear();
+        }
+    }
+
     // 4: one diagonal per square, so no two rivers cross.
     let diagonal = choose_diagonals(&seeds, &flags, n);
 
@@ -182,6 +199,7 @@ pub fn compute_window<S: Steepness>(
         z0,
         diagonal: &diagonal,
         costs: &costs,
+        lift: &lift,
         seed_dir: &seeds.dir,
         seed_area: &seeds.area,
     };
@@ -227,7 +245,7 @@ pub fn compute_window<S: Steepness>(
         .collect();
     // Lakes of this level: the halves of the edges next to them cost less, and the
     // climb is made with those costs (§12.18). Off, `costs` stay as they are.
-    let lake_radii = if env.lakes {
+    let mut lake_radii = if env.lakes {
         lake_radii(&LakeFacts {
             seed: env.seed,
             level: lv,
@@ -245,22 +263,20 @@ pub fn compute_window<S: Steepness>(
     } else {
         Vec::new()
     };
+    // No lake lies on a mountain's flank: its water would be level and the flank is not.
+    for (v, r) in lake_radii.iter_mut().enumerate() {
+        if *r > 0.0 {
+            let (x, z, out) = (seeds.x[v], seeds.z[v], LAKE_LIFT_REACH * *r);
+            if env.steep.lifts_within(env.near, x, z, out) {
+                *r = 0.0;
+            }
+        }
+    }
     let lake_costs = env
         .lakes
         .then(|| cheaper(&costs, &lake_radii, n, &diagonal));
     let costs = lake_costs.as_ref().unwrap_or(&costs);
-    let graph = ClimbGraph {
-        seed: env.seed,
-        n,
-        spacing: sp,
-        cell_area: cell,
-        x0,
-        z0,
-        diagonal: &diagonal,
-        costs,
-        seed_dir: &seeds.dir,
-        seed_area: &seeds.area,
-    };
+    let graph = ClimbGraph { costs, ..graph };
     let done = climb_with_rock(env, lv, &tilt, &graph, &factor, &flags, &seed_key);
     let (key, dn, ar, ord) = (&done.key, &done.down, &done.area, &done.order);
 
@@ -357,6 +373,8 @@ pub fn compute_window<S: Steepness>(
                     factor: &factor,
                     land: env.land,
                     rock: env.steep.rock().filter(|_| lv >= 2).map(|s| (s, &tilt[..])),
+                    lift: &lift,
+                    lift_at: &|x, z| env.steep.lift(env.near, lv, x, z),
                 },
                 env.seed,
                 window,
@@ -507,6 +525,10 @@ struct Facts<'a> {
     land: &'a super::land::LandSampler<'a>,
     /// The rock and the tilt of every node, on map levels 2 and 3 with rock.
     rock: Option<(&'a super::rock::Stack, &'a [i32])>,
+    /// How high a mountain's form carries each node, 1/256 block (empty: nothing does), and
+    /// any other place, blocks.
+    lift: &'a [i32],
+    lift_at: &'a dyn Fn(f64, f64) -> f64,
 }
 
 /// The key halfway along the edge from node `t` (the lower end) to node `v`:
@@ -602,8 +624,17 @@ fn finish_node(nd: &mut MapNode, v: usize, n: usize, f: &Facts, seed_salt: u64, 
         nd.tx = (px[t] - px[v]) as f32;
         nd.tz = (pz[t] - pz[v]) as f32;
         let (mx, mz) = ((px[t] + px[v]) * 0.5, (pz[t] + pz[v]) * 0.5);
-        let flat = 1.0 - clamp01((f.steep[v] + f.steep[t]) * 0.5 / winding_yardstick(lv));
-        nd.amp = (1.0 + 1.2 * flat) as f32;
+        // On a mountain the river falls as its form does: it does not wind there.
+        let lift = |v: usize| f.lift.get(v).map_or(0, |&l| i64::from(l));
+        let form = (lift(v) - lift(t)).max(0) as f64
+            / 256.0
+            / ((nd.tx * nd.tx + nd.tz * nd.tz) as f64).sqrt().max(1.0);
+        let flat = 1.0 - clamp01(((f.steep[v] + f.steep[t]) * 0.5 + form) / winding_yardstick(lv));
+        nd.amp = if lift(v) > 0 {
+            0.35 // a river down a mountain's flank runs down it, and not along it and over
+        } else {
+            (1.0 + 1.2 * flat) as f32
+        };
         let bend = (0.17 + 0.14 * flat) * (0.35 + 0.65 * hi01(h));
         let (ox, oz) = opp.map_or((0.0, 0.0), |o| ((px[o] - mx) * bend, (pz[o] - mz) * bend));
         nd.mx = (mx + ox - px[v]) as f32;
@@ -620,6 +651,19 @@ fn finish_node(nd: &mut MapNode, v: usize, n: usize, f: &Facts, seed_salt: u64, 
                 * 256.0) as i64;
             mid_key(f.rock, v, t, f.key[t], half, wgt[2])
         };
+        if !f.lift.is_empty() {
+            // The middle of the edge lies on the form too, between its two ends.
+            let at = (f.lift_at)(nd.x + nd.mx as f64, nd.z + nd.mz as f64);
+            let at = (at * 256.0).floor() as i64;
+            let (low, high) = (f.key[t] >> KEY_SHIFT, f.key[v] >> KEY_SHIFT);
+            let own = (nd.mid >> KEY_SHIFT)
+                + if is_seed {
+                    at - (lift(v) + lift(t)) / 2
+                } else {
+                    at - lift(t)
+                };
+            nd.mid = (own.max(low).min(high) << KEY_SHIFT) | (nd.mid & KEY_MASK);
+        }
     }
 }
 

@@ -275,7 +275,9 @@ mean on the flank at level 1, where a job takes 12.7 ms; 0.7 ms in the worst nod
 **It is a guess at a real solve, wrong in both directions.** Too bright behind a rock in a cave mouth. Too dark where a way in bends down more than once.
 Held to a flood through what coarse nodes draw, at a coast and at places with caves [M]: over the ground it *is* the flood, in the water too. Under it, of 3,428 cells none is four levels too dark or more, 55
 are as much too bright, and the mean is 0.2 of a level off. In made-up tunnels it does worse: of 2,251 cells 75 are four levels too dark, and 393 without the `k` [M]. The test of step 6 holds the error to a
-bound: one cell in a hundred four levels too dark, one in twenty as much too bright, half a level in the mean. *If the picture shows it:* solve inside the node only, with the tops of the ring round it as
+bound: one cell in a hundred four levels too dark, one in twenty as much too bright, half a level in the mean. In the game no cave is drawn from afar
+([`CAVES.md`](CAVES.md) §8.6), so the bound is held on the land of the pictures' tests, and there is no such cell to see. With the caves drawn, the land with mountains (#357) had 1,547 of 7,886 cells four levels too bright
+at level 1 (1.7 levels in the mean), 884 of 7,199 at level 2 (1.1) and none at level 3 [M]: more caves lie behind a steep hillside there, and the formula lights them through it. **That needs a mend before caves are drawn from afar again (#610).** *If the picture shows it:* solve inside the node only, with the tops of the ring round it as
 sources; no neighbour is generated for that.
 
 **Trees are left out of the ground's light:** ground in the shade of a wood brightens over level 0's band, 96 to 128 blocks. The lever is a loss per tree in `fall`.
@@ -345,8 +347,11 @@ the same `==` that keeps shade apart. Whole levels merge better than finer ones:
 
 **As built (step 7): a face whose front cell is rock.** There is one on a node's border only: the neighbour of its own level covers it, and it is drawn for a neighbour
 at another level of detail that draws its ground lower there (`cubara_world::mesh`, "a face is dropped only when the outside is solid for *every* neighbour"). It is seen at
-a change of level and where the land is still loading. It has no `f` to read, and counted as dark it was a black wall at the edge of what is loaded. So it is lit **as the
-level above would show it**: 15 at the top of the bare land and one level less for each block under it (`NodeLight::covered`), with `a`, `b` and `c` counted as for any face.
+a change of level and where the land is still loading. It has no `f` to read, and counted as dark it was a black wall at the edge of what is loaded. So it is lit **as that
+neighbour would show it**: 15 at the top of the bare land and one level less for each block under it (`NodeLight::covered`), with `a`, `b` and `c` counted as for any face.
+The top is the lowest that any of them draws there: its own level's, the level above's and, where they touch the node, the level below's. With its own level's alone it was
+right on gentle land, where they lie a block or two apart. On a cliff they lie tens of blocks apart, and a wall in the open air was a black strip a block wide (#357). Pictures of it are in
+`docs/images/357/`: a canyon's wall before and after.
 The side of a block of the surface is in daylight; a face 15 blocks under the land is dark, cave or not. Two things it gets wrong, both only while a neighbour is at another
 level: in a cave less than 15 blocks under the land such a face is lit by its depth and not by the cave; and a node with daylight in every open cell answers 15 at any depth,
 because asking cell by cell for these faces alone would take the short way from most nodes (§5.3).

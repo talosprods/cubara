@@ -220,11 +220,15 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // files away again gives the old value back, with every line of code as it is now (run so,
 // 2026-12).
 //
-// Updated for #365 (the ten grounds of the lands; `0xDB5A_521C_BEA8_A657` before it): **ids
+// Updated for #357 (the mountains, `WORLDGEN_VERSION` 18; `0xDB5A_521C_BEA8_A657` before
+// it): every column moved, a world starts elsewhere, and the script walks as far as it
+// takes to reach three trees and back.
+//
+// Updated for #365 (the ten grounds of the lands; `0x1C9B_2F91_0D13_F2D2` before it): **ids
 // only, again.** `cubara:dry_grass`, `cubara:podzol` and `cubara:mud` are blocks and items
 // now, and none of them is in a world without biomes. Without their six files this test
 // gives the old value, with every line of code as it is now (run so, 2026-12).
-const KNOWN_SURVIVAL_HASH: u64 = 0xD3AA_69E0_9C7B_89B9;
+const KNOWN_SURVIVAL_HASH: u64 = 0x1C9B_2F91_0D13_F2D2;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
@@ -680,7 +684,16 @@ impl Fixture {
     /// Surface blocks of `name` with open sky directly above — somewhere a block
     /// can actually be put down. Nearest first, and at least `apart` blocks from
     /// each other so one placement cannot block the approach to the next.
-    fn building_spots(&self, name: &str, radius: i32, apart: i32, want: usize) -> Vec<[i32; 3]> {
+    ///
+    /// Each can be seen from somewhere beside it: on the slope a world starts on since the
+    /// land with mountains (#357) the nearest patch of all cannot.
+    fn building_spots(
+        &mut self,
+        name: &str,
+        radius: i32,
+        apart: i32,
+        want: usize,
+    ) -> Vec<[i32; 3]> {
         let mut spots: Vec<[i32; 3]> = Vec::new();
         for b in self.find(name, radius) {
             let above = [b[0], b[1] + 1, b[2]];
@@ -692,6 +705,9 @@ impl Fixture {
                     && (s[2] - b[2]).abs() < apart
                     && (s[1] - b[1]).abs() < apart
             }) {
+                continue;
+            }
+            if !self.aim(b, Some([0, 1, 0])) {
                 continue;
             }
             spots.push(b);
@@ -709,29 +725,39 @@ fn run_survival_script() -> Fixture {
 
     // --- Chop a tree ------------------------------------------------------
     // Bare hands: oak needs no tier, which is what makes it the first rung.
-    let logs = f.find("cubara:oak_log", 40);
-    assert!(
-        logs.len() >= LOGS_WANTED,
-        "the default seed grew only {} logs within 40 blocks of spawn; the ladder \
-         starts at a tree, so this fixture cannot run",
-        logs.len()
-    );
     // The logs a ray reaches first, nearest first, then the nearest of the
     // rest dug out. (Until the land of world version 9 the nearest six were
     // taken in order; at that land's start only one of the nearest six is in
-    // a ray's reach, the others stand inside their leaves.)
+    // a ray's reach, the others stand inside their leaves.) The script goes as
+    // far round as it takes to find trees it can reach: at the start on the
+    // land with mountains (#357) the one tree within 40 blocks offers two logs.
+    // (Chopping stands the player by the trees; the stations after it are built
+    // where the player started, so the script walks back.)
+    let who = f.server.local.expect("a local client");
+    let start = f.server.sim.player(who).pos;
     let mut felled = Vec::new();
-    for log in &logs {
-        if felled.len() < LOGS_WANTED && f.chop(*log) {
-            felled.push(*log);
+    let mut logs = Vec::new();
+    for radius in (40..=88).step_by(16) {
+        logs = f.find("cubara:oak_log", radius);
+        for log in &logs {
+            if felled.len() < LOGS_WANTED && f.chop(*log) {
+                felled.push(*log);
+            }
+        }
+        if felled.len() >= MIN_RAYCAST_BREAKS && felled.len() + logs.len() >= LOGS_WANTED {
+            break;
         }
     }
     for log in &logs {
-        if felled.len() < LOGS_WANTED && !felled.contains(log) {
+        if felled.len() < LOGS_WANTED && !felled.contains(log) && f.is(*log, "cubara:oak_log") {
             f.dig(*log);
             felled.push(*log);
         }
     }
+    let p = f.server.sim.player_mut(who);
+    p.pos = start;
+    p.velocity = FixedVec3::ZERO;
+    p.fall_distance = Fixed::ZERO;
     assert_eq!(
         f.carrying("cubara:oak_log"),
         LOGS_WANTED as u32,

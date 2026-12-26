@@ -188,6 +188,8 @@ pub struct PiecePoint {
     /// The bed's height above the sea in 1/256 block (never negative; under one
     /// block it is 0, decision 12).
     pub bed: i32,
+    /// How high a mountain's own form carries the land there, 1/256 block (`LinePoint::lift`).
+    pub lift: i32,
     /// The water at the point ([`wet_state::WET`]: its amount; else 0) and its
     /// state.
     pub q: i64,
@@ -889,6 +891,7 @@ impl Hydro {
                 x: p.x,
                 z: p.z,
                 bed: bed_height(p.h),
+                lift: p.lift,
                 q: p.q,
                 state: p.w,
                 half_width: hw as f32,

@@ -693,7 +693,11 @@ fn a_line_held_by_the_lake_ahead_is_the_same_from_any_place() {
 #[test]
 fn a_line_held_from_above_is_the_same_from_any_place() {
     let (mut compared, mut held) = (0usize, 0usize);
-    for seed in [2000u64] {
+    // (One world had them all until the mountains of #357.)
+    for seed in [2000u64, 1000, 3000] {
+        if compared >= 16 {
+            break;
+        }
         let h = Hydro::new(Maps::for_the_game(crate::worldgen::maps_seed(seed)));
         let old = h.clone().holding(0);
         for level in [2usize, 3] {
