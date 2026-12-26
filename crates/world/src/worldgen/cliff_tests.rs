@@ -90,3 +90,57 @@ fn an_even_slope_stays_green_from_afar() {
         }
     }
 }
+
+/// The share of turf in the walls the far quads of `q` blocks draw down the
+/// ground `height`, taller than they are wide (`deep`) or not, with the drop.
+fn far_walls(q: i32, height: &dyn Fn(i32) -> i32, deep: bool) -> Vec<(i32, f32)> {
+    let gen = WorldGen::new(super::tests::DEFAULT_TEST_SEED);
+    let source = |x: i32, _: i32| Column::whole(height(x));
+    let faces = |i: i32| gen.ground_faces_over(&source, i * q, 0, q, 4);
+    let top = |i: i32| {
+        let sum: i32 = (i * q..(i + 1) * q).map(height).sum();
+        (sum as f32 / q as f32).round() as i32
+    };
+    let mut walls = Vec::new();
+    for i in -3..4 {
+        // Towards +x, the first of the ground's directions.
+        let drop = top(i) - top(i + 1);
+        if drop <= 0 || (drop > q) != deep {
+            continue;
+        }
+        let below = faces(i + 1);
+        let risers = crate::far::wall_risers(&faces(i), deep.then_some(&below), 0, drop, q);
+        let turf = match risers {
+            Some(risers) => risers[0] / risers.iter().sum::<f32>(),
+            None => 1.0,
+        };
+        walls.push((drop, turf));
+    }
+    walls
+}
+
+/// A far patch's wall down a cliff has no more turf in it than one column that
+/// tall shows, wherever in its quads the cliff stands; on an even slope it is
+/// all turf still.
+#[test]
+fn a_far_wall_down_a_cliff_is_rock() {
+    let mut held = 0;
+    for q in [2, 4, 8, 16] {
+        for edge in -q..2 * q {
+            let height = |x: i32| if x < edge { 60 } else { 12 };
+            for (drop, turf) in far_walls(q, &height, true) {
+                held += 1;
+                assert!(
+                    turf <= 1.0 / drop as f32 + 1e-6,
+                    "q {q}, edge {edge}: {turf} of the {drop} rows are turf"
+                );
+            }
+        }
+        let slope = far_walls(q, &|x| 100 - x, false);
+        assert!(!slope.is_empty(), "no wall on the slope at q {q}");
+        for (drop, turf) in slope {
+            assert_eq!(turf, 1.0, "q {q}: a wall of {drop} on the even slope");
+        }
+    }
+    assert!(held > 30, "only {held} walls down the cliff");
+}
