@@ -337,7 +337,7 @@ grassland keeps today's grass; the swamp shares it, and is known by its mud. Not
 | `gravel` | (134, 126, 116). Pebbles of 3 to 5 pixels in warm grey, light grey and two or three brown ones, dark gaps. Finer and warmer than cobble | 54 ticks, by hand | itself |
 | `dry_grass` | the steppe. (194, 179, 118). Straw: short upright strokes, pale, between the savanna's gold and sand | as grass | soil, as grass does |
 | `savanna_grass` | (201, 149, 73). The same strokes in a warm gold, clearly redder than straw | as grass | soil |
-| `jungle_grass` | the rainforest. (74, 142, 35). The fullest and warmest green, longer blades | as grass | soil |
+| `jungle_grass` | the rainforest. (67, 128, 38). The fullest and warmest green, longer blades | as grass | soil |
 | `forest_moss` | the giant forest. (81, 104, 49). Deep moss, short strokes every way, with a few fallen leaves in dull brown | as grass | soil |
 | `tundra_lichen` | (134, 134, 104). A grey olive with soft rusty flecks, none at a block's upper edge: there they stood in rows along every terrace | as grass | soil |
 | `alpine_grass` | (141, 174, 136). Pale and cool, with tiny flowers in white and yellow, hardly lighter than the grass | as grass | soil |

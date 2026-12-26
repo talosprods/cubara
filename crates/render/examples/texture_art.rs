@@ -890,8 +890,8 @@ const SAVANNA: Floor = Floor {
 
 /// The rainforest's: the fullest and warmest green there is.
 const JUNGLE: Floor = Floor {
-    ground: [[75, 146, 35], [67, 134, 32]],
-    tones: &[[96, 167, 45], [88, 159, 41], [55, 118, 28], [61, 126, 31]],
+    ground: [[68, 132, 38], [61, 121, 35]],
+    tones: &[[87, 151, 47], [80, 144, 43], [50, 106, 30], [56, 113, 33]],
     strokes: 46,
     lengths: &[2, 3],
     seed: 0xB3,
