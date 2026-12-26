@@ -1,0 +1,10 @@
+// Wetter than any air: only water beside the ground brings a column here
+// (docs/BIOMES.md §5, step 6). Half its top is mud, in patches.
+Biome(
+    name:   "cubara:swamp",
+    at:     Climate(t: 1600, wet: 1500),
+    ground: (top: "cubara:grass", sub: "cubara:mud", sub_depth: 3),
+    patch:  Some((block: "cubara:mud", share: 500)),
+    bed:    "cubara:mud",
+    trees:  (share: 180, mix: [("cubara:oak", 3), ("cubara:birch", 2)]),
+)
