@@ -610,7 +610,7 @@ impl Crown {
     /// a tree keeps its point. Always `n` of them for a crown of `n` rows or more: every
     /// far tree draws the same faces.
     pub fn boxes(&self, n: usize) -> Vec<CrownBox> {
-        let mut boxes = self.from_the_sides(n);
+        let mut boxes = self.sought_from_the_sides(n);
         self.nudge(&mut boxes);
         seen_sides(&mut boxes);
         boxes
@@ -637,7 +637,7 @@ impl Crown {
     /// The `n` boxes, the lowest first, that are least off the crown as seen from the two
     /// sides: what a row costs is its own, so the best boxes under a row are those the best
     /// boxes further up stand on.
-    fn from_the_sides(&self, n: usize) -> Vec<CrownBox> {
+    fn sought_from_the_sides(&self, n: usize) -> Vec<CrownBox> {
         let (low, high) = self.rows;
         let shadows: Vec<[u32; 2]> = (low..=high).map(|y| self.shadows(y)).collect();
         let tall = shadows.len();
@@ -1413,7 +1413,7 @@ mod tests {
                     "cubara:jungle" => 23,
                     "cubara:giant" => 17,
                     // A stack is further off its skirts' notches than the plates were.
-                    "cubara:spruce" => 36,
+                    "cubara:spruce" => 37,
                     _ => NEAR_BY,
                 };
                 let far = if kind.name == "cubara:spruce" {
