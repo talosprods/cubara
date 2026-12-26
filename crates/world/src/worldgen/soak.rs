@@ -48,6 +48,8 @@ pub const RAGGED: f64 = 0.24;
 const RAGGED_AT: f64 = 220.0;
 /// Cells a side of the lists of a [`Soaks`], at most (and one or two more).
 const CELLS: i32 = 32;
+/// The farthest a column can ask for water beside it ([`Soaks::is_within`]), blocks.
+pub(super) const BESIDE: f64 = 12.0;
 
 const _: () = assert!(REACH_MOST <= PAD && RAGGED < 0.25);
 
@@ -117,7 +119,7 @@ pub(super) fn counted(soak: f64) -> i32 {
 }
 
 /// How ragged the edge is at a place whose patches' value is `patch`.
-fn ragged(patch: i32) -> f64 {
+pub(super) fn ragged(patch: i32) -> f64 {
     (f64::from(patch) / RAGGED_AT).clamp(-1.0, 1.0)
 }
 
@@ -351,6 +353,8 @@ pub(super) struct Soaks {
     waters: Vec<Water>,
     squares: Squares,
     lists: Vec<Vec<u32>>,
+    /// The waters that may lie within [`BESIDE`] of a column of the square, none left out.
+    beside: Vec<Vec<u32>>,
     /// Where columns are asked one by one: what the small squares keep of those lists, worked
     /// out when a column of one is first asked.
     small: Squares,
@@ -420,10 +424,15 @@ impl Soaks {
         };
         let squares = Squares::over(min, max, side);
         let mut lists = vec![Vec::new(); squares.count()];
+        let mut beside = lists.clone();
         for (n, water) in (0..).zip(&waters) {
             for k in squares.touched(water.wets()) {
-                if water.off_at_least(squares.corners(k)) < water.reach {
+                let off = water.off_at_least(squares.corners(k));
+                if off < water.reach {
                     lists[k].push(n);
+                }
+                if off < BESIDE {
+                    beside[k].push(n);
                 }
             }
         }
@@ -431,6 +440,7 @@ impl Soaks {
             waters,
             squares,
             lists,
+            beside,
             ..Self::default()
         };
         if alone {
@@ -487,6 +497,19 @@ impl Soaks {
         let all: Vec<u32> = (0..self.waters.len() as u32).collect();
         let winner = self.winner_among(&all, at, || ground, patch, || None);
         winner.map(|(soak, _)| soak)
+    }
+
+    /// Whether a river's or a lake's water lies within `by` blocks of the column `(x, z)`, at
+    /// most [`BESIDE`]: any of them, also one that soaks the column less than another.
+    pub(super) fn is_within(&self, at @ [x, z]: [i32; 2], by: f64) -> bool {
+        debug_assert!(by <= BESIDE);
+        if self.waters.is_empty() {
+            return false;
+        }
+        let beside = self.squares.of(x, z).and_then(|k| self.beside.get(k));
+        let off = |&n: &u32| Some(self.waters[n as usize].seen(at.map(f64::from))?.off);
+        let mut offs = beside.into_iter().flatten().filter_map(off);
+        offs.any(|off| off < by)
     }
 
     /// Whether some water may wet the column `(x, z)`.

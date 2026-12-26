@@ -19,7 +19,7 @@ use super::flats::{self, Flats, FLAT};
 use super::hydro::Hydro;
 use super::map::steepness::Steepness;
 use super::river_ground::{Reach, PAD};
-use super::soak::{counted, Lies, Soaks, WHOLE};
+use super::soak::{counted, ragged, Lies, Soaks, BESIDE, WHOLE};
 use super::{
     ChunkCells, Column, Cover, Ground, GroundLayer, WorldGen, GROUND_DIRECTIONS, PICKED_GROUND,
     SEA_LEVEL, SOIL_DEPTH,
@@ -49,6 +49,9 @@ const POOL_EVERY: i32 = 3;
 const POOL_FLAT: i32 = FLAT * 2 / 5;
 /// How much of a block its bed must stand over the next step down: the bank of mud on that side.
 const POOL_BANK: f64 = 0.2;
+/// How far it keeps off a river or a lake, blocks: so many in the heart of its patch, and up to
+/// so many more towards its edge. PROVISIONAL.
+const POOL_SHORE: [f64; 2] = [3.0, 9.0];
 
 /// What a job's area knows of the climate, taken once: an accelerator, never a
 /// source. A column outside it is answered as one asked alone.
@@ -378,8 +381,9 @@ impl WorldGen {
     /// **The shallow pools of a swamp** (§5): in its mud a column's top block is water instead,
     /// on one step of the land in three ([`POOL_EVERY`]), where the land lies flat and the
     /// ground holds it: no column beside it stands lower. So a pool is one level sheet with a
-    /// bank of mud round it, and no water of a pool runs. (Wide far quads show the swamp
-    /// alone.)
+    /// bank of mud round it, and no water of a pool runs. A stream does, and falls a block on
+    /// its way past one: between them lie a few blocks of mud ([`POOL_SHORE`]), and not a dam.
+    /// (Wide far quads show the swamp alone.)
     pub(super) fn with_pools(&self, surfaces: &Surfaces, own: Ground, [x, z]: [i32; 2]) -> Ground {
         let holds_none = own.water.is_some() || own.bank.is_some() || own.dry_bed || own.sunk;
         let out_of_place = holds_none
@@ -399,10 +403,14 @@ impl WorldGen {
         }
         let air = self.air_at(x, z);
         let on_the_edge = || self.land_height(x, z).rem_euclid(1.0) < POOL_BANK;
+        let shore = POOL_SHORE[0] + POOL_SHORE[1] * (1.0 - ragged(air.patch));
+        let shore = shore.min(BESIDE);
+        let by_other_water = || self.with_soaks(x, z, |soaks| soaks.is_within([x, z], shore));
         if !surfaces.is_deep_in_a_patch(air.patch)
             || self.flat_at(x, z) < POOL_FLAT
             || on_the_edge()
             || !surfaces.is_pool(&self.soaked([x, z], air))
+            || by_other_water()
             || (GROUND_DIRECTIONS.iter())
                 .any(|[dx, dz]| self.ground_without_pools(x + dx, z + dz).surface < own.surface)
         {

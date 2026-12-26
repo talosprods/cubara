@@ -309,10 +309,11 @@ fn an_oasis_is_a_pond_with_green_round_it() {
 /// and sees nothing else for 100 blocks to every side, on ground that hardly rises or falls.
 /// Its water lies in single level sheets, closed all round: beside a pool's water lies ground
 /// at least as high or water that stands as high, and no other sheet lies a step higher or
-/// lower close by.
+/// lower close by. A stream runs past it between banks, never behind a dam of single blocks.
 #[test]
 fn a_swamp_lies_flat_and_wide() {
     const WIDE: i32 = 100;
+    let mut by_a_stream = 0;
     for seed in [crate::DEFAULT_SEED, 1_000, 2_000] {
         let gen = world(seed);
         let swamp = named(&gen, "cubara:swamp");
@@ -345,6 +346,12 @@ fn a_swamp_lies_flat_and_wide() {
                 let n = tile.ground_at(x + 12 * dx, z + 12 * dz);
                 let alike = !n.pool || n.water == Some(top);
                 assert!(alike, "two sheets close by at {at:?}: {own:?} and {n:?}");
+                let runs = |k| {
+                    let n = tile.ground_at(x + k * dx, z + k * dz);
+                    n.water.is_some() && !n.pool
+                };
+                assert!(!runs(2), "the pool at {at:?} lies behind a dam: {dx}, {dz}");
+                by_a_stream += u32::from((3..=12).any(runs));
             }
         }
         println!(
@@ -359,6 +366,8 @@ fn a_swamp_lies_flat_and_wide() {
             "seed {seed}: {pools} of {all} are pools"
         );
     }
+    println!("{by_a_stream} times a stream runs close by a pool");
+    assert!(by_a_stream >= 100, "only {by_a_stream} streams by a pool");
 }
 
 /// **A swamp keeps off the slopes** (§5): of the wettest land that its water reaches, what lies
