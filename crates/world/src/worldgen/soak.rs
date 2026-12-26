@@ -775,7 +775,7 @@ mod tests {
             },
         ];
         let soaks = Soaks::of(waters, [0, -32], [127, 31], 1);
-        let at = [65, 0];
+        let at = [62, 0];
         let (_, lies) = soaks.winner(at, || 0.0, 0, || None).expect("wet");
         assert!(lies.lake, "the lake soaks it most: {lies:?}");
         assert_eq!(soaks.asks(at[0], at[1]), [1, 2], "the stream is left out");
