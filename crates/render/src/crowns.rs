@@ -321,7 +321,18 @@ mod tests {
             for (k, (model, crown)) in models.iter().zip(crowns.forms()).enumerate() {
                 let boxes = crown.boxes_within(hundredths);
                 let seen = boxes.iter().flat_map(|b| b.seen).filter(|&s| s).count();
-                assert_eq!(model.indices.len() / 6, seen + 4, "crown {k}'s faces");
+                // (In the first ring its boughs too, six faces each at most.)
+                let near = hundredths == NEAR_BY;
+                let boughs = if near {
+                    6 * crown.bough_boxes().len()
+                } else {
+                    0
+                };
+                let faces = model.indices.len() / 6;
+                assert!(
+                    (seen + 4..=seen + 4 + boughs).contains(&faces),
+                    "crown {k}: {faces} faces for {seen}, {boughs} of its boughs"
+                );
                 for six in model.indices.chunks(6) {
                     let v = |i: usize| glam::Vec3::from(model.vertices[six[i] as usize].position);
                     let out = glam::Vec3::from(model.vertices[six[0] as usize].normal);

@@ -3035,7 +3035,7 @@ mod tests {
             "const KIND_WOOD: u32 = 13u;",
             "stone = params.rock_color[min(KIND_WOOD - KIND_ROCK + u32(mean * 31.0 + 0.5), 15u)].rgb;",
             "stone = mix(params.rock_color[min(kind - KIND_ROCK, 10u)].rgb, params.rock_mean.rgb, mean);",
-            "rock_color: array<vec4<f32>, 16>,",
+            "rock_color: array<vec4<f32>, 73>,",
             "let shown = select(side, params.ground_top[wears].rgb, dir == DIR_TOP);",
             "return shown * surface + params.ground_soil[wears].rgb * soil + stone * (1.0 - surface - soil);",
         ] {

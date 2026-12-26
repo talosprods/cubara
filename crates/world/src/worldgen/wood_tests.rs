@@ -299,7 +299,8 @@ fn a_forest_covers_about_half_of_the_ground() {
     let [low, high] = [1, 9].map(|k| heights[heights.len() * k / 10]);
     assert!(high >= low + 4, "nine in ten stand {low} to {high} tall");
     // Of the giants fewer than a third as many among as many trees.
-    let giants = kinds.last().expect("crowns");
+    let oaks = crowns.forms().filter(|crown| crown.kind() == 0).count();
+    let giants = &kinds[oaks - 1];
     let of = [0, 1].map(|k| kinds.iter().map(|n| n[k]).sum::<i32>());
     assert!(
         giants[1] > 0 && 3 * giants[0] * of[1] < giants[1] * of[0],

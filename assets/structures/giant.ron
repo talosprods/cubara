@@ -74,5 +74,5 @@ Structure(
     grows_on: ["cubara:grass", "cubara:forest_moss", "cubara:jungle_grass"],
     density:  12,
     // The furthest leaf of the widest crown is 12 leaves from a log.
-    leaf_reach: 13,
+    leaf_reach: 14,
 )
