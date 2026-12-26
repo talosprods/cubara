@@ -1,18 +1,18 @@
 //! The ten lands as pictures and shares (`docs/BIOMES.md` §14, questions 1 and
-//! 8, and §6.4), and what a column costs with the switch on and off (§11).
+//! 8, and §6.4).
 
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use cubara_voxel::biome::BiomeRegistry;
 use cubara_voxel::{BlockRegistry, StructureRegistry};
-use cubara_world::biome::{bend_at, Biomes};
+use cubara_world::biome::{bend_at, Biomes, Surfaces};
 use cubara_world::climate::{Climate, ClimateRules, ClimateView};
 use cubara_world::hydro::{Hydro, Near};
 use cubara_world::map::maps::{Maps, View};
 use cubara_world::map::node::wet_state;
+use cubara_world::places::{self, Eye};
 use cubara_world::WorldGen;
 
 use super::png;
@@ -488,78 +488,72 @@ pub fn lands_shares() {
     }
 }
 
-/// What a column costs with the switch off and on, in nanoseconds: the median of
-/// five passes over the same 64 chunks.
-pub fn cost(seed: u64) {
-    let (_, biomes) = games();
-    let off = WorldGen::new(seed);
-    let on = off.clone().with_biomes(Arc::new(biomes));
-    let chunks: Vec<[i32; 2]> = (0..64).map(|k| [(k % 8) * 16, (k / 8) * 16]).collect();
-    let columns = (chunks.len() * 256) as f64;
-    let time = |f: &dyn Fn()| {
-        f();
-        let mut t: Vec<f64> = (0..5)
-            .map(|_| {
-                let t0 = Instant::now();
-                f();
-                t0.elapsed().as_nanos() as f64
-            })
-            .collect();
-        t.sort_by(f64::total_cmp);
-        t[2]
+/// Where step 3's pictures are taken from, as `--screenshot` takes it.
+pub fn places(seed: u64) {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let blocks = BlockRegistry::load(&assets.join("blocks")).expect("assets/blocks");
+    let surfaces = Surfaces::load(&assets, &blocks).expect("surfaces");
+    let gen = WorldGen::new(seed).with_biomes(Arc::new(surfaces));
+    let say = |name: &str, eye: Option<Eye>| match eye {
+        Some(Eye { at, look }) => println!(
+            "{name}: --eye {:.1},{:.1},{:.1} --look {:.2},{:.2},{:.2}",
+            at[0],
+            at[1],
+            at[2],
+            look[0] / 100.0,
+            look[1] / 100.0,
+            look[2] / 100.0
+        ),
+        None => println!("{name}: none found"),
     };
-    let over = |gen: &WorldGen, f: &dyn Fn(&WorldGen, i32, i32)| {
-        for &[x0, z0] in &chunks {
-            let tile = gen.tiled([x0, z0], [x0 + 15, z0 + 15]);
-            for z in z0..z0 + 16 {
-                for x in x0..x0 + 16 {
-                    f(&tile, x, z);
-                }
-            }
+    let beach = places::beach(&gen);
+    say("beach", beach.map(|b| b.0));
+    say("coast", beach.map(|b| b.1));
+    say("border", places::biome_border(&gen));
+    say("flank", places::bare_flank(&gen));
+    // The ground round the beach's eye, seen from above (x east, z down): what
+    // the top block is, and how high it stands over the sea.
+    let Some((eye, _)) = beach else { return };
+    let table = gen.surfaces().expect("surfaces");
+    let [ex, ez] = [eye.at[0].floor() as i32, eye.at[2].floor() as i32];
+    let stone = blocks.id_of("cubara:gravel");
+    let grass = blocks.id_of("cubara:grass");
+    for heights in [false, true] {
+        for z in (ez - 24..=ez + 24).step_by(2) {
+            let line: String = (ex - 32..=ex + 32)
+                .map(|x| {
+                    let ground = table.get(gen.surface_at(x, z));
+                    let over = gen.surface_height(x, z) - SEA_LEVEL;
+                    if (x, z) == (ex, ez) {
+                        '@'
+                    } else if heights {
+                        match over {
+                            ..=-1 => char::from(b'a' + (-over - 1).min(25) as u8),
+                            _ => char::from(b'0' + over.min(9) as u8),
+                        }
+                    } else if ground.rock {
+                        'R'
+                    } else if ground.top == table.sand() {
+                        if over < 0 {
+                            '~'
+                        } else {
+                            's'
+                        }
+                    } else if Some(ground.top) == stone {
+                        if over < 0 {
+                            '='
+                        } else {
+                            'v'
+                        }
+                    } else if Some(ground.top) == grass {
+                        'G'
+                    } else {
+                        '.'
+                    }
+                })
+                .collect();
+            println!("{line}");
         }
-    };
-    for (name, gen) in [("off", &off), ("on", &on)] {
-        let ground = time(&|| {
-            over(gen, &|g, x, z| {
-                std::hint::black_box(g.surface_height(x, z));
-            })
-        });
-        let climate = time(&|| {
-            over(gen, &|g, x, z| {
-                std::hint::black_box(g.maps().climate_at(x, z));
-            })
-        });
-        let biome = time(&|| {
-            over(gen, &|g, x, z| {
-                std::hint::black_box(g.biome_at(x, z));
-            })
-        });
-        println!(
-            "switch {name}: ground {:.0} ns a column, climate {:.0} ns, biome (climate, ground, bend, \
-             nearest) {:.0} ns",
-            ground / columns,
-            climate / columns,
-            biome / columns
-        );
-    }
-    let bend = time(&|| {
-        over(&on, &|g, x, z| {
-            std::hint::black_box(bend_at(g.maps().seed(), x, z));
-        })
-    });
-    println!("bend alone: {:.0} ns a column", bend / columns);
-    for (name, gen) in [("off", &off), ("on", &on)] {
-        let square = [4096, 4096];
-        let view = time(&|| {
-            std::hint::black_box(ClimateView::over(
-                gen.maps(),
-                square,
-                [square[0] + 4095, square[1] + 4095],
-            ));
-        });
-        println!(
-            "a kept square of 17 x 17 points, switch {name}: {:.2} ms",
-            view / 1e6
-        );
+        println!();
     }
 }

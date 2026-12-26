@@ -123,6 +123,25 @@ impl Fits {
         out
     }
 
+    /// The fits at the four corners of the lattice's cell `(i, j)`, `[00, 10, 01, 11]`, where
+    /// jobs have made the patches they lie in: for a column asked alone. Makes none, and counts
+    /// for no use of a patch.
+    pub fn peek(&self, (i, j): (i32, i32)) -> Option<[i32; 4]> {
+        let kept = self.kept.lock().expect("the fits' lock");
+        let fit = |i: i32, j: i32| {
+            let (_, patch) = kept
+                .patches
+                .get(&(i.div_euclid(SIDE), j.div_euclid(SIDE)))?;
+            Some(patch.get()?[(j.rem_euclid(SIDE) * SIDE + i.rem_euclid(SIDE)) as usize])
+        };
+        Some([
+            fit(i, j)?,
+            fit(i + 1, j)?,
+            fit(i, j + 1)?,
+            fit(i + 1, j + 1)?,
+        ])
+    }
+
     /// How many patches were made.
     pub fn made(&self) -> u64 {
         self.made.load(Ordering::Relaxed)

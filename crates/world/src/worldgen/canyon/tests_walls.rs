@@ -5,21 +5,25 @@
 
 use std::sync::Arc;
 
+use super::floor::{FloorKind, Floors};
 use super::ground::{ground_in, lowest};
 use super::tests::cells_of;
-use super::walls::{self, Climb, WallPoint, Walls, A_SIDE, BANK, TERMS, THIN, TRUNK_AREA};
+use super::walls::{
+    self, Climb, WallPoint, Walls, A_SIDE, BANK, GRASS_LEDGE, TERMS, THIN, TRUNK_AREA,
+};
 use super::*;
 use crate::worldgen::hydro::{Hydro, Near};
 use crate::worldgen::map::hashing::{hash, ASKED};
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::map::rock::Stack;
+use crate::worldgen::places;
 use crate::worldgen::rocks::Rocks;
 use crate::worldgen::{Cover, WorldGen, CONTINENT_SEED_MIX};
 
 /// The maps' seed of the test canyons. Its first cell, (0, -2), holds a narrow
 /// canyon across a range (range weight 0.87 under it) and a wide one on plain
 /// land (0.00).
-const SEED: u64 = 4000;
+pub(super) const SEED: u64 = 4000;
 
 /// One test canyon, in maps that have the canyons.
 pub(crate) struct Fixture {
@@ -39,7 +43,7 @@ impl Fixture {
 
     /// A generator over these maps.
     pub(crate) fn gen(&self) -> WorldGen {
-        WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, self.maps.clone())
+        WorldGen::with_maps(self.maps.seed() ^ CONTINENT_SEED_MIX, self.maps.clone())
     }
 
     /// The ground without the canyons, 1/256 block above the sea.
@@ -122,12 +126,15 @@ impl Fixture {
     }
 }
 
-/// The seed and the maps of a world with a giant canyon in it, and `n` places on the
-/// canyon's floor.
-pub(crate) fn floor_of_a_canyon(n: usize) -> (u64, Arc<Maps>, Vec<[i32; 2]>) {
-    let canyon = fixture(Kind::Wide);
-    let floor = canyon.floor_points(n);
-    (SEED ^ CONTINENT_SEED_MIX, canyon.maps, floor)
+/// The seed and the maps of a world whose canyons all have this floor, and the first column
+/// of every cell of 64 blocks that the test canyon of `kind` has it in: each far from the
+/// one before.
+pub(crate) fn floor_of_a_canyon(kind: Kind, floor: FloorKind) -> (u64, Arc<Maps>, Vec<[i32; 2]>) {
+    let canyon = fixture_in(Maps::with_canyon_floors(SEED, Floors::All(floor)), kind);
+    let walls = canyon.walls();
+    let cells: Vec<[i32; 2]> = walls.floor().expect("a floor").cells().collect();
+    let apart = (0..cells.len()).map(|k| cells[k * 7919 % cells.len()]);
+    (SEED ^ CONTINENT_SEED_MIX, canyon.maps, apart.collect())
 }
 
 /// The test canyon of `kind`: the narrow one lies across a range, the wide
@@ -141,16 +148,27 @@ pub(crate) fn fixture_with_layers(kind: Kind) -> Fixture {
     fixture_in(Maps::with_layers(SEED), kind)
 }
 
-fn fixture_in(maps: Arc<Maps>, kind: Kind) -> Fixture {
+/// Canyon `k` of cell `(ci, cj)` of `maps`.
+pub(super) fn canyon_in(maps: Arc<Maps>, (ci, cj): (i64, i64), k: usize) -> Fixture {
+    let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
+    assert!(k < plan.canyons.len(), "cell {ci} {cj} has no canyon {k}");
+    Fixture { maps, plan, k }
+}
+
+/// The test canyon of `kind` in `maps`: the nearest one to the test cell. In that cell
+/// itself lie both kinds on the land without mountains; on the game's the rivers run
+/// elsewhere since #357, and its narrow one lies in a cell beside it.
+pub(crate) fn fixture_in(maps: Arc<Maps>, kind: Kind) -> Fixture {
     let (ci, cj) = cells_of(&maps)[0];
     assert_eq!((ci, cj), (0, -2), "the test cell moved");
-    let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
-    let k = plan
-        .canyons
-        .iter()
-        .position(|c| c.kind == kind)
-        .expect("a test canyon of each kind");
-    Fixture { maps, plan, k }
+    for (i, j) in places::rings(1, 2) {
+        let cell = (ci + i64::from(i), cj + i64::from(j));
+        let plan = maps.canyon_cell(cell.0, cell.1).expect("maps with canyons");
+        if let Some(k) = plan.canyons.iter().position(|c| c.kind == kind) {
+            return Fixture { maps, plan, k };
+        }
+    }
+    panic!("no test canyon of each kind");
 }
 
 /// **A canyon is the same on every system**: 1,000 places in it and round it, in
@@ -206,7 +224,7 @@ fn a_canyon_is_pinned_at_1000_places() {
     assert_eq!(got, PINNED, "a canyon moved");
 }
 
-const PINNED: [(u64, u64); 2] = [(4000, 0x976f668d00dcc7f2), (1000, 0x1c2c6c80e4e8f422)];
+const PINNED: [(u64, u64); 2] = [(4000, 0x5bbf5550624de0df), (1000, 0x1c2c6c80e4e8f422)];
 
 /// The area a map-level-3 river node drains, in cells of 32 x 32 blocks.
 fn area_of(maps: &Maps, (gx, gz): (i64, i64)) -> i64 {
@@ -518,7 +536,7 @@ fn a_plain_wall_rises_s_a_block() {
     for g in [100 * 256, 40 * 256] {
         let lift = 400 * 256;
         let at = |x: i32, z: i32| {
-            ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z).0
+            ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z).ground
         };
         let formula = |z: i32| {
             let term = |line: f64, l: f64| {
@@ -550,7 +568,7 @@ fn a_plain_wall_rises_s_a_block() {
             0,
             z,
         )
-        .0
+        .ground
     };
     assert_eq!(at(14) - at(13), 640);
 }
@@ -997,7 +1015,7 @@ fn a_square_reads_its_middle_where_its_corners_differ() {
     assert_eq!(corners, [Some(0), Some(0), Some(1), Some(1)]);
     assert_eq!(walls.winner(4, 4), Some(2));
     let (g, lift) = (0, 300 * 256);
-    let at = |x, z| ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z).0;
+    let at = |x, z| ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z).ground;
     assert_eq!(at(4, 4), g, "the middle's floor");
     assert!(at(4, 1) > g, "beside it, the walls");
 }
@@ -1103,18 +1121,29 @@ fn a_tie_with_the_land_wears_the_lands_cover() {
         ([-256, -256], [256, 256]),
     );
     let wall = G0 + 3_072;
-    assert_eq!(walls.term_of(0, G0, 50, 5, 0), (wall, false), "the wall");
-    assert_eq!(walls.term_of(1, G0, 50, 5, 0), (wall, true), "the floor");
-    let cover = walls.cover(wall, 0);
-    assert_ne!(cover, Cover::Land);
-    assert_eq!(lowest(&walls, &[0], G0, wall + 1, 50, 5, 0), (wall, cover));
     assert_eq!(
-        lowest(&walls, &[0], G0, wall, 50, 5, 0),
+        walls.term_of(0, [G0; 2], 50, 5, 0),
+        (wall, Some(i64::from(G0))),
+        "the wall"
+    );
+    assert_eq!(
+        walls.term_of(1, [G0; 2], 50, 5, 0),
+        (wall, None),
+        "the floor"
+    );
+    let cover = walls.cover(wall, i64::from(G0), 0);
+    assert_ne!(cover, Cover::Land);
+    assert_eq!(
+        lowest(&walls, &[0], [G0; 2], wall + 1, 50, 5, 0),
+        (wall, cover)
+    );
+    assert_eq!(
+        lowest(&walls, &[0], [G0; 2], wall, 50, 5, 0),
         (wall, Cover::Land)
     );
     for wins in [[0, 1], [1, 0]] {
         assert_eq!(
-            lowest(&walls, &wins, G0, i32::MAX, 50, 5, 0),
+            lowest(&walls, &wins, [G0; 2], i32::MAX, 50, 5, 0),
             (wall, Cover::Land),
             "{wins:?}"
         );
@@ -1649,12 +1678,54 @@ impl WalkGround<'_> {
 }
 
 #[test]
+fn a_ledge_is_as_wide_as_the_wall_stands_still() {
+    // Up a wall, a unit of its cost at a time, from under each hard layer and from
+    // inside it: where the wall stands at the layer's top, it does so for the run the
+    // ledge's width is made of.
+    let f = fixture(Kind::Wide);
+    let walls = f.walls();
+    let stack = walls.climb().stack();
+    let mut tops: Vec<_> = (-512..512)
+        .filter_map(|k| stack.hard_layer_at(k * 256))
+        .collect();
+    tops.dedup();
+    assert!(tops.len() > 3, "{tops:?}");
+    let (mut bare, mut green) = (0, 0);
+    for (foot, top) in tops {
+        let whole = stack.ledge_run(foot, top);
+        for from in [foot - 700, foot, foot + (top - foot) / 3, top - 40] {
+            let at_top = |cost: &i64| stack.up_cliff(0, from, *cost) == top;
+            let stood = (1..400 * 256)
+                .skip_while(|cost| !at_top(cost))
+                .take_while(at_top)
+                .count() as i64;
+            let said = stack.ledge_run(from, top);
+            assert!(
+                (said - stood).abs() <= 4,
+                "{from} to {top}: {said}, not {stood}"
+            );
+            assert_eq!(
+                said < whole,
+                from > foot,
+                "{from} to {top}: {said} of {whole}"
+            );
+            // Grass on a ledge of 8 blocks or wider, bare rock on a narrower one.
+            let wide = said as f64 / (walls.steep * 256.0) >= 8.0;
+            let expect = if wide { Cover::Bench } else { Cover::Bare };
+            assert_eq!(walls.cover(top as i32, from, 0), expect, "{from} to {top}");
+            *if wide { &mut green } else { &mut bare } += 1;
+        }
+    }
+    assert!(bare > 3 && green > 3, "{bare} bare, {green} green");
+}
+
+#[test]
 fn a_cliff_is_bare_and_a_bench_is_green() {
     // What covers a wall (§12.21.2): where the wall at a column rises
     // `s * H >= 1` a block (45 degrees or more: a cliff) the column is bare
     // rock from its surface down; where it rises less (a bench) grass lies
     // straight on the rock, as it does on a hard layer's top, where the wall
-    // does not rise at all (a ledge); a wall has no soil, and no tree grows on
+    // does not rise at all (a ledge) and is wide enough; a wall has no soil, and no tree grows on
     // bare rock. The floor and the lifted land keep the land's own cover.
     // Each column's cover is worked out here from the rock itself -- `R`'s
     // slope at the column's height in the stack -- and checked where every
@@ -1725,8 +1796,22 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                         Cover::Land
                     } else {
                         let h = i64::from(ground) - walls.tilt(x, z);
-                        if stack.hard_layer_at(h - 1).is_some_and(|(_, top)| top == h) {
-                            Cover::Bench // a ledge
+                        let layer = stack.hard_layer_at(h - 1).filter(|&(_, top)| top == h);
+                        if let Some((foot, top)) = layer {
+                            // The run its slope would have taken, at `s` a block,
+                            // from the line's level where that lies in the layer.
+                            let level = walls.listed(x, z).iter().filter_map(|&p| {
+                                let n = walls.near(p, f64::from(x), f64::from(z));
+                                (walls.term(p, g, x, z, tilt) == ground).then(|| n.l.floor() as i64)
+                            });
+                            let level = level.min().expect("the wall's line") - tilt;
+                            let run = (stack.r(top) - stack.r(foot.max(level))) as f64;
+                            let wide = run / (walls.steep * 256.0 * 65_536.0);
+                            if wide >= GRASS_LEDGE {
+                                Cover::Bench
+                            } else {
+                                Cover::Bare
+                            }
                         } else {
                             // 1/H of the rock the wall climbs on from here, 16.16.
                             let inv = stack.r(h + 1) - stack.r(h);
@@ -1868,7 +1953,7 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                             match cover {
                                 Cover::Bare => assert_eq!(wears, GroundLayer::Stone, "{at}"),
                                 Cover::Bench => assert_ne!(wears, GroundLayer::Soil, "{at}"),
-                                Cover::Land => {}
+                                _ => {}
                             }
                             cells[cover as usize] += 1;
                         }
@@ -1898,7 +1983,7 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                     match cover {
                         Cover::Bare => assert!(soil == 0.0 && grass == 0.0, "{at}: {side:?}"),
                         Cover::Bench => assert!(soil == 0.0, "{at}: {side:?}"),
-                        Cover::Land => {}
+                        _ => {}
                     }
                 }
                 quads[cover as usize] += 1;
@@ -1935,9 +2020,22 @@ fn a_canyon_is_an_obstacle() {
     // (§12.21.10; chosen, and PROVISIONAL: the owner's answer of 2026-12-21
     // is "few ways down", and not one every few hundred blocks).
     use std::collections::{BTreeSet, VecDeque};
+    //
+    // With a floor of its own in the canyon as well (§12.21.13): the rock fallen
+    // from the walls is no way up either.
     const WAY: i32 = 512;
-    for kind in [Kind::Narrow, Kind::Wide] {
-        let f = fixture(kind);
+    let of = |bottom: FloorKind| Maps::with_canyon_floors(SEED, Floors::All(bottom));
+    let worlds = [
+        Maps::with_canyons(SEED),
+        of(FloorKind::River),
+        of(FloorKind::Green),
+        of(FloorKind::Dry),
+    ];
+    for (maps, kind) in worlds
+        .into_iter()
+        .flat_map(|m| [(m.clone(), Kind::Narrow), (m, Kind::Wide)])
+    {
+        let f = fixture_in(maps, kind);
         let mut ground = WalkGround {
             f: &f,
             tiles: Default::default(),
@@ -1969,6 +2067,7 @@ fn a_canyon_is_an_obstacle() {
             }
         }
         let per_10km = ways.len() as f64 * 10_000.0 / length;
+        let kind = (kind, f.canyon().bottom);
         eprintln!(
             "{kind:?}: walked {walked} columns over {:.1} km of wall, came to {rim} rim columns in {} squares of {WAY}: {per_10km:.2} ways per 10 km",
             length / 1000.0,

@@ -260,8 +260,13 @@ impl Sinkhole {
 
     /// Whether `ground`, the land of the columns round the mouth before any of it
     /// sank, is dry and the land's own where the sinkhole takes it: no water in what
-    /// sinks or round it, and none of it a bank that holds a lake's water back.
-    fn lies_dry(&self, ground: impl Fn(i32, i32) -> Ground) -> bool {
+    /// sinks or round it, none of it a bank that holds a lake's water back, and none of
+    /// it in a canyon, whose floors wear the land's own ground too.
+    fn lies_dry(
+        &self,
+        ground: impl Fn(i32, i32) -> Ground,
+        is_in_a_canyon: impl Fn(i32, i32) -> bool,
+    ) -> bool {
         let at = column_of(self.mouth);
         let (min, max) = (at.map(|v| v - REACH), at.map(|v| v + REACH));
         let columns = || (min[1]..=max[1]).flat_map(|z| (min[0]..=max[0]).map(move |x| [x, z]));
@@ -274,24 +279,29 @@ impl Sinkhole {
         };
         let low = self.floor - 1;
         columns().zip(&sunk).all(|([x, z], &is_sunk)| {
-            // Round it no water either: right beside it nowhere, and farther off a look
-            // here and there. (It does not reach the edge of these.)
-            let is_beside = || {
+            // Whether what sinks ends between this column and one beside it. (It does not
+            // reach the edge of these.)
+            let is_edge = || {
                 GROUND_DIRECTIONS.iter().any(|[dx, dz]| {
                     let [x, z] = [
                         (x + dx).clamp(min[0], max[0]),
                         (z + dz).clamp(min[1], max[1]),
                     ];
-                    has_sunk(x, z)
+                    has_sunk(x, z) != is_sunk
                 })
             };
-            if !is_sunk && (x % 4 != 0 || z % 4 != 0) && !is_beside() {
+            // Round it no water either: right beside it nowhere, and farther off a look
+            // here and there. A canyon is looked for in the same places, for it comes in
+            // over the edge.
+            let is_looked_at = (x % 4 == 0 && z % 4 == 0) || is_edge();
+            if !is_sunk && !is_looked_at {
                 return true;
             }
             let own = ground(x, z);
             let is_dry = own.water.is_none() && !own.in_a_river() && own.bank.is_none();
             let is_fit = own.cover == Cover::Land && own.surface <= low + DEEPEST;
-            is_dry && (is_fit || !is_sunk)
+            let is_cut = || is_looked_at && is_in_a_canyon(x, z);
+            is_dry && (!is_sunk || is_fit && !is_cut())
         })
     }
 
@@ -645,21 +655,28 @@ impl WorldGen {
     /// next that is asked at the same mouth.
     fn sinks_well(&self, hole: &Sinkhole, round: &OnceCell<WorldGen>) -> bool {
         // Down the middle of the slope, from beyond its end, half a block at a time: no
-        // step of two.
-        let steps = (hole.slope_ends() + 3 * BLOCK) / (BLOCK / 2);
-        let walk = (1..=steps).map(|k| {
+        // step of two, and grass all the way to the level floor. (On a steep hillside the
+        // slope's own climb and the land's add up to rock.)
+        let ends = hole.slope_ends();
+        let walk = (1..=(ends + 3 * BLOCK) / (BLOCK / 2)).map(|k| {
             let at = hole.place(k * BLOCK / 2, 0);
             let ([x, z], own) = (column_of(at), self.top_at(at));
-            hole.sunk(x, z, own).map_or(own, |(surface, _)| surface)
+            let (surface, cover) = hole.sunk(x, z, own).unwrap_or((own, Cover::Land));
+            let is_slope = (LEVEL + BLOCK..=ends).contains(&(k * BLOCK / 2));
+            (surface, !is_slope || cover == Cover::Land)
         });
-        let walk: Vec<i32> = walk.collect();
-        if walk.windows(2).any(|w| (w[0] - w[1]).abs() > 1) {
+        let walk: Vec<(i32, bool)> = walk.collect();
+        let is_a_step = |w: &[(i32, bool)]| (w[0].0 - w[1].0).abs() > 1;
+        if walk.windows(2).any(is_a_step) || !walk.iter().all(|w| w.1) {
             return false;
         }
         let at = column_of(hole.mouth);
         let (min, max) = (at.map(|v| v - REACH), at.map(|v| v + REACH));
         let land = round.get_or_init(|| self.tiled(min, max));
-        hole.lies_dry(|x, z| land.ground_at(x, z))
+        hole.lies_dry(
+            |x, z| land.ground_at(x, z),
+            |x, z| self.maps.is_in_a_canyon(land.carved_at(x, z).0, x, z),
+        )
     }
 
     /// Make what the sinkholes near a job read, and decide them, before it starts.

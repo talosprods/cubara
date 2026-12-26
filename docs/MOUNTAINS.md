@@ -22,10 +22,16 @@ with a number behind the dot is a section of `PHASE3_ARCHITECTURE.md`; any other
 - Snow: with height as cold, *"dan heb je ook een wisselende ijshoogte denk ik"* (§12.22.2).
 - Walls: *"een berg mag prima in stijlheid wisselen. het moet er vooral realistisch uitzien met die richels enzo."*
 - From far: *"het landschap moet qua vorm hetzelfde blijven als je dichterbij loopt"* (#385).
+- A goal, and change on the way (2026-12-24, after flying over the land for the first time): *"je bent uren bezig en je ziet geen
+  duidelijke piek. wellicht dat een duidelijke piek in de verte wel helpt ook. nu golft het alleen maar"*, and *"wellicht toch ook meer
+  hoogte variatie soms, waar sommige heuvels veel steiler zijn opeens"*. What there is stays: *"de basis is goed"*.
 - Above all: *"ik heb liever dat het consistent goed is, dan dat je vage fouten hebt en te erg probeert"*.
 
 ## 2. What the player sees
 
+0. **There is a mountain to walk to**: one summit that stands alone, some 800 blocks over the land round it. You see one from five
+   places in ten, and else from a hill further on: a new one every 3 to 8 km. Between it and you the hills are gentle for a while and
+   then, for a kilometre or two, suddenly steep (§8.1).
 1. **From the plain**: a young range on the horizon, grey cliffs and green ledges under the snow. An old range beside it is round
    and green to the top.
 2. **You walk in along a river.** The valley opens. The floor is flat, a meadow 200 to 400 wide, with a slow river in it. On both
@@ -194,10 +200,11 @@ over the head wall. 400 to 1,500 long, 150 to 300 wide.
 
 ### 5.5 How high it may be
 
-The voxels hold 1,024 blocks over the player and 1,152 round him; beyond that the far terrain takes over (#385). Land that stands
-higher over a place than 1,024 within that distance would be drawn by neither. Today the most is 888 with the rock in [R #385]. The
-rule adds at most 117 to the highest of a square [C]: some 1,005. So 144 for a step and 80 for the rim are what fits, and
-`no_ground_within_the_voxels_reach_is_out_of_their_box` (#385) must hold for the new land. If it does not, `STEP_MOST` goes to 112.
+The voxels hold 1,024 blocks over the player and 1,152 round him; beyond that the far terrain takes over (#385). Of land that stands
+higher over a place than 1,024 within that distance the far terrain draws what lies over the box, coarser and with nothing missing
+(`a_top_over_the_box_is_drawn_by_the_far_terrain`). In the ranges the most is 888 with the rock in [R #385]. The rule adds at most 117
+to the highest of a square [C]: some 1,005. So 144 for a step and 80 for the rim are what fits. A summit of §8.1 can fall further, one
+in a hundred does.
 Walls of 500, as #358 had them, wait for a box that follows the land (the footprint design in #385).
 
 ### 5.6 Where the rule does nothing
@@ -372,13 +379,81 @@ mountains' step 1.** It is built and proved (`Maps::with_rock`, §12.15) and off
 
 - **What it changes.** The heights stay. A young range goes from one even slope to cliffs with ledges between them and gentler land
   behind. Plain land hardly changes: 0.04% of it is over 45 degrees [M]. An old range gets low steps [E].
-- **How much wall.** `LAND.md` step 5 takes the hardest layers down to 2.2 and holds a young range to 12% over 45 degrees and 2.5% over
-  60 (`a_range_has_few_walls`). That holds for the land before §5. The valleys' own walls, 4 to 5% of a young range, are meant and are
+- **How much wall.** `LAND.md` step 5 takes the hardest layers down to 2.2. A young range is held to 14% over 45 degrees and 3% over 60,
+  over thirty ranges (`a_range_has_few_walls`; they have 13.2% and 2.2% [M]). The limits were 12% and 2.5% over six: a guess of ours from
+  before the owner asked for young ranges that are properly steep and for hills that suddenly are (§8.1). What must hold is that one can
+  always get up, and that has its own test: 600 blocks of height with no step over a block in nine of ten ranges, and at most 16 blocks to
+  take away in any (`a_range_has_a_way_up`; none in all 23 of the thirty that have ground so much lower within 1,600 blocks [M]). It holds
+  for the land before §5. The valleys' own walls, 4 to 5% of a young range, are meant and are
   counted apart (`a_range_has_the_floors_and_walls_it_should`).
 - **The same layers everywhere.** The cliffs of the climb, the walls of §5, the canyons and the ledges of §6 read one `Stack` and one
   tilt. So a ledge a river falls over runs on into the cliff beside it.
+- **A fault does not show in the land over it.** It throws the rock by 50 to 300 blocks, and a column's ground is fitted in the layers of
+  the rock: it sees the land round it in the rock as it lies on its own side (`rock::Side`, `PHASE3_ARCHITECTURE.md` §12.15). Before
+  that a trench up to 60 blocks deep ran along a fault through level land, and a canyon's river hung over it.
 - **Which rock shows** is `ROCK_LAYERS.md`'s. Its layers wind; within 24 blocks of a valley's wall they lie calm, as at a canyon's
   (its §3 foresees it), so that a ledge is the top of a layer.
+
+### 8.1 Summits that stand alone, and hills that are suddenly steep
+
+The land changed over tens of kilometres and nowhere faster, so a walk of hours crossed one kind of ground. Counted before anything was
+built (`examples/landmarks.rs`; a summit *stands clear* when the skyline falls 2 degrees or more on both sides of it, 2 km off or more):
+**one of 439 places** in three worlds saw one, and on 15 walks of 40 km there was none [M].
+
+**A summit** (`map/summits.rs`) is a form of its own, an exact function of the place: `high * up`, in blocks, 0 at its edge.
+
+- **Every map level from 1 on carries the land by it** (`Steepness::lift`). The climb goes up the form on top of what the land costs, and
+  never down it for free; a river's line, the middle of an edge and the plane that is fitted through the nodes go along the form, not
+  straight. So all levels have the same form, near and far, and its top is a point. Its height differs, for each level still climbs to
+  its foot in its own way: at a top map level 1 lies 41 blocks over level 2 and level 2 67 over level 3 in the middle, 412 and 243 at
+  most. Drawn it hardly shows: from quads of 512 to quads of 256 a top moves by 2 blocks in the middle and 83 at most [M]. (First a
+  summit was a place with a steeper climb only. Each level then added up its own steepness toward the middle, they did not agree there,
+  and the river line of the middle node cut the top off: a wide hill with a flat top.)
+- **A river's banks go along it too** (`river_ground.rs`). A line's height is first carried to the place that asks by all the form rises
+  from the one to the other, and the bank climbs from there. Over the last 64 of the 256 blocks a line reaches it lets go, a block for
+  a block: the maps' climb pays every ridge on the way, and a bank knows its two ends alone. The steepness is mixed between the middles
+  of the squares of 32, so those do not show. (First the banks climbed at the land's steepness alone. The flank lay up to 235 blocks too
+  low along every river, and where the reach ended it stood back up as a wall of up to 200.)
+- **Hollow flanks**: gentle at the foot, 30 to 45 degrees in the upper third. The foot lies 2.8 to 3.2 heights out, further where the
+  voxels ask it.
+- **Ridges and hollows**: two to five ridges reach further out than the land between them. The climb is steeper on a ridge, so the
+  streams run in the hollows. A slow noise bends it all, and is 0 at the top.
+- **Five kinds**, each another outline: a horn, two heads, a steep front with a long back, a broad great one, a small sharp one. No two
+  beside each other are alike, and each has its own height, turn and hand.
+- **No trunk river cuts one**: the lines of map level 0 are bent round its foot. What ran past the middle is drawn out along half the
+  foot, kilometres of it between two points of the line, so such a line has as many points as it takes to skip no cell of map level 1.
+  (With its 49 the course had a hole, in 26 of 48 regions of map level 1: the river ended before it, and the land above had no way down.) No
+  lake and no closed basin lies on a flank.
+- **Where**: one in a cell of 24 km, where there is room: land all round, no plateau, off the ranges **or on the crest of one**, where it
+  stands a third higher than on plain land. The four cells round the middle of the map place theirs near it, some 6 to 13 km off: a goal
+  for the first day.
+- **You can walk up**: a walker digs nothing over the upper three fifths of ten of them, by the maps and by the blocks [M].
+- **The voxels reach nearly all of them** (#385). Of 1,918 summits in 24 worlds 7 fall 1,024 blocks or more within 1,152, 1,079 at most.
+  A canyon beside one lifts it by 300 to 430 blocks and its foot by less: of the 190 that have one 13 pass 1,024, by the blocks 1,154 at
+  most [M]. From the foot of those the far terrain draws the top (§5.5, `few_summits_fall_further_than_the_voxels_reach`).
+
+**Steep hills** lie where a noise of 6 km is high: map levels 2 and 3 climb at 0.25 and 0.8 there. That is 23 degrees on average,
+beside 8 on the land round them, on some 20% of the land [M]. There are none inside a range: it has walls of its own.
+
+Counted now: 40, 55, 55 and 54% of the places on the land of four worlds see one, 2 to 40 km off, and on a walk of 40 km a new one comes
+in sight every 3.5 to 7.5 km (the middle of six walks, per world) [M]. Of 20 worlds, 15 have a summit standing clear within 1,300 blocks of
+where they start [M].
+
+### 8.2 What the caves and the canyons make of it
+
+- **Caves open high in a mountain where the land has sunk onto them**, and hardly anywhere else: a passage keeps eight blocks of rock over
+  it, so it comes out of a flank only at a step higher than that. The lone peak of the default world has such a place 1,450 up. Round the
+  highest summits of eight worlds 19 of 2,644 squares of 96 have a mouth in a sinkhole, and one has a mouth in the flank itself [M]. What is
+  left over a mouth holds on to the rest (`nothing_hangs_in_the_air_on_a_steep_flank`).
+- **The land sinks onto fewer of them.** A sinkhole's slope climbs 26 to 46 blocks, and on a hillside the land's own climb comes on top.
+  Where the two together would be bare rock it goes another way, or there is none: 9 in 17 km² round that peak, 27 and 33 on
+  gentler land [M].
+- **Fewer caves go round.** Deeper valleys cut more of them in two: of all passage on five worlds' land 26% lies in a cave with a loop,
+  29% on the same land without the mountains [M].
+- **A canyon keeps its walls and its floor.** Its wall is told from the wall's own line, not from how steep the land is, for a steep hill is
+  as steep as a wall. Where a canyon has a floor of its own that goes first. A ledge under 8 blocks wide is bare rock. All 82 canyons of four
+  worlds hold on this land [M]: no water hangs, and every ford can be waded.
+- **A canyon runs past a summit, never through it**: it lies along a trunk river, and that one's line goes round the foot (§8.1).
 
 ## 9. The data, and who makes it
 
@@ -423,6 +498,7 @@ anything. Everything follows from the seed and the place.
 |---|---|---|---|
 | The rock: a column of a tile | 14.6 to 29 ns | measured [R §12.15] | step 1, `--bench worldgen` |
 | The rock: a region of map levels 2 and 3 | from 6 to between 8 and 10 ms | 40 to 75% more in the prototype [R §12.21.8] | step 1 |
+| The rock: a chunk column; a node of level 1; of level 2 | 1.3 times one without the rock; -; 1.35 | measured at the same 160 places of two seeds beside `main`, the maps' regions made: 1.19, 1.12 and 1.25 times (1.66, 1.39 and 2.71 ms, GitHub's machine), and a node of level 2 made for the first time 1.33 (3.33 ms) [M]. It was 4 times, until the search for the river line that pulls a point lowest had bounds that hold in the rock and on a mountain and the rock's tilt was worked out once an area | step 1 |
 | The cut: a column within 512 of a main river | 25 ns; 16 over a young range, 0 elsewhere | a canyon's wall, which looks up the same things, adds under 29 [R]; two columns in three of a young range lie that near | step 3 |
 | So a tile of 32 x 32 in a young range | 46 µs, with rock and valleys | 1,024 x 45 ns | step 3 |
 | A region of map level 1 / 2 / 3 | + 0.1 / 0.4 / 0.3 ms on 14.5 / 5.8 / 6.0 | one stair a node; two table lookups a point; one distance a brook node [E] | steps 2 and 3 |
@@ -494,7 +570,15 @@ Every one is seen red once before its pull request, with the table "injected, ca
 
 | Step | Test | Turns red when |
 |---|---|---|
-| 1 | `a_range_has_few_walls`, `a_range_has_a_way_up` (`LAND.md`), now on the game's own maps | the hard layers get their top back; a wall closes a valley |
+| 1 | `a_range_has_few_walls`, `a_range_has_a_way_up` (`LAND.md`), on the game's own maps | the rock goes out of the climb; the hard layers get their top back; a wall closes a valley |
+| 1 | `a_summit_stands_high_over_the_land_round_it`, `a_summit_has_a_way_up`, `a_summit_has_no_seam_where_a_cell_ends`, `a_summit_is_a_peak`, `summits_side_by_side_are_never_alike`, `a_summit_has_room_and_is_never_far`, `steep_hills_add_steepness_and_a_flank_is_the_summits_own`, `hills_are_steep_in_patches`, `a_basin_does_not_start_on_a_summit` | §8.1 goes out, gets too steep to walk or for the voxels, shows its cells, stands at full height on a beach, or gets a lake without a way out on top |
+| 1 | `a_flank_by_a_river_is_the_mountains` (its checks: the end of a river's reach, walls and stairs, the search) and `a_river_leaves_a_summit_its_top`, by the blocks | a river's banks do not go along the form: a wall stands where its reach ends, a column stands alone, tops go missing, and `a_summit_has_a_way_up` finds 244 blocks to dig; the squares of 32 show; the search for the lowest line looks at every line |
+| 1 | `few_summits_fall_further_than_the_voxels_reach`, and the renderer's `a_top_over_the_box_is_drawn_by_the_far_terrain` | summits get too high or too steep for the voxels; what stands over their box is drawn by nobody |
+| 1 | `a_summits_foot_is_not_cut_off`, `no_summit_stands_on_a_plateau`, `a_cell_with_room_has_its_summit` | a bend reaches further than the form is asked for; a plateau is not looked at; only one place is tried in a cell |
+| 1 | `a_place_across_a_fault_lies_in_the_rock_of_the_looker`, `the_land_keeps_its_height_across_a_fault` | the land across a fault is taken in the rock of its own side, and a trench runs along the fault |
+| 1 | `nothing_hangs_in_the_air_on_a_steep_flank` | the roof over a cave gets so thin that the rock between two steps of a flank holds on to nothing |
+| 1 | `the_same_nodes_from_two_windows_with_summits` | map level 3 is not steep enough beside map level 2, and two regions do not meet at their border |
+| 1 | `every_node_is_lower_than_the_one_above_it_with_summits` | a trunk river's line that goes round a summit skips a cell, and the land above it drains nowhere |
 | 2 | `a_piece_of_river_keeps_its_ends`: at both ends of every stair the level is the old height | the drop is gathered from the wrong end, or rounding eats a block |
 | 2 | `a_ledge_lies_where_the_rock_gets_softer` | the tilt is read at the wrong place |
 | 2 | `a_ledge_leaves_no_edge_in_the_land`: 100 to 256 blocks beside a lowered river the land is the old land | the sides below a fall are too gentle, and a low cliff runs along the river 256 blocks off |
@@ -510,7 +594,7 @@ Every one is seen red once before its pull request, with the table "injected, ca
 | 3 | goldens `a_valley_from_its_floor`, `a_valley_from_its_wall`, `a_river_falls_into_its_valley` | the picture itself |
 | 4 | `a_far_valley_is_the_near_valley`: map levels 2 and 3 at the same points, within a 16th of the quad in nine cells of ten and an 8th in 99 of 100 | map level 2 answers without the cut |
 | 4 | `no_ridge_moves`: land above every wall equals the old land to the bit | the cut reaches too far |
-| 4 | `surface_bound_holds` with valleys; `no_ground_within_the_voxels_reach_is_out_of_their_box` | a floor is culled; a summit is drawn by nobody |
+| 4 | `surface_bound_holds` with valleys | a floor is culled |
 | 5 | `a_lake_on_a_floor_is_level_and_held`: one height, and no lower dry column beside it but at the lip | the lake runs out at its side |
 | 6 | `a_brook_of_the_plateau_falls_from_the_rim`, `no_river_climbs_a_front`, and `a_canyon_is_an_obstacle` still green | a brook stops at the rim; an outside river is lifted; a fall became a way down |
 
@@ -528,7 +612,10 @@ What a player would notice. All PROVISIONAL.
 | In hills and old ranges a river falls 6 to 24 blocks here and there: about one in a day's walk in the hills, six in an old range | Lower and more often | `stairs.rs`: `LEDGE_LEAST`, `LEDGE_MOST` |
 | One valley floor in four is a lake, with a strip of land to walk round it; the bowl at the top of a valley one in two | More, or fewer that fill the floor from wall to wall | `stairs.rs`: `LAKE_FLOOR`, `LAKE_BOWL` |
 | All mountains show cliffs and ledges, as many as `LAND.md` allows | Even slopes, as today | `rock.rs`: the hard class |
-| Summits stay as high as they are, up to 3,270 | Higher: that needs voxels that reach further up first | `steepness.rs`: `YOUNG` |
+| The ranges' summits stay as high as they are, up to 3,270 | Higher: that needs voxels that reach further up first | `steepness.rs`: `YOUNG` |
+| Now and then one mountain stands alone, mostly 500 to 1,050 blocks over its land; you see one from about five places in ten, and every 3 to 8 km of walking a new one comes in sight | Fewer, so that one is an event; or higher, once the voxels reach further | `summits.rs`: `CELL`, `KINDS` |
+| Near where a world starts one stands 6 to 13 km off, in sight from 15 of 20 starts | Always further off: a goal you find | `summits.rs`: `BY_THE_START`, `OFF_THE_START` |
+| About a fifth of the land has suddenly steep hills, in patches of one to three km | Fewer and rougher, or everywhere a little | `summits.rs`: `HILLS`, `HILLS_FROM` |
 | A waterfall is as wide as its river, so most are 1 to 2 blocks: white threads on a high wall | Drawn twice as wide as the brook above it | `hydro/mod.rs`: `Fall::half_width` |
 | At a canyon a brook drops from the rim to the floor in one fall | In leaps, from ledge to ledge | `canyon/lift.rs` |
 | A small river that meets the raised land of a canyon sinks into the ground and comes out of the canyon's wall | It ends in a pond at the foot, for good | `canyon/lift.rs`: `SINK_RUN` |
@@ -536,7 +623,8 @@ What a player would notice. All PROVISIONAL.
 ## 16. Left out on purpose
 
 - **Glaciers** as ice that lies in a valley. The high floors are white by their cold (`SEASONS.md`).
-- **Horns and knife-sharp ridges** made by a rule of their own. A ridge stays what the climb and the rock give.
+- **Knife-sharp ridges** made by a rule of their own. A ridge stays what the climb and the rock give. (Horns stood here too. The owner
+  missed a summit to walk to on 2026-12-24, so §8.1 has them, through the climb and not as a form laid over it.)
 - **Walls over 220**, and higher summits: they wait for a box of voxels that follows the land.
 - **Overhangs, arches, needles, a cave behind a waterfall, heaps of stones under a wall, a pool worn out by a fall.** Each is a look of
   its own, and can be laid over this land later.

@@ -105,18 +105,12 @@ fn a_server() -> Server {
     server
 }
 
-/// `land` as nobody has touched it, over the same maps: those are worked out once, and not
-/// for every run.
-fn untouched(land: &World) -> Arc<World> {
-    let maps = Arc::clone(land.maps());
-    Arc::new(World::with_maps(land.seed(), maps))
-}
-
 fn run(script: &Script, ticks: usize) -> FluidCost {
     let mut server = a_server();
-    server.world = untouched(&script.land);
+    // Over the same maps: those are worked out once, and not for every run.
+    server.world = Arc::new(script.land.untouched());
     let who = server.local.expect("a local client");
-    let mut client = untouched(&script.land);
+    let mut client = Arc::new(script.land.untouched());
     let mut cost = FluidCost {
         name: script.name,
         ..FluidCost::default()
@@ -188,7 +182,7 @@ fn of_a_river(gen: &WorldGen, x: i32, z: i32) -> Option<i32> {
 fn scripts(find: impl FnOnce(&WorldGen) -> Landscape) -> Vec<Script> {
     let server = a_server();
     let blocks = server.terrain();
-    let gen = WorldGen::with_maps(server.world.seed(), Arc::clone(server.world.maps()));
+    let gen = server.world.worldgen().fresh();
     let top = |x: i32, z: i32| gen.column(x, z).surface;
 
     let land = find(&gen);

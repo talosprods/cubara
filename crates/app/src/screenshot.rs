@@ -8,7 +8,8 @@
 //!
 //! Run with: `cargo run --release -- --screenshot out.png`, or from a place:
 //! `--screenshot out.png --eye X,Y,Z --look DX,DY,DZ [--radius N] [--size WxH]
-//! [--far-quad-scale F] [--dirt-color RRGGBB]`, or from where a player standing on block column
+//! [--far-quad-scale F] [--dirt-color RRGGBB] [--canyon-floor drawn|river|green|dry]`,
+//! or from where a player standing on block column
 //! `X,Z` has their eye ([`standing_eye`]), at the game's own render distance
 //! unless `--radius` says otherwise: `--screenshot out.png --stand X,Z
 //! [--look DX,DY,DZ] [--radius N] [--size WxH]`. `--time` with several times
@@ -18,9 +19,11 @@ use cubara_render::materials::TextureLayers;
 use cubara_render::{headless, load_registry, Lighting, Shot};
 use cubara_sim::physics::EYE_HEIGHT;
 use cubara_voxel::{ChunkCoord, Fixed};
+use cubara_world::canyon::floor::{FloorKind, Floors};
+use cubara_world::map::maps::Maps;
 use cubara_world::mesh::{mesh_nodes_at_rest, mesh_region};
 use cubara_world::node::{desired_nodes_3d, schedule_for_radius};
-use cubara_world::WorldGen;
+use cubara_world::{World, WorldGen};
 
 use crate::streaming::{to_meshed_node, VERTICAL_LOD_SQUASH};
 
@@ -42,6 +45,9 @@ pub struct View {
     /// Whether the far terrain draws the world's trees (issue #433 item 1):
     /// yes, unless `--far-trees off` asks for bare far ground.
     pub far_trees: bool,
+    /// `--canyon-floor` ([`parse_floors`]): the floors of the canyons, the game's
+    /// unless asked otherwise.
+    pub floors: Floors,
     /// `--dirt-color RRGGBB` (issue #493): the ground recoloured, at every
     /// level of detail alike, to compare candidates. The default is the game.
     pub palette: cubara_render::materials::Palette,
@@ -66,6 +72,31 @@ pub struct View {
 pub fn standing_eye(gen: &WorldGen, x: i32, z: i32) -> [f32; 3] {
     let feet = Fixed::from_blocks(gen.column_top(x, z) + 1);
     [x as f32 + 0.5, (feet + EYE_HEIGHT).to_f32(), z as f32 + 0.5]
+}
+
+/// `--canyon-floor`: which floors the canyons of a shot have
+/// (`docs/PHASE3_ARCHITECTURE.md` §12.21.13), the one each draws (the game's) or one
+/// kind for all.
+pub fn parse_floors(text: &str) -> Option<Floors> {
+    Some(match text {
+        "drawn" => Floors::Drawn,
+        "river" => Floors::All(FloorKind::River),
+        "green" => Floors::All(FloorKind::Green),
+        "dry" => Floors::All(FloorKind::Dry),
+        _ => return None,
+    })
+}
+
+/// The world a shot shows: the default seed's, with `floors` in its canyons.
+pub fn world_with(floors: Floors) -> World {
+    if floors == Floors::Drawn {
+        return World::new();
+    }
+    let seed = cubara_world::DEFAULT_SEED;
+    World::with_maps(
+        seed,
+        Maps::with_canyon_floors(cubara_world::maps_seed(seed), floors),
+    )
 }
 
 /// `--stand X,Z`: a block column, as two whole numbers.
@@ -115,17 +146,19 @@ pub fn run(
     menu: Option<String>,
     paths: &crate::paths::SavePaths,
     hours: &[crate::day::Moment],
+    biomes: crate::biomes::Biomes,
 ) {
-    let wood = view.as_ref().is_some_and(|v| v.palette.wood);
-    let world = crate::lands::new_world(wood);
+    let floors = view.map_or(Floors::Drawn, |v| v.floors);
+    let world = crate::biomes::world(world_with(floors), biomes);
+    let woods = biomes.has_woods();
     let mut registry = load_registry();
-    if wood {
+    if woods {
         registry = registry.with_leaf_shades(cubara_render::WOOD_LEAVES);
     }
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
     let blocks = cubara_world::TerrainBlocks::from_registry(&registry)
-        .with_oak(&crate::lands::structures(wood), &registry)
+        .with_oak(&crate::biomes::structures(woods), &registry)
         .with_ores(&crate::game::load_ore_registry(), &registry);
     // This PC's quality, as the game would draw it: the far terrain's, and
     // whether the sky has clouds.
@@ -138,7 +171,10 @@ pub fn run(
     let mut far = Vec::new();
     let mut far_params = None;
     let mut far_trees = false;
-    let mut palette = cubara_render::materials::Palette::default();
+    let mut palette = cubara_render::materials::Palette {
+        wood: woods,
+        ..Default::default()
+    };
     let mut water_look = cubara_voxel::WaterLook::GAME;
     let (shot, built) = match view {
         None => {
@@ -205,7 +241,7 @@ pub fn run(
                 // With the trees on it (issue #433 item 1), as the game
                 // draws them.
                 far = cubara_world::far::build_with(
-                    &WorldGen::with_maps(world.seed(), std::sync::Arc::clone(world.maps())),
+                    world.worldgen(),
                     &view,
                     crate::far_trees::with_trees(blocks, &view, v.size.1).filter(|_| v.far_trees),
                 );
@@ -213,7 +249,7 @@ pub fn run(
             }
             far_params = Some(crate::far_streaming::to_far_params(
                 hole,
-                crate::far_streaming::far_materials(),
+                crate::biomes::far_materials(world.worldgen(), &v.palette),
             ));
             palette = v.palette;
             water_look = v.water_look;
@@ -277,7 +313,7 @@ pub fn run(
     let density = if far.is_empty() || !far_trees {
         Vec::new()
     } else {
-        cubara_world::far_trees::density_in(world.generator(), blocks)
+        cubara_world::far_trees::density_in(world.worldgen(), blocks)
     };
     // `palette` recolours the voxels and the far ground alike (the far
     // colours above are replaced by the palette's inside).

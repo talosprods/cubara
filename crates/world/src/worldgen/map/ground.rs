@@ -43,6 +43,9 @@ pub struct Ground {
     /// Per node, how far the rock layers are lifted there, 1/256 block (§12.15);
     /// empty without rock, so the plain world costs nothing for it.
     tilt: Vec<i32>,
+    /// Per node, how high a mountain's own form carries it, 1/256 block
+    /// ([`Steepness::lift`](super::steepness::Steepness::lift)); empty where nothing does.
+    lift: Vec<i32>,
     /// Per node, the closed basin it drains to as an index into `basins` plus
     /// one (0: none); empty when no node of the region drains to a basin (§12.26).
     basin: Vec<u16>,
@@ -70,6 +73,8 @@ pub struct GroundNode {
     pub bad: bool,
     /// The tilt of the rock layers at the node, 1/256 block; 0 without rock.
     pub tilt: i32,
+    /// How high a mountain's own form carries the node, blocks.
+    pub lift: f64,
 }
 
 #[inline]
@@ -78,8 +83,11 @@ fn bit(v: &[u64], i: usize) -> bool {
 }
 
 impl Ground {
-    pub fn from_region(r: &Region, up: Vec<u16>) -> Self {
+    /// `up` and `lift`: per node, what the finer levels climb above it and how high a mountain
+    /// carries it, or empty.
+    pub fn from_region(r: &Region, up: Vec<u16>, lift: Vec<i32>) -> Self {
         assert!(up.is_empty() || up.len() == R * R);
+        assert!(lift.is_empty() || lift.len() == R * R);
         let sp = SPACING[r.level];
         let (ox, oz) = (r.rx as f64 * R as f64 * sp, r.rz as f64 * R as f64 * sp);
         let mut nodes = Vec::with_capacity(R * R);
@@ -106,6 +114,7 @@ impl Ground {
             sea,
             bad,
             up,
+            lift,
             tilt: if r.grid.nodes.iter().any(|n| n.tilt != 0) {
                 r.grid.nodes.iter().map(|n| n.tilt).collect()
             } else {
@@ -195,6 +204,7 @@ impl Ground {
             sea: bit(&self.sea, q),
             bad: bit(&self.bad, q),
             tilt: self.tilt.get(q).copied().unwrap_or(0),
+            lift: self.lift.get(q).map_or(0.0, |&l| l as f64 / 256.0),
         }
     }
 
@@ -232,6 +242,7 @@ impl Ground {
         self.nodes.len() * 12
             + self.up.len() * 2
             + self.tilt.len() * 4
+            + self.lift.len() * 4
             + self.basin.len() * 2
             + self.basins.len() * std::mem::size_of::<super::basin::Basin>()
             + (self.sea.len() + self.bad.len()) * 8
@@ -264,6 +275,9 @@ impl Made {
     }
 }
 
+/// Every node that [`fit_plane`] gives a weight lies within this many spacings.
+pub(crate) const FIT_REACH: f64 = 1.65;
+
 /// Fit a plane through the nodes around `(x, z)` on a map level of spacing `sp`
 /// and read it at the point: the prototype's `column` before its noise.
 ///
@@ -275,12 +289,14 @@ impl Made {
 ///
 /// `at(i, j)` gives the node of node indices `(i, j)`; the 5 x 5 nodes around the
 /// point are asked for, in a fixed order, so the sums are the same bit for bit
-/// whoever asks.
+/// whoever asks. `seen` is the height a node stands at for this point: it is asked only of
+/// those that weigh, some nine of the 25, for in the rock a height is work.
 pub fn fit_plane(
     sp: f64,
     x: f64,
     z: f64,
     at: &mut impl FnMut(i64, i64) -> GroundNode,
+    seen: impl Fn(&GroundNode) -> f64,
 ) -> (f64, bool) {
     let (cx, cz) = ((x / sp).floor() as i64, (z / sp).floor() as i64);
     let (mut w, mut sx, mut sz, mut sh) = (1e-12, 0.0, 0.0, 0.0);
@@ -298,16 +314,16 @@ pub fn fit_plane(
             if d <= 0.0 {
                 continue;
             }
-            let k = d * d * d;
+            let (k, h) = (d * d * d, seen(&n));
             w += k;
             sx += k * dx;
             sz += k * dz;
-            sh += k * n.h;
+            sh += k * h;
             xx += k * dx * dx;
             xz += k * dx * dz;
             zz += k * dz * dz;
-            xh += k * dx * n.h;
-            zh += k * dz * n.h;
+            xh += k * dx * h;
+            zh += k * dz * h;
         }
     }
     let (mx, mz, mh) = (sx / w, sz / w, sh / w);

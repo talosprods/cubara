@@ -14,7 +14,7 @@
 use super::gradient::gradient_noise;
 use super::land::LandSampler;
 use super::node::{wet_state, MapNode, NodeWater, KEY_MASK, KEY_SHIFT};
-use super::steepness::Steepness;
+use super::steepness::{Steepness, LIFTS_WITHIN};
 use super::water::{QEND, QSTART};
 use super::SPACING;
 
@@ -25,6 +25,9 @@ pub struct LinePoint {
     pub z: f64,
     /// Height in 1/256 block.
     pub h: i64,
+    /// How high of that a mountain's own form carries it
+    /// ([`Steepness::lift`]), 1/256 block.
+    pub lift: i32,
     /// Path length, the low bits of the climb's key.
     pub s: i64,
     /// Area drained at this point.
@@ -216,8 +219,37 @@ pub fn line_place(
     (x, z)
 }
 
+/// No two points of a line that goes round a mountain lie further apart than this, blocks: a
+/// quarter of a node of map level 1, whose cells take their course from the line. A line of map
+/// level 0 has a point in some 340 blocks, and what ran past the mountain's middle is drawn out
+/// along half its foot, many kilometres: with those points alone it skipped cells, the river
+/// ended before the gap, and all the land above it drained nowhere.
+const APART_ROUND: f64 = SPACING[1] / 4.0;
+
+/// The places between two of a line that lie further apart than [`APART_ROUND`], as many as it
+/// takes, in their order: each `(t, place)`, half way along what is left between two others.
+fn between(
+    place: &dyn Fn(f64) -> (f64, f64),
+    (t0, p0): (f64, (f64, f64)),
+    (t1, p1): (f64, (f64, f64)),
+    each: &mut dyn FnMut(f64, (f64, f64)),
+) {
+    let (dx, dz) = (p1.0 - p0.0, p1.1 - p0.1);
+    // (A line straight at the middle turns off there in no length at all: 1e-9 of it is a
+    // part of a block.)
+    if dx * dx + dz * dz <= APART_ROUND * APART_ROUND || t1 - t0 < 1e-9 {
+        return;
+    }
+    let t = 0.5 * (t0 + t1);
+    let p = place(t);
+    between(place, (t0, p0), (t, p), each);
+    each(t, p);
+    between(place, (t, p), (t1, p1), each);
+}
+
 /// The line of the river from `from` through `node` towards the node it runs to,
-/// on map level `level`, as `steps + 1` points in `out`.
+/// on map level `level`, as `steps + 1` points in `out`, and more where a line of map level 0
+/// goes round a mountain ([`APART_ROUND`]).
 ///
 /// `from` is `None` for a node nothing runs into: the line then starts at the
 /// node itself. `main` says whether `from` is the largest of the nodes running
@@ -240,24 +272,70 @@ pub fn river_line<S: Steepness>(
         None => (n.key, n.area * 3 / 20, 0),
     };
     let ends = line_ends(from, node);
-    for i in 0..=steps {
-        let t = i as f64 / steps as f64;
+    let mut add = |t: f64, (x, z): (f64, f64)| {
         let area = if from.is_none() || main {
             aa + ((n.area - aa) as f64 * t) as i64
         } else {
             aa
         };
-        let (x, z) = line_place(env.seed, level, from, node, &ends, t);
         let (q, w) = water.map_or((0, 0), |lw| lw.at(t));
         out.push(LinePoint {
             x,
             z,
             h: 0,
+            lift: 0,
             s: 0,
             a: area,
             q,
             w,
         });
+        out.len() - 1
+    };
+    let raw = |t: f64| line_place(env.seed, level, from, node, &ends, t);
+    let round = |(x, z): (f64, f64)| env.steep.round_a_mountain(env.near, x, z);
+    // The points at the end of the first half and at the end of the line.
+    let (mut half_at, mut last) = (0, 0);
+    let mut before = (0.0, (0.0, 0.0), false);
+    for i in 0..=steps {
+        let t = i as f64 / steps as f64;
+        let mut at = raw(t);
+        if level == 0 {
+            let plain = at;
+            at = round(plain);
+            let pushed = at != plain;
+            if i > 0 && (pushed || before.2) {
+                between(
+                    &|t| round(raw(t)),
+                    (before.0, before.1),
+                    (t, at),
+                    &mut |t, at| {
+                        add(t, at);
+                    },
+                );
+            }
+            before = (t, at, pushed);
+        }
+        last = add(t, at);
+        if i == half {
+            half_at = last;
+        }
+    }
+
+    // How high a mountain's form carries each point, 1/256 block; empty where nothing does.
+    let middle = out[out.len() / 2];
+    let long = out.iter().fold(0.0f64, |far, p| {
+        far.max((p.x - middle.x).abs() + (p.z - middle.z).abs())
+            .min(LIFTS_WITHIN)
+    });
+    let lift: Vec<i64> = if level > 0 && env.steep.lifts_within(env.near, middle.x, middle.z, long)
+    {
+        let at = |p: &LinePoint| (env.steep.lift(env.near, level, p.x, p.z) * 256.0).floor();
+        out.iter().map(|p| at(p) as i64).collect()
+    } else {
+        Vec::new()
+    };
+    for (p, &l) in out.iter_mut().zip(&lift) {
+        p.lift = l as i32;
     }
 
     // Heights: from the key where the line starts to the key where it ends,
@@ -301,19 +379,33 @@ pub fn river_line<S: Steepness>(
         for i in i0..=i1 {
             let t = (i - i0) as f64 / (i1 - i0) as f64;
             let f = if tot > 0.0 { cum[i - i0] / tot } else { t };
+            // On a mountain a river falls as the form does: both ends are carried to the
+            // place, and what is left of the drop is spread.
+            let carried = |k: usize, h: i64| lift.get(i).map_or(h, |l| h - lift[k] + l);
+            let (g0, g1) = (carried(i0, h0), carried(i1, h1));
             out[i].h = match rock {
                 Some((stack, tm, r0, r1)) if i != i0 && i != i1 => {
                     // The fraction of the drop is taken in whole 1/256 blocks of R,
                     // the one rounding the plain line has: with every hardness 1
                     // the line is the plain one to the last unit.
+                    let (r0, r1) = if lift.is_empty() {
+                        (r0, r1)
+                    } else {
+                        (stack.r(g0 - tm), stack.r(g1 - tm))
+                    };
                     let drop = ((r0 - r1) as f64 * f / 65536.0) as i64;
                     (tm + stack.rinv(r0 - (drop << 16))).min(h0).max(h1)
                 }
-                _ => h0 - ((h0 - h1) as f64 * f) as i64,
+                _ => g0 - ((g0 - g1) as f64 * f) as i64,
             };
+            if !lift.is_empty() {
+                // It never runs up over a ridge: it cuts through, and ends where it ends.
+                let above = if i > i0 { out[i - 1].h } else { h0 };
+                out[i].h = out[i].h.min(above).max(h1);
+            }
             out[i].s = s0 - ((s0 - s1) as f64 * t) as i64;
         }
     };
-    part(0, half, ka, n.key);
-    part(half, steps, n.key, n.mid);
+    part(0, half_at, ka, n.key);
+    part(half_at, last, n.key, n.mid);
 }

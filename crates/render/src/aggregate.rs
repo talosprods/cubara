@@ -519,6 +519,10 @@ pub struct Materials {
     /// What a face of a wood shows: its leaves in each shade, and the dark under them
     /// (`cubara_world::far_wood`).
     pub wood: [Vec3; crate::far::WOODS],
+    /// **The other grounds**: what the far terrain draws a face's surface block and its
+    /// soil with where the ground is not the land's own (`crate::far::FarFace::surface`).
+    /// No part of a slope's own colour.
+    pub grounds: crate::far::FarGrounds,
     /// How many blocks of soil lie between the surface block and the stone
     /// (`cubara_world::SOIL_DEPTH`; this crate does not depend on the world).
     pub soil_depth: f32,
@@ -974,6 +978,7 @@ mod tests {
             rock: [Vec3::splat(0.4); cubara_voxel::rock::ROCKS.len()],
             rock_mean: Vec3::splat(0.4),
             wood: [Vec3::splat(0.4); crate::far::WOODS],
+            grounds: crate::far::FarGrounds::all(Vec3::ONE, Vec3::ONE, Vec3::ONE),
             soil_depth: 3.0,
         }
     }

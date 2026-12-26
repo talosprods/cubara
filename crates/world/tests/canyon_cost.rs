@@ -6,58 +6,40 @@
 //! cargo test --release -p cubara-world --test canyon_cost -- --ignored --nocapture
 //! ```
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use cubara_voxel::{BlockRegistry, DropRule, Faces, Interact, Material, Shape};
+use cubara_voxel::{BlockRegistry, ChunkCoord, StructureRegistry};
+use cubara_world::canyon::floor::{FloorKind, Floors};
 use cubara_world::canyon::{CellPlan, Kind};
 use cubara_world::far::{self, PatchKey};
 use cubara_world::map::maps::Maps;
 use cubara_world::mesh::build_node;
 use cubara_world::node::NodeKey;
-use cubara_world::{TerrainBlocks, World, WorldGen, CONTINENT_SEED_MIX};
+use cubara_world::{TerrainBlocks, World, WorldGen, CONTINENT_SEED_MIX, DEFAULT_SEED, SEA_LEVEL};
 
 /// The maps' seed of the test canyons: cell (0, -2) holds a narrow canyon
 /// across a range and a wide one on plain land (`canyon/tests_walls.rs`).
 const SEED: u64 = 4000;
 const CELL: (i64, i64) = (0, -2);
 
-/// A registry with the blocks the terrain is made of, the canyons' rock among
-/// them: a wall in bands of colour has a face a band, which is part of what a
-/// node over it costs.
+/// The game's own blocks: a wall in bands of colour has a face a band, which is part of
+/// what a node over it costs.
 fn registry() -> BlockRegistry {
-    let material = |name: &str, solid: bool| {
-        (
-            std::path::PathBuf::from("test-fixture.ron"),
-            Material {
-                pass: if solid {
-                    Default::default()
-                } else {
-                    cubara_voxel::RenderPass::Water
-                },
-                name: name.to_string(),
-                solid,
-                faces: Faces::All(name.to_string()),
-                shapes: vec![Shape::Full],
-                drops: DropRule::SameName,
-                requires_tier: 0,
-                hardness: Some(1),
-                tool: None,
-                interact: Interact::None,
-                wood: cubara_voxel::Wood::None,
-                sapling_of: None,
-                light: None,
-                emits: 0,
-            },
-        )
-    };
-    let mut materials = vec![
-        material("cubara:grass", true),
-        material("cubara:soil", true),
-        material("cubara:stone", true),
-        material("cubara:water", false),
-    ];
-    materials.extend(cubara_voxel::rock::ROCKS.map(|rock| material(rock.block, true)));
-    BlockRegistry::from_materials(materials).expect("fixture registry is valid")
+    BlockRegistry::load(&assets().join("blocks")).expect("the game's blocks")
+}
+
+/// What the land is made of, with its trees: each asks the land where it may stand.
+fn blocks_of(registry: &BlockRegistry) -> TerrainBlocks {
+    let structures = StructureRegistry::load(&assets().join("structures"));
+    let structures = structures.expect("the game's structures");
+    let blocks = TerrainBlocks::from_registry(registry).with_oak(&structures, registry);
+    assert!(blocks.oak.is_some(), "land without trees");
+    blocks
+}
+
+fn assets() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
 }
 
 /// `n` columns half way up the trunk's walls of canyon `k`, where the land is
@@ -113,7 +95,7 @@ fn wall_points(maps: &Maps, plan: &CellPlan, k: usize, n: usize) -> Vec<[i32; 2]
 #[ignore = "a measurement: release build"]
 fn a_node_job_in_a_canyon_costs_at_most_a_quarter_more() {
     let registry = registry();
-    let blocks = TerrainBlocks::from_registry(&registry);
+    let blocks = blocks_of(&registry);
     let layer_of = |_: &str| 0u32;
     let mut worst: f64 = 0.0;
     for (kind, ground) in [(Kind::Wide, "plain land"), (Kind::Narrow, "across a range")] {
@@ -202,6 +184,102 @@ fn a_node_job_in_a_canyon_costs_at_most_a_quarter_more() {
     assert!(worst <= 1.25, "a node job in a canyon costs {worst:.3}x");
 }
 
+/// What a floor of its own costs a canyon (§12.21.13): all nodes of a square on the
+/// trunk's floor, a chunk column at level 0 and one node wide at level 2, over the
+/// valley's own ground as the canyons had it before and over each of the three floors.
+#[test]
+#[ignore = "a measurement: release build"]
+fn a_node_job_on_a_canyons_floor() {
+    let registry = registry();
+    let blocks = blocks_of(&registry);
+    let layer_of = |_: &str| 0u32;
+    let floors = [
+        Floors::Valley,
+        Floors::All(FloorKind::River),
+        Floors::All(FloorKind::Green),
+        Floors::All(FloorKind::Dry),
+    ];
+    for kind in [Kind::Wide, Kind::Narrow] {
+        let mut worlds = Vec::new();
+        let mut squares: Vec<[i32; 2]> = Vec::new();
+        for floor in floors {
+            let maps = Maps::with_canyon_floors(SEED, floor);
+            let plan = maps.canyon_cell(CELL.0, CELL.1).expect("maps with canyons");
+            let of_kind = plan.canyons.iter().position(|c| c.kind == kind);
+            let k = of_kind.expect("a test canyon of each kind");
+            let (c, walls) = (&plan.canyons[k], maps.canyon_walls(&plan, k));
+            if squares.is_empty() {
+                // In the middle of the floor and half way to either wall.
+                let trunk = walls.pieces().iter().filter(|p| p.trunk);
+                let points: Vec<_> = trunk
+                    .flat_map(|p| walls.points_of(p))
+                    .filter(|q| c.lift_at(q.x as i32, q.z as i32) >= c.lift)
+                    .collect();
+                squares = (0..24)
+                    .map(|i| {
+                        let q = points[i * points.len() / 24];
+                        let aside = (i % 3) as f64 - 1.0;
+                        [(q.x + 0.5 * aside * q.f) as i32, q.z as i32]
+                    })
+                    .collect();
+            }
+            worlds.push(World::with_maps(SEED ^ CONTINENT_SEED_MIX, maps));
+        }
+        for level in [0, 2u32] {
+            let side = 16 << level;
+            let jobs: Vec<Vec<NodeKey>> = worlds
+                .iter()
+                .map(|world| {
+                    let mut jobs = Vec::new();
+                    for [x, z] in &squares {
+                        let (x0, z0) = (x.div_euclid(side) * side, z.div_euclid(side) * side);
+                        let ground: Vec<i32> = (0..side * side)
+                            .step_by(7)
+                            .map(|i| world.surface_height(x0 + i % side, z0 + i / side))
+                            .collect();
+                        let lo = ground.iter().min().expect("a square");
+                        // (With the deepest river's water.)
+                        let hi = ground.iter().max().expect("a square") + 10;
+                        for y in lo.div_euclid(side)..=hi.div_euclid(side) {
+                            let node = NodeKey::new(level, [x0 / side, y, z0 / side]);
+                            world.prepare_node(node);
+                            jobs.push(node);
+                        }
+                    }
+                    jobs
+                })
+                .collect();
+            let mut took = vec![Duration::MAX; worlds.len()];
+            let mut vertices = vec![0usize; worlds.len()];
+            for round in 0..9 {
+                for (w, world) in worlds.iter().enumerate() {
+                    let snap = world.snapshot();
+                    let t = Instant::now();
+                    let mut n = 0;
+                    for &node in &jobs[w] {
+                        let built = build_node(&snap, &registry, &layer_of, node, blocks);
+                        n += built.geometry.as_ref().map_or(0, |g| g.mesh.vertices.len());
+                    }
+                    if round > 0 {
+                        took[w] = took[w].min(t.elapsed());
+                    }
+                    vertices[w] = n;
+                }
+            }
+            let per = |w: usize| took[w].as_secs_f64() * 1e3 / squares.len() as f64;
+            for (w, floor) in floors.iter().enumerate() {
+                eprintln!(
+                    "{kind:?}, level {level}, {floor:?}: {:.3} ms a square ({:.2}x), {} nodes, {} vertices",
+                    per(w),
+                    per(w) / per(0),
+                    jobs[w].len(),
+                    vertices[w],
+                );
+            }
+        }
+    }
+}
+
 /// What the morph is of a node job along a canyon's walls (issue #492): a
 /// renderer that dissolves its swaps asks for meshes without it
 /// (`MeshPool::set_morph`). A measurement: the jobs of a split, eight
@@ -211,7 +289,7 @@ fn a_node_job_in_a_canyon_costs_at_most_a_quarter_more() {
 fn a_node_job_without_the_morph() {
     use cubara_world::mesh::{build_node_shared, JobCache};
     let registry = registry();
-    let blocks = TerrainBlocks::from_registry(&registry);
+    let blocks = blocks_of(&registry);
     let maps = Maps::with_canyons(SEED);
     let plan = maps.canyon_cell(CELL.0, CELL.1).expect("maps with canyons");
     let k = plan.canyons.iter().position(|c| c.kind == Kind::Wide);
@@ -414,13 +492,73 @@ fn a_cold_cell() {
     assert!(!walls.is_empty(), "no canyon in nine cells");
 }
 
+/// **What is asked everywhere for the canyons' sake** (§12.21.13), where no canyon is: a
+/// chunk with its trees, one block asked for itself as the physics does, and the job of a
+/// chunk at the surface of the sea, whose water may meet higher water. Measured here and on
+/// the commit before a change.
+#[test]
+#[ignore = "a measurement: release build"]
+fn the_land_and_the_sea_away_from_every_canyon() {
+    let registry = registry();
+    let blocks = blocks_of(&registry);
+    let world = World::with_seed(DEFAULT_SEED);
+    let gen = WorldGen::with_maps(world.seed(), world.maps().clone());
+    let away = |x: i32, z: i32| {
+        let [ci, cj] = [x, z].map(|v| i64::from(v).div_euclid(65_536));
+        let plan = world.maps().canyon_cell(ci, cj).expect("canyons");
+        plan.canyons.iter().all(|c| c.lift_at(x, z) == 0)
+    };
+    let places = |want: &dyn Fn(i32) -> bool| -> Vec<[i32; 2]> {
+        (0i64..)
+            .map(|i| [(i * 7_919 + 13) * 104_729, (i * 6_007 + 5) * 15_485_863])
+            .map(|at| at.map(|v| v.rem_euclid(120_000) as i32 - 60_000))
+            .filter(|[x, z]| away(*x, *z) && want(gen.surface_height(*x, *z)))
+            .take(24)
+            .collect()
+    };
+    let least = |what: &str, asked: usize, run: &dyn Fn()| {
+        let mut took = Duration::MAX;
+        for _ in 0..25 {
+            let t = Instant::now();
+            run();
+            took = took.min(t.elapsed());
+        }
+        let each = took.as_secs_f64() * 1e6 / asked as f64;
+        println!("{what}: {each:.2} us");
+    };
+    let land = places(&|top| top > SEA_LEVEL + 3);
+    least("a chunk with its trees", land.len(), &|| {
+        for [x, z] in &land {
+            let at = ChunkCoord::from_block(*x, SEA_LEVEL + 8, *z);
+            std::hint::black_box(world.unedited_chunk(at, blocks));
+        }
+    });
+    least("one block", land.len() * 64, &|| {
+        for [x, z] in &land {
+            let top = gen.surface_height(*x, *z);
+            for k in 0..64 {
+                let at = [x + k % 4, top + k / 16, z + k / 4 % 4];
+                std::hint::black_box(world.is_solid_at(at[0], at[1], at[2], blocks));
+            }
+        }
+    });
+    let sea = places(&|top| top < SEA_LEVEL - 12);
+    let snap = world.snapshot();
+    least("a job at the surface of the sea", sea.len(), &|| {
+        for [x, z] in &sea {
+            let node = NodeKey::new(0, [*x, SEA_LEVEL, *z].map(|v| v.div_euclid(16)));
+            std::hint::black_box(build_node(&snap, &registry, &|_| 0, node, blocks));
+        }
+    });
+}
+
 /// **What the rock's colours cost a chunk inside a wall** (§12.21.9): the
 /// colour of each of its 4,096 blocks, against the whole chunk. A tile keeps
 /// its columns' tilt, so each run has its own. A measurement.
 #[test]
 #[ignore = "a measurement: release build"]
 fn the_rocks_colours_in_a_chunk() {
-    let blocks = TerrainBlocks::from_registry(&registry());
+    let blocks = blocks_of(&registry());
     let maps = Maps::with_canyons(SEED);
     let plan = maps.canyon_cell(CELL.0, CELL.1).expect("maps with canyons");
     for (k, canyon) in plan.canyons.iter().enumerate() {

@@ -402,8 +402,9 @@ cheap. What his words ask beyond it is the first number, the walls.
   the scaling that keeps the mean over 600 blocks at 1 touches the hardness alone. So a bed's
   edge on a mountain is the edge the same bed has on a canyon's wall (`ROCK_LAYERS.md` §2);
   what differs is how far a hard bed stands out of a slope.
-  Target, held by the test on `Maps::with_rock`: a young range at most 2.5% over 60 degrees
-  and 12% over 45, an old one none over 60. Measured with the top at 2.8: 2.7 to 4.7% and 7.7
+  Target, held by the test on the game's own maps: a young range at most 3% over 60 degrees
+  and 14% over 45, over thirty ranges, an old one next to none over 60 (first 2.5% and 12%, over
+  six; `MOUNTAINS.md` §8 says why it moved). Measured with the top at 2.8: 2.7 to 4.7% and 7.7
   to 18.5% [M]. What a region of each map level costs with the rock in the climb is measured
   in this step, before step 6 turns it on (§11).
 - **Passes.** A noise of 34 km, `pass`, 0 over most of the land and 1 in about a sixth of it.
@@ -473,7 +474,7 @@ Each is seen red once, with the injected defect in the pull request's table.
 | 4 | `the_lapse_is_written_once` (a grep in `check-architecture.sh`, with its fixture: no `0.0065` and no `0.015` under `map/`) | a second copy of the number |
 | 4 | `a_dry_lake_keeps_its_id` (ids of 3 seeds under two climates) | the id takes the water in |
 | 4 | `a_lake_under_a_lift_is_a_dry_pan` (§5.5: every lake whose pan meets the land a test canyon lifts holds no water in a column, a coarse cell or a far quad; a lake beside it is whole; the river below keeps the maps' water) | the lake is kept and the lift tips it; half of it is kept and its water faces dry ground; the maps' water is changed and the canyon reads it |
-| 5 | `a_range_has_a_way_up` (4 km squares, 8 young and 8 old ranges, with and without rock: cost 0 old; at most 16 blocks young, in every front of 2 km) | a wall closes a valley |
+| 5 | `a_range_has_a_way_up` (10 young and 2 old ranges of each of three seeds, on the game's own maps: 600 blocks of height for a young one, at most 16 blocks to take away and none in nine of ten; 200 for an old one, none) | a wall closes a valley |
 | 5 | `a_range_has_few_walls` (§6.2's shares, with rock) | the maps climb with the walls' top of 2.8 |
 | 5 | `a_canyon_is_pinned_at_1000_places` (the ground, its cover and its top at 1,000 columns on the walls and benches of the test canyons; recorded before the parameter comes in, the same numbers after it) | the lower top reaches the stack the walls climb, and a ledge moves |
 | 5 | `a_range_has_a_pass` (§6.2) | the pass field is lost |

@@ -67,8 +67,8 @@ pub use culling::{Aabb, Frustum};
 pub use dissolve::{Transition, DITHER_FADE};
 pub use fade::{FADE, HOLD_BIAS, MAX_LIFT};
 pub use far::{
-    FarCulling, FarDir, FarFace, FarParams, FarPatch, FarRole, FarSlot, FarTerrain, FarVertex,
-    PreparedPatch, FAR_MAX_RISE, FAR_QUADS, FAR_TOP_RANGE,
+    FarCulling, FarDir, FarFace, FarGround, FarGrounds, FarParams, FarPatch, FarRole, FarSlot,
+    FarTerrain, FarVertex, PreparedPatch, FAR_GROUNDS, FAR_MAX_RISE, FAR_QUADS, FAR_TOP_RANGE,
 };
 pub use far_trees::{FarTreePlacement, FarTreeTint, FarTrees, StandIn};
 pub use figure::{figure_vertices, FigureVertex, PlayerView};

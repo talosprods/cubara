@@ -11,7 +11,8 @@ use super::river_line::{line_mode, river_line, LineEnv, LinePoint, LineWater};
 use super::steepness::Steepness;
 use super::{Window, SPACING};
 
-/// Points per river line.
+/// Steps per river line: a point at each end and between every two, and more only where a line
+/// goes round a mountain ([`river_line`]).
 pub const LINE_STEPS: usize = 48;
 
 /// What the parent's lines gave this window, node by node.
@@ -136,7 +137,7 @@ impl Seeds {
                         }
                     };
                     // The cell the line ends in: the next line begins there.
-                    let last_cell = cell_of(&pts[LINE_STEPS]);
+                    let last_cell = cell_of(&pts[pts.len() - 1]);
                     let mut prev = usize::MAX;
                     for (iq, q) in pts.iter().enumerate() {
                         let c = cell_of(q);

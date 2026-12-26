@@ -7,7 +7,7 @@ use crate::World;
 use cubara_voxel::{BiomeRegistry, BlockRegistry, ChunkCoord};
 
 /// The giant forest the game ships, with its crowns.
-fn forest() -> Wood {
+pub(super) fn forest() -> Wood {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let registry = BlockRegistry::load(&assets.join("blocks")).expect("assets/blocks");
     let structures =
@@ -27,7 +27,7 @@ fn blocks() -> TerrainBlocks {
 }
 
 fn wood() -> World {
-    World::new().in_a_wood(forest())
+    World::new().with_wood(forest())
 }
 
 /// The trees of a stretch of land round the start, as the squares say.
@@ -43,7 +43,7 @@ fn trees(gen: &WorldGen, squares: i32) -> Vec<PlacedTree> {
 #[test]
 fn one_tree_from_every_question() {
     let world = wood();
-    let (gen, blocks) = (world.generator(), blocks());
+    let (gen, blocks) = (world.worldgen(), blocks());
     let oak = blocks.oak.expect("an oak");
     let all = trees(gen, 12);
     assert!(all.len() > 100, "{} trees: a forest", all.len());
@@ -118,7 +118,7 @@ fn one_tree_from_every_question() {
 #[test]
 fn a_wood_stands_as_high_as_its_trees() {
     let world = wood();
-    let (gen, blocks) = (world.generator(), blocks());
+    let (gen, blocks) = (world.worldgen(), blocks());
     let crowns = forest().crowns;
     let (mut standing, mut bare) = (0, 0);
     for level in [3, 4] {
@@ -182,7 +182,7 @@ fn a_far_wood_costs_what_its_hill_costs() {
     // Wider than two squares a cell goes by how thick the wood is, not by its draws:
     // none of its many trees is looked for.
     for w in [4, 8].map(|n| n * SQUARE) {
-        let stand = world.generator().stand_over([0, 0], w, 100, || 0);
+        let stand = world.worldgen().stand_over([0, 0], w, 100, || 0);
         assert_eq!(stand, None, "{w} wide, and no wood there");
     }
     for level in 5..=8 {
@@ -191,8 +191,8 @@ fn a_far_wood_costs_what_its_hill_costs() {
             blocks,
             up_to_level: 6,
         });
-        let ours = generate_with(world.generator(), key, with);
-        let hill = generate_with(bare.generator(), key, with);
+        let ours = generate_with(world.worldgen(), key, with);
+        let hill = generate_with(bare.worldgen(), key, with);
         let (n, was) = (ours.faces.len(), hill.faces.len());
         println!("quads of {}: {n} faces, {was} without", key.quad());
         assert!(
@@ -231,13 +231,13 @@ fn a_job_works_its_trees_out_once() {
         let oak = blocks.oak.expect("an oak");
         let mut in_trees = 0;
         // In a wood here and there; elsewhere where a tree stands.
-        let gen = world.generator();
+        let gen = world.worldgen();
         let has_a_tree =
             |c: &[i32; 2]| gen.wood().is_some() || gen.tree_site(c[0], c[1], blocks).is_some();
         let apart = (0..240).map(|k| [k * 7 % 80 - 40, 30 - k * 5 % 60]);
         for chunk in apart.filter(has_a_tree).take(12) {
             let [x0, z0] = chunk.map(|c| c * size);
-            let job = world.generator();
+            let job = world.worldgen();
             let job = job.tiled([x0 - 22, z0 - 22], [x0 + size + 22, z0 + size + 22]);
             let job = job.remembering();
             let ring = (-1..=size).flat_map(|z| (-1..=size).map(move |x| [x, z]));
@@ -248,7 +248,7 @@ fn a_job_works_its_trees_out_once() {
                 let surface = world.column(x, z).surface;
                 for y in surface..surface + 26 {
                     let block = job.block_at(x, y, z, blocks);
-                    let own = world.generator().block_at(x, y, z, blocks);
+                    let own = world.worldgen().block_at(x, y, z, blocks);
                     assert_eq!(block, own, "{name}: at {x} {y} {z}");
                     in_trees += usize::from([oak.log, oak.leaves].map(Some).contains(&own));
                 }
@@ -267,7 +267,7 @@ fn a_job_works_its_trees_out_once() {
 #[test]
 fn a_forest_covers_about_half_of_the_ground() {
     let world = wood();
-    let gen = world.generator();
+    let gen = world.worldgen();
     let crowns = forest().crowns;
     let (n, side) = (64, 2 * 64 * SQUARE);
     let mut under = vec![false; (side * side) as usize];
@@ -312,7 +312,7 @@ fn a_forest_covers_about_half_of_the_ground() {
 #[test]
 fn a_canopy_is_its_trees() {
     let world = wood();
-    let (gen, blocks) = (world.generator(), blocks());
+    let (gen, blocks) = (world.worldgen(), blocks());
     let crowns = forest().crowns;
     let all = trees(gen, 12);
     let (mut leaves, mut shared) = (0, 0);
@@ -377,7 +377,7 @@ fn a_canopy_is_its_trees() {
 #[test]
 fn what_lies_under_crowns_is_counted() {
     let world = wood();
-    let gen = world.generator();
+    let gen = world.worldgen();
     let crowns = forest().crowns;
     let mut leaves = std::collections::HashMap::new();
     let mut shared = 0;
@@ -418,7 +418,7 @@ fn what_lies_under_crowns_is_counted() {
 #[test]
 fn a_far_patch_has_the_trees_of_its_open_quads() {
     let world = wood();
-    let (gen, blocks) = (world.generator(), blocks());
+    let (gen, blocks) = (world.worldgen(), blocks());
     let mut seen = 0;
     for level in 2..=4 {
         let key = PatchKey::containing(level, 40, -200);

@@ -238,6 +238,9 @@ pub struct GenWater {
     pub fill16: u8,
     /// The way it runs, 1 to 8 as [`FLOW`] counts them; 0 where it stands.
     pub flow: u8,
+    /// Whether it is a pool of a river that stands, as on a giant canyon's floor: drawn as
+    /// a lake is, but its pools lie in steps, so that it makes no new water.
+    pub pool: bool,
 }
 
 #[cfg(test)]

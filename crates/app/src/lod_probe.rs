@@ -2574,6 +2574,11 @@ mod m4 {
                 rock: [glam::Vec3::splat(0.4); cubara_voxel::rock::ROCKS.len()],
                 rock_mean: glam::Vec3::splat(0.4),
                 wood: [glam::Vec3::splat(0.4); cubara_render::far::WOODS],
+                grounds: cubara_render::FarGrounds::all(
+                    glam::Vec3::ONE,
+                    glam::Vec3::ONE,
+                    glam::Vec3::ONE,
+                ),
                 soil_depth: 3.0,
             };
             let lighting = Lighting::default();

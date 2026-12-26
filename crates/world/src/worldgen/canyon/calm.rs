@@ -10,10 +10,10 @@
 
 use std::sync::{Arc, OnceLock};
 
-use super::walls::{cell_corners, faults_over, tilt_of, Walls, LIST};
+use super::walls::{cell_corners, tilt_of, Walls, LIST};
 use super::Canyon;
 use crate::worldgen::map::maps::{Maps, Steep};
-use crate::worldgen::map::rock::FaultLine;
+use crate::worldgen::map::rock::{faults_over, FaultLine};
 use crate::worldgen::map::steepness::Steepness;
 use crate::worldgen::SEA_LEVEL;
 

@@ -149,6 +149,7 @@ mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
@@ -286,7 +287,8 @@ mod tests {
         let gen = WorldGen::new(crate::World::new().seed());
         // The children (quads of 16) are drawn from the carved ground and the patch (32)
         // from the plain: the trees differ where a river is in reach, until #355 draws
-        // rivers on wide quads. Patches with none in reach are compared.
+        // rivers on wide quads. Patches with none in reach are compared. And where the land
+        // has sunk into a cave only the plain ground has a tree.
         let keys: Vec<_> = some_keys(5)
             .into_iter()
             .filter(|k| {
@@ -316,6 +318,7 @@ mod tests {
                 .flat_map(|c| generate_with(&gen, c, with_trees(8)).trees)
                 .map(|t| site(&t))
                 .collect();
+            parent.retain(|&(x, z, _)| !gen.has_sunk(x, z));
             parent.sort();
             children.sort();
             assert_eq!(parent, children, "{key:?}");

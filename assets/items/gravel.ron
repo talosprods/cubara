@@ -1,0 +1,8 @@
+// Gravel: the fords and the dry floors of the canyons.
+//
+// Every block needs an item of the same name to drop anything at all.
+ItemDef(
+    name:       "cubara:gravel",
+    max_stack:  64,
+    durability: None,
+)

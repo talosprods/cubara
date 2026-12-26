@@ -1,10 +1,9 @@
-// Stone stands in for a bed of gravel (step 3); the oak for oak 3 and birch 1
-// (step 5).
+// The oak stands in for oak 3 and birch 1 (step 5).
 Biome(
     name:   "cubara:grassland",
     at:     Climate(t: 1200, wet: 380),
     ground: (top: "cubara:grass", sub: "cubara:soil", sub_depth: 4),
     patch:  None,
-    bed:    "cubara:stone",
+    bed:    "cubara:gravel",
     trees:  (share: 12, mix: [("cubara:oak", 1)]),
 )

@@ -204,6 +204,7 @@ fn test_blocks() -> TerrainBlocks {
         stone: BlockId(3),
         rock: TerrainBlocks::plain_rock(BlockId(3)),
         ore: TerrainBlocks::plain_rock(BlockId(3)),
+        loose: TerrainBlocks::no_loose(BlockId(3)),
         plant: cubara_voxel::BlockId::AIR,
         torches: TerrainBlocks::NO_TORCHES,
         water: cubara_voxel::BlockId(u16::MAX),

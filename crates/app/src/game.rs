@@ -482,6 +482,11 @@ impl Game {
 
     /// A game that saves to, and loads from, `paths`.
     pub fn with_paths(paths: crate::paths::SavePaths) -> Self {
+        Self::over(paths, Server::new())
+    }
+
+    /// [`with_paths`](Self::with_paths), around a server made elsewhere.
+    pub fn over(paths: crate::paths::SavePaths, server: Server) -> Self {
         // **No server yet, and no world.** A client is constructed before the
         // window exists, and a world cannot open until assets are loaded --
         // which happens once the renderer has validated its textures. Until
@@ -508,7 +513,7 @@ impl Game {
         // there are none until `set_assets`. So the world exists and this
         // client is not in it yet, which is exactly the state a client waiting
         // to connect is in.
-        let mut host = Session::around(Server::new(), &cfg);
+        let mut host = Session::around(server, &cfg);
         // Joined immediately, over a link, exactly as a connected client is.
         // A world with no assets still has somewhere to stand, so there is no
         // reason to make this client wait for the renderer.
@@ -517,13 +522,7 @@ impl Game {
 
         // One set of maps for the world: the client's replica reads the
         // server's, it does not make its own.
-        let world = {
-            let server_world = &host.server.world;
-            Arc::new(World::with_maps(
-                server_world.seed(),
-                Arc::clone(server_world.maps()),
-            ))
-        };
+        let world = Arc::new(host.server.world.untouched());
         Self {
             paths,
             world,
@@ -636,6 +635,7 @@ impl Game {
                 stone: cubara_voxel::BlockId::AIR,
                 rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
                 ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
+                loose: TerrainBlocks::no_loose(cubara_voxel::BlockId::AIR),
                 plant: cubara_voxel::BlockId::AIR,
                 torches: TerrainBlocks::NO_TORCHES,
                 water: cubara_voxel::BlockId::AIR,
@@ -802,15 +802,6 @@ impl Game {
             .as_ref()
             .expect("this client is not hosting a world")
             .server
-    }
-
-    /// Host a world under woods ([`Server::grow_woods`]): asked before the assets are
-    /// loaded.
-    pub fn grow_woods(&mut self, wood: cubara_world::wood::Wood) {
-        self.server_mut().grow_woods(wood);
-        let world = &self.server().world;
-        let world = World::with_maps(world.seed(), Arc::clone(world.maps()));
-        self.world = Arc::new(world);
     }
 
     fn server_mut(&mut self) -> &mut Server {
@@ -1189,10 +1180,7 @@ impl Game {
             // A load replaces the server's world wholesale, so the replica is
             // rebuilt rather than patched: there is no edit stream that turns
             // one world into another. Over a socket this is a fresh join.
-            self.world = Arc::new(World::with_maps(
-                self.server().world.seed(),
-                Arc::clone(self.server().world.maps()),
-            ));
+            self.world = Arc::new(self.server().world.untouched());
             self.resync();
             // A load replaces the player wholesale, so the previous pose the
             // client interpolates from is now a pose from a different world.
@@ -1282,12 +1270,12 @@ impl Game {
         // socket there is nothing to share, and a client holding an `Arc` into
         // the server's registry would be an in-process shortcut that stops
         // existing the moment somebody connects.
-        let in_a_wood = self.world.generator().wood().is_some();
+        let in_a_wood = self.world.worldgen().wood().is_some();
         self.assets = Some(ClientAssets {
             // With the trees and ores, as the server has it: the outline aims
             // through this, and a joined client walks into it.
             terrain: TerrainBlocks::from_registry(&registry)
-                .with_oak(&crate::lands::structures(in_a_wood), &registry)
+                .with_oak(&crate::biomes::structures(in_a_wood), &registry)
                 .with_ores(&load_ore_registry(), &registry),
             blocks: Arc::clone(&registry),
             smelting: cubara_server::assets::load_smelt_book(&items),
@@ -2270,10 +2258,7 @@ impl Game {
         self.server_mut().save_to(dir);
         // The replica is rebuilt, the same way a load rebuilds it: terrain
         // from the seed, and nothing else, since a fresh world has no edits.
-        self.world = Arc::new(World::with_maps(
-            seed,
-            Arc::clone(self.server().world.maps()),
-        ));
+        self.world = Arc::new(self.server().world.untouched());
         self.others = OtherPlayers::new();
         self.resync();
         // One host tick, so the client hears where it now stands through
@@ -5508,33 +5493,6 @@ mod tests {
             world.exists(),
             "the new world was not saved in the given dir"
         );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// **A world under woods stays under them** (`--world DIR --biomes wood`): the
-    /// server's and the client's own copy of it, made anew and loaded again.
-    #[test]
-    fn a_world_under_woods_stays_so_new_and_loaded() {
-        let root = scratch_dir("woods");
-        let mut game = Game::with_paths(crate::paths::SavePaths::for_world(root.join("world")));
-        let forest = crate::lands::forest();
-        game.grow_woods(forest.clone());
-        let items = load_item_registry();
-        let recipes = load_recipe_book(&items);
-        let registry = std::sync::Arc::new(cubara_render::load_registry());
-        game.set_assets(registry, items, recipes);
-        game.settle();
-        let under_woods = |game: &Game| {
-            let worlds = [game.world(), &game.server().world];
-            worlds.map(|w| w.generator().wood()) == [Some(&forest); 2]
-        };
-        assert!(under_woods(&game), "as it opens");
-        let seed = game.world().seed() ^ 1;
-        assert!(game.new_world(seed, "test").is_some());
-        assert!(under_woods(&game), "made anew");
-        assert!(game.load(), "the save did not load");
-        assert_eq!(game.world().seed(), seed);
-        assert!(under_woods(&game), "loaded");
         let _ = std::fs::remove_dir_all(&root);
     }
 
