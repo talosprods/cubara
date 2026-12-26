@@ -10077,12 +10077,52 @@ fn ten_grounds() {
 }
 
 /// **`beach`**: from just over the sand of a warm coast found by rule, along
-/// the shore, the sea on one side and the land behind: voxels round the eye,
-/// the far terrain beyond.
+/// the shore, the sea on one side and the land behind.
 #[test]
 fn beach() {
     let (world, gen) = biome_world();
     let (eye, _) = cubara_world::places::beach(&gen).expect("a warm beach");
+    near_and_far_picture("beach", &world, &gen, eye);
+}
+
+/// **`desert_river`** (`docs/BIOMES.md` §5): a river through a desert, from a height by it:
+/// the strip its water keeps green, near and far, and the sand where the land rises.
+#[test]
+fn desert_river() {
+    let (at, look) = ([-71636.5, 67.0, 110169.5], [-35.5, -29.0, 78.5]);
+    water_in_the_desert("desert_river", cubara_world::places::Eye { at, look });
+}
+
+/// **`oasis`** (`docs/BIOMES.md` §9.1): a pond with a spring and its ring of green in the
+/// sand, from the air.
+#[test]
+fn oasis() {
+    let (at, look) = ([-79181.5, 128.0, 113331.5], [0.258, -0.418, 0.966]);
+    water_in_the_desert("oasis", cubara_world::places::Eye { at, look });
+}
+
+/// The golden picture from an eye that `cubara_world::places` found by rule once
+/// (`climate_map -- places`: a minute's work). The land may move under it: what it was
+/// chosen for has to be there still, water, the green beside it and the sand round that.
+fn water_in_the_desert(name: &str, eye: cubara_world::places::Eye) {
+    let (world, gen) = biome_world();
+    let desert = gen.surfaces().and_then(|s| s.named("cubara:desert"));
+    let desert = desert.expect("a desert");
+    let seen = eye.sees(&gen, 400.0);
+    println!("{name}: {seen:?}");
+    let still_there = seen.water > 0.02 && seen.but(desert) > 0.1 && seen.of(desert) > 0.2;
+    assert!(still_there, "{name} needs a new place: {seen:?}");
+    near_and_far_picture(name, &world, &gen, eye);
+}
+
+/// The golden picture of what `eye` sees in the world with its lands: voxels round the
+/// eye, the far terrain beyond.
+fn near_and_far_picture(
+    name: &str,
+    world: &World,
+    gen: &cubara_world::WorldGen,
+    eye: cubara_world::places::Eye,
+) {
     let at = glam::DVec3::from(eye.at);
     let shot = Shot {
         width: 1280,
@@ -10108,15 +10148,15 @@ fn beach() {
         [low[0], -1024, low[1]],
         [low[0] + wide, 2048, low[1] + wide],
     );
-    let (far, params) = far_around(&gen, at, shot.height, 8_000.0, Some(hole));
+    let (far, params) = far_around(gen, at, shot.height, 8_000.0, Some(hole));
     let faces: Vec<_> = far.iter().map(|p| far_faces(&p.faces)).collect();
     let patches = far_patches(&far, &faces);
-    let nodes = meshed(&world, nodes);
+    let nodes = meshed(world, nodes);
     let frame = {
         let _gpu = gpu_lifecycle::lock();
         headless::render_with_far(nodes, &patches, Some(params), shot)
     };
-    assert_frame_golden("beach", frame);
+    assert_frame_golden(name, frame);
 }
 
 /// **`two_biomes_reach_the_horizon`**: the far terrain alone, from high over

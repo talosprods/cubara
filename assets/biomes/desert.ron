@@ -5,4 +5,7 @@ Biome(
     patch:  None,
     bed:    "cubara:sand",
     trees:  (share: 0, mix: []),
+    // On the green a river gives it, and denser round the pond of an oasis (§9): thinly,
+    // most of them close to the water, and none on the sand.
+    by_water: Some((share: 190, groves: 330, mix: [("cubara:acacia", 3), ("cubara:oak", 1)])),
 )

@@ -424,6 +424,7 @@ pub fn assemble_patch(
                             q: n.q,
                             state: n.state,
                             evap: 0,
+                            wet: 0,
                         };
                     }
                 }

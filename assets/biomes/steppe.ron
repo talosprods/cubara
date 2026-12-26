@@ -6,4 +6,6 @@ Biome(
     patch:  None,
     bed:    "cubara:gravel",
     trees:  (share: 2, mix: [("cubara:oak", 1)]),
+    // Along a river and round a lake, where it is as green as a forest of giants (§9.2).
+    by_water: Some((share: 240, groves: 200, mix: [("cubara:birch", 3), ("cubara:oak", 2)])),
 )

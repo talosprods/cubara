@@ -318,7 +318,7 @@ fn a_forest_covers_about_half_of_the_ground() {
                 under[(z * side + x) as usize] = true;
             }
         }
-        let thick = gen.wooded(t.x, t.z) >= 600;
+        let thick = gen.wooded_over([t.x, t.z], 1) >= 600;
         kinds[crowns.form_of(t.look)][usize::from(thick)] += 1;
         heights.push(t.height);
     }
@@ -587,8 +587,7 @@ fn species_change_gradually_across_a_border() {
 #[test]
 fn open_land_has_groves_and_lone_trees() {
     let (gen, _) = lands();
-    let biomes = gen.surfaces().expect("grounds").biomes().clone();
-    let at = |square: [i32; 2]| biomes.among(&gen.air_over(square, SQUARE));
+    let at = |square: [i32; 2]| gen.among(square, SQUARE).expect("lands");
     // Of the squares round a place in its land, out of the belts to others: how many there
     // are, the most trees 1,000 of them would have, how many of 1,000 stand in a wood, and
     // how many of 1,000 where no grove is have a tree.
