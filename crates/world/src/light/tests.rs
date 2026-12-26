@@ -1290,7 +1290,11 @@ fn an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light() {
                     continue;
                 };
                 let block = rng.one_of(&[stone, stone, BlockId::AIR]);
-                let pos = [cx * SIZE + x, rng.within(ground + 1, leaf + 1), cz * SIZE + z];
+                let pos = [
+                    cx * SIZE + x,
+                    rng.within(ground + 1, leaf + 1),
+                    cz * SIZE + z,
+                ];
                 relit.note(&world, &land, pos, block);
                 world.set_block(pos[0], pos[1], pos[2], block);
             }
@@ -1306,5 +1310,8 @@ fn an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light() {
             }
         }
     }
-    assert!(changed > 40, "only {changed} chunks are drawn in another light");
+    assert!(
+        changed > 40,
+        "only {changed} chunks are drawn in another light"
+    );
 }
