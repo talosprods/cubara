@@ -1216,7 +1216,7 @@ fn tall_woods(world: &World, land: &FactsCache) -> [[i32; 2]; 2] {
         let rows = cells.filter_map(|(x, z)| tops.under_leaves(x, z));
         rows.filter(|[ground, leaf]| leaf - ground >= TALL).count()
     };
-    [[-11007, 38586], [5888, 28858]].map(|at| {
+    [[-11007, 38586], [5888, 28858]].map(|at: [i32; 2]| {
         let [cx, cz] = at.map(|c| c.div_euclid(SIZE));
         let near = (0..49).map(|i| [cx + i % 7 - 3, cz + i / 7 - 3]);
         near.max_by_key(under).expect("columns")

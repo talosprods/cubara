@@ -2679,7 +2679,7 @@ mod tests {
         let shader = include_str!("shaders/far.wgsl");
         for line in [
             "rock_mean: vec4<f32>,",
-            "let mean = f32(select(word1 >> 14u, word2 >> 24u, wall) & 31u) / 31.0;",
+            "let mean = f32(select(word1 >> 14u, word2 >> 24u, wall) & bits) / 31.0;",
         ] {
             assert!(shader.contains(line), "far.wgsl lost `{line}`");
         }

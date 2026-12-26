@@ -28,7 +28,7 @@ const OUTLINE: f64 = 0.25;
 /// in the mean, their tops a step more open; a square stands in the open light.
 const COLOUR: [f64; 2] = [2.0, 6.5];
 
-/// `EACH` trees of a wood with every form of crown, around the origin.
+/// `EACH` trees of a wood of oaks with every form of their crowns, around the origin.
 fn sample(setup: &Setup) -> Vec<TreeSite> {
     let crowns = setup.structures.woods().expect("a wood");
     let blocks = setup.tree_blocks();
@@ -146,7 +146,7 @@ fn a_tree_ends_as_its_next_form() {
     let trees = sample(&setup);
     assert_eq!(
         trees.len(),
-        crowns.forms().count() * EACH,
+        crowns.forms().filter(|form| form.kind() == 0).count() * EACH,
         "trees of each form"
     );
     let (mut worst, mut far) = ([0f64; 2], [0f64; 6]);
