@@ -745,14 +745,19 @@ half, the levers of §8.3 go in, in their order. If all three are used up, the r
 **Hard, without a block:** temperate (8 to 20 °C, humidity from 350), at midwinter 1 °C or colder, at midsummer 14 to 26 °C; the ground within
 128 blocks rises and falls at most 90; not in the desert or the swamp.
 
+**Each world wants a kind of start**, drawn from its seed, so that worlds do not all open on one land: open grassland (4 of 10), the edge
+of grassland and forest (3), a clearing in the forest (3). Under the climate of a start no other land holds more than a rim of it.
+
 **Scored by the view, off the nodes of the map:** the highest level ground within 128 blocks is where one would stand. From there sixteen ways
-are read to 1,536 blocks, only what is not hidden behind nearer ground: how far one sees, water, ground 60 blocks higher far off, another
-land, ground falling away at one's feet; a slope in the face counts against. Open lands count for more, closed woods for less.
+are read to 1,536 blocks, only what is not hidden behind nearer ground: how far one sees, water 80 blocks off or more, ground 60 blocks
+higher far off, another land, ground falling away at one's feet; a slope in the face and a horizon that leaves no sky count against.
 
 **Hard, with the blocks, asked of the best of 48 places only:** on grass, dry, open sky, no trunk within 6 blocks, level in eight directions
 (2 at 4 blocks, 4 at 8, 10 at 24), a tree within 240 blocks and water within 260. Of the first four that hold, the best.
 
-A new player looks the best of the sixteen ways, 6° down, or 12° where the ground falls away. One who returns keeps their own look. The search
+A new player looks the best of the sixteen ways whose ground lies no higher than their feet for 20 blocks, with no trunk in the line; water
+looked out over, read off the columns, counts for it. The look is level (3° down, 7° where the ground falls away). Three batches are searched
+for the world's kind before the best of another kind is taken. One who returns keeps their own look. The search
 reads the world as generated, so what has been built does not move the start; where something now stands on the column, the open one beside it.
 
 

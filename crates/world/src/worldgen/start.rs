@@ -33,6 +33,9 @@ const BATCHES: usize = 8;
 /// hold the search stops.
 const ASKED: usize = 16;
 const ENOUGH: usize = 4;
+/// How many batches the search goes on for the kind of start its world wants, before it
+/// takes the best it has.
+const FOR_ITS_KIND: usize = 3;
 
 /// The least a start stands above the sea, in blocks.
 const ABOVE_SEA: i32 = 2;
@@ -151,6 +154,45 @@ struct Place {
     score: i32,
 }
 
+/// **What kind of start a world wants**, drawn from its seed, so that worlds do not all
+/// open on one land: open grassland, the edge between grassland and forest, or a clearing
+/// in the forest. Under the climate of a start no other land holds more than its rim.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Grass,
+    Edge,
+    Forest,
+}
+
+impl Kind {
+    fn of(seed: u64) -> Self {
+        match (seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) % 10 {
+            0..=3 => Self::Grass,
+            4..=6 => Self::Edge,
+            _ => Self::Forest,
+        }
+    }
+
+    /// The score of standing in a land with this share of trees.
+    fn stands(self, share: u32) -> i32 {
+        let closed = share >= CLOSED_SHARE;
+        match self {
+            Self::Grass | Self::Edge if closed => -90,
+            Self::Grass | Self::Edge if share <= OPEN_SHARE => 70,
+            Self::Forest if share > OPEN_SHARE => 70,
+            _ => 0,
+        }
+    }
+
+    fn held_by(self, share: u32, border: bool) -> bool {
+        match self {
+            Self::Grass => share <= OPEN_SHARE,
+            Self::Edge => share <= OPEN_SHARE && border,
+            Self::Forest => share > OPEN_SHARE,
+        }
+    }
+}
+
 struct Lands<'a> {
     registry: &'a BiomeRegistry,
 }
@@ -221,7 +263,8 @@ fn way_score(
         }
         (rise, run) = (surface, i64::from(d));
         farthest = k as i32 + 1;
-        if ground < 0 {
+        // Water at one's feet is no view; water one looks out over is.
+        if ground < 0 && d >= 80 {
             water += 1;
         }
         if d >= 256 && ground - spot > 60 * 256 {
@@ -233,49 +276,31 @@ fn way_score(
         }
     }
     let overlook = view.ground(from[0] + way[0] / 2, from[1] + way[1] / 2) < spot - 6 * 256;
+    // The horizon higher than about ten degrees leaves no sky over it.
+    let walled = rise * 100 > run * 18 * 256;
     farthest * 3
         + water.min(3) * 14
         + peaks.min(3) * 10
         + if border { 14 } else { 0 }
         + if overlook { 10 } else { 0 }
         - wall * 30
+        - if walled { 40 } else { 0 }
 }
 
 /// The eye over the ground it stands on: two blocks, about.
 const EYE: i32 = 2 * 256;
 
-/// The best way to look from `from`, standing at `ground`, and its score: each way with
-/// half of the two beside it, for a player sees wider than one way.
-fn best_way(
-    world: &World,
-    lands: &Lands,
-    view: &View,
-    from: [i32; 2],
-    ground: i32,
-) -> (i32, usize) {
+/// The score of each way to look from `from`, standing at `ground`: each with half of the
+/// two beside it, for a player sees wider than one way.
+fn way_scores(world: &World, lands: &Lands, view: &View, from: [i32; 2], ground: i32) -> [i32; 16] {
     let here = lands.name_at(world, from).map(|(name, _)| name);
     let eye = ground + EYE;
     let scores = WAYS.map(|way| way_score(world, lands, view, from, eye, here, way));
-    (0..WAYS.len())
-        .map(|k| {
-            let beside = scores[(k + 15) % 16] + scores[(k + 1) % 16];
-            (2 * scores[k] + beside, k)
-        })
-        // The first of the best.
-        .fold(
-            (i32::MIN, 0),
-            |best, way| {
-                if way.0 > best.0 {
-                    way
-                } else {
-                    best
-                }
-            },
-        )
+    std::array::from_fn(|k| 2 * scores[k] + scores[(k + 15) % 16] + scores[(k + 1) % 16])
 }
 
 /// The place `(x, z)` of the rings scored, if it passes the rules that need no block.
-fn place(world: &World, lands: &Lands, x: i32, z: i32) -> Option<Place> {
+fn place(world: &World, lands: &Lands, kind: Kind, x: i32, z: i32) -> Option<Place> {
     let climate = may_be_temperate_land(world, x, z)?;
     let maps = world.maps();
     let (own, low, high) = maps.nodes_round(x, z, ROUND);
@@ -313,15 +338,14 @@ fn place(world: &World, lands: &Lands, x: i32, z: i32) -> Option<Place> {
     if ground < ABOVE_SEA * 256 {
         return None;
     }
-    let (sight, _) = best_way(world, lands, &view, spot, ground);
-    let open = match share {
-        0..=OPEN_SHARE => 40,
-        _ if share >= CLOSED_SHARE => -60,
-        _ => 0,
-    };
+    let sight = way_scores(world, lands, &view, spot, ground)
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+    let share = lands.name_at(world, spot).map_or(share, |(_, share)| share);
     Some(Place {
         spot,
-        score: sight + open,
+        score: sight + kind.stands(share) * 4,
     })
 }
 
@@ -395,13 +419,102 @@ pub fn check(world: &World, x: i32, z: i32, terrain: TerrainBlocks) -> Option<(i
     ))
 }
 
+/// How far ahead of a new player the ground is no higher than their feet, in blocks.
+pub const CLEAR_AHEAD: i32 = 20;
+
+/// The column `d` blocks along `way` from `at`.
+fn along([x, z]: [i32; 2], [dx, dz]: [i32; 2], d: i32) -> [i32; 2] {
+    [x + dx * d / 256, z + dz * d / 256]
+}
+
+/// Whether nothing stands in the face of one who looks `way`: no step of the land within
+/// [`CLEAR_AHEAD`], no trunk in the line.
+fn clear_ahead(world: &World, at: [i32; 2], surface: i32, way: [i32; 2]) -> bool {
+    (1..=CLEAR_AHEAD).all(|d| {
+        let [x, z] = along(at, way, d);
+        world.column(x, z).surface <= surface
+    }) && [6, 11, 16].iter().all(|&d| {
+        let [x, z] = along(at, way, d);
+        world.worldgen().trunk_within(x, z, 2).is_none()
+    })
+}
+
+/// How much water one looks out over, `way`, on the columns themselves: the rivers and
+/// lakes the nodes of the map do not know.
+fn water_ahead(world: &World, at: [i32; 2], surface: i32, way: [i32; 2]) -> i32 {
+    // The eye, in tenths of a block.
+    let eye = i64::from(surface) * 10 + 26;
+    let (mut rise, mut run) = (-40i64, 1i64);
+    let mut seen = 0;
+    for d in (8..=320).step_by(8) {
+        let [x, z] = along(at, way, d);
+        let here = world.worldgen().ground_at(x, z);
+        let top = i64::from(here.water.unwrap_or(here.surface).max(here.surface)) * 10 - eye;
+        if top * run <= rise * i64::from(d) {
+            continue;
+        }
+        (rise, run) = (top, i64::from(d));
+        seen += i32::from(here.water.is_some() && d >= 32);
+    }
+    seen
+}
+
+/// The start of a new player at `at`, whose surface is `surface`, looking the best of the
+/// ways that are clear ahead; `None` where none is.
+fn looking(world: &World, lands: &Lands, at: [i32; 2], surface: i32) -> Option<(i32, bool, Start)> {
+    let clear = WAYS.map(|way| clear_ahead(world, at, surface, way));
+    if !clear.contains(&true) {
+        return None;
+    }
+    let [x, z] = at;
+    let view = world.maps().view(3, [x - FAR, z - FAR], [x + FAR, z + FAR]);
+    let scores = way_scores(world, lands, &view, at, (surface - SEA_LEVEL) * 256);
+    // Four times the score of one way, as `way_scores` sums it.
+    let (sight, way) = (0..WAYS.len())
+        .filter(|&k| clear[k])
+        .map(|k| {
+            let water = water_ahead(world, at, surface, WAYS[k]).min(4);
+            (scores[k] + water * 48, k)
+        })
+        // The first of the best.
+        .fold(
+            (i32::MIN, 0),
+            |best, way| {
+                if way.0 > best.0 {
+                    way
+                } else {
+                    best
+                }
+            },
+        );
+    // Whether another land is in sight that way.
+    let here = lands.name_at(world, at).map(|(name, _)| name);
+    let border = [64, 160, 320].iter().any(|&d| {
+        let there = lands.name_at(world, along(at, WAYS[way], d));
+        there.is_some_and(|(name, _)| Some(name) != here)
+    });
+    // Level, so the horizon lies in the middle and the sky over it; a little more down
+    // where the ground falls away ahead.
+    let ahead = along(at, WAYS[way], 64);
+    let falls = world.surface_height(ahead[0], ahead[1]) < surface - 10;
+    let down = if falls { 7 } else { 3 };
+    let start = Start {
+        at,
+        surface,
+        yaw: Angle::from_raw((way as u32).wrapping_mul(1 << 28) as i32),
+        pitch: Angle::from_raw(-down * DEGREE),
+    };
+    Some((sight, border, start))
+}
+
 /// The column near `spot` a player is set down on, the first of the rings that passes
-/// [`check`].
+/// [`check`] and has a clear way to look.
 fn column_near(
     world: &World,
+    lands: &Lands,
     spot: [i32; 2],
     terrain: TerrainBlocks,
-) -> Option<([i32; 2], i32, Near)> {
+) -> Option<(i32, bool, Near, Start)> {
     const BY: i32 = 6;
     for ring in 0..=SPOT_REACH / BY {
         for dz in -ring..=ring {
@@ -410,32 +523,16 @@ fn column_near(
                     continue;
                 }
                 let [x, z] = [spot[0] + dx * BY, spot[1] + dz * BY];
-                if let Some((surface, near)) = check(world, x, z, terrain) {
-                    return Some(([x, z], surface, near));
+                let Some((surface, near)) = check(world, x, z, terrain) else {
+                    continue;
+                };
+                if let Some((sight, border, start)) = looking(world, lands, [x, z], surface) {
+                    return Some((sight, border, near, start));
                 }
             }
         }
     }
     None
-}
-
-/// The start of a new player looking from `at`, whose surface is `surface`.
-fn looking(world: &World, lands: &Lands, at: [i32; 2], surface: i32) -> (i32, Start) {
-    let [x, z] = at;
-    let view = world.maps().view(3, [x - FAR, z - FAR], [x + FAR, z + FAR]);
-    let (sight, way) = best_way(world, lands, &view, at, (surface - SEA_LEVEL) * 256);
-    // Sixteen ways to the turn; down by six degrees, or by twelve where the ground falls
-    // away ahead.
-    let ahead = [x + WAYS[way][0] / 4, z + WAYS[way][1] / 4];
-    let falls = world.surface_height(ahead[0], ahead[1]) < surface - 10;
-    let down = if falls { 12 } else { 6 };
-    let start = Start {
-        at,
-        surface,
-        yaw: Angle::from_raw((way as u32).wrapping_mul(1 << 28) as i32),
-        pitch: Angle::from_raw(-down * DEGREE),
-    };
-    (sight, start)
 }
 
 const DEGREE: i32 = (u32::MAX / 360) as i32;
@@ -445,7 +542,10 @@ const DEGREE: i32 = (u32::MAX / 360) as i32;
 pub fn find(world: &World, registry: &BiomeRegistry, terrain: TerrainBlocks) -> Option<Start> {
     world.worldgen().surfaces()?;
     let lands = Lands { registry };
-    // The best that lacks only trees or water near, in case nothing has both.
+    let kind = Kind::of(world.seed());
+    // The best that holds but is not of the world's kind, and the best that lacks trees or
+    // water near, in case nothing has all.
+    let mut other: Option<(i32, Start)> = None;
     let mut lacking: Option<(i32, Start)> = None;
     let mut places: Vec<Place> = Vec::with_capacity(BATCH);
     let mut batches = 0;
@@ -455,46 +555,72 @@ pub fn find(world: &World, registry: &BiomeRegistry, terrain: TerrainBlocks) -> 
                 if lx.abs().max(lz.abs()) != ring {
                     continue;
                 }
-                places.extend(place(world, &lands, lx * STEP, lz * STEP));
+                places.extend(place(world, &lands, kind, lx * STEP, lz * STEP));
                 if places.len() < BATCH {
                     continue;
                 }
                 // The best first; a stable sort keeps the order of the rings on a tie.
                 places.sort_by_key(|p| std::cmp::Reverse(p.score));
-                if let Some(start) = best_of(world, &lands, &places, terrain, &mut lacking) {
-                    return Some(start);
+                let found = best_of(
+                    world,
+                    &lands,
+                    kind,
+                    &places,
+                    terrain,
+                    &mut other,
+                    &mut lacking,
+                );
+                if found.is_some() {
+                    return found;
                 }
                 places.clear();
                 batches += 1;
-                if batches == BATCHES && lacking.is_some() {
-                    return lacking.map(|(_, start)| start);
+                let enough = (batches >= FOR_ITS_KIND && other.is_some())
+                    || (batches >= BATCHES && lacking.is_some());
+                if enough {
+                    return other.or(lacking).map(|(_, start)| start);
                 }
             }
         }
     }
     places.sort_by_key(|p| std::cmp::Reverse(p.score));
-    best_of(world, &lands, &places, terrain, &mut lacking).or(lacking.map(|(_, start)| start))
+    let found = best_of(
+        world,
+        &lands,
+        kind,
+        &places,
+        terrain,
+        &mut other,
+        &mut lacking,
+    );
+    found.or(other.or(lacking).map(|(_, start)| start))
 }
 
-/// The best of a batch whose blocks hold, with trees and water near.
+/// The best of a batch whose blocks hold, with trees and water near, of the kind the
+/// world wants.
 fn best_of(
     world: &World,
     lands: &Lands,
+    kind: Kind,
     places: &[Place],
     terrain: TerrainBlocks,
+    other: &mut Option<(i32, Start)>,
     lacking: &mut Option<(i32, Start)>,
 ) -> Option<Start> {
     let mut best: Option<(i32, Start)> = None;
     let mut held = 0;
     for p in places.iter().take(ASKED) {
-        let Some((at, surface, near)) = column_near(world, p.spot, terrain) else {
+        let Some((sight, border, near, start)) = column_near(world, lands, p.spot, terrain) else {
             continue;
         };
-        let (sight, start) = looking(world, lands, at, surface);
-        // Its own look, and water close by counts for more the closer it is.
-        let water = near.water.map_or(0, |d| 40 + (WATER_REACH - d) / 4);
-        let score = p.score + sight + water;
-        if near.tree.is_some() && near.water.is_some() {
+        let share = lands.name_at(world, start.at).map_or(0, |(_, share)| share);
+        let score = sight + kind.stands(share) * 4 + if border { 100 } else { 0 };
+        if near.tree.is_none() || near.water.is_none() {
+            let score = score + if near.tree.is_some() { 1000 } else { 0 };
+            if lacking.is_none_or(|(b, _)| score > b) {
+                *lacking = Some((score, start));
+            }
+        } else if kind.held_by(share, border) {
             if best.is_none_or(|(b, _)| score > b) {
                 best = Some((score, start));
             }
@@ -502,11 +628,8 @@ fn best_of(
             if held == ENOUGH {
                 break;
             }
-        } else {
-            let score = score + if near.tree.is_some() { 1000 } else { 0 };
-            if lacking.is_none_or(|(b, _)| score > b) {
-                *lacking = Some((score, start));
-            }
+        } else if other.is_none_or(|(b, _)| score > b) {
+            *other = Some((score, start));
         }
     }
     best.map(|(_, start)| start)

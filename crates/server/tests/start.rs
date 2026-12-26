@@ -68,6 +68,15 @@ fn faults(seed: u64) -> Vec<&'static str> {
         .iter()
         .all(|[dx, dz]| (world.column(x + dx, z + dz).surface - surface).abs() <= most)
     });
+    // Nothing in the face: the ground the player looks over is no higher than their feet.
+    let who = s.local.expect("a local player");
+    let player = s.sim.get(who).expect("the player");
+    let look = player.look_dir_f32();
+    let flat = (look.x * look.x + look.z * look.z).sqrt();
+    let [dx, dz] = [look.x, look.z].map(|v| (v / flat * 256.0).round() as i32);
+    let step_ahead =
+        (1..=20).any(|d| world.column(x + dx * d / 256, z + dz * d / 256).surface > surface);
+    let tipped = look.y > -0.04 || look.y < -0.13;
     let water = (-32..=32)
         .any(|j| (-32..=32).any(|i| world.column(x + i * 8, z + j * 8).water_top.is_some()));
     [
@@ -79,6 +88,8 @@ fn faults(seed: u64) -> Vec<&'static str> {
         ),
         (gen.trunk_within(x, z, 6).is_some(), "not in the open"),
         (!level, "not level"),
+        (step_ahead, "a step in the face"),
+        (tipped, "not looking level"),
         (
             land == "cubara:desert" || land == "cubara:swamp",
             "in the desert or the swamp",
