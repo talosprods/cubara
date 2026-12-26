@@ -587,6 +587,11 @@ fewer trees.
 - **A tree does not bend into its next form.** The game changes level by dissolving one form into the other, each at its own height. The morph above ("no tree
   jumps") is for `--transition morph` alone: there a tree moves with its ground, and its form changes at the ring.
 - At the rings of 288 and 512 a tree and its next form differ by at most 1.9 and 6.3 of 255 in colour, on the same ground.
+- **A lone tree far away has the crown it has near by** (#365). Past the voxel rings a tree is at most three boxes, and each of the 21 forms of crown has boxes of its
+  own on the graphics card, which has room for 32 (`far_trees.rs`, `MAX_FORMS`; a 33rd stops the game where they are handed over, not in the picture). Until then the
+  shader had room for eight: birches, giants and spruces were missing beyond a kilometre, and nothing said so. Every tree is held against the view by the width
+  of its own crown (`StandIn::wide`): by the oak's a giant at the edge of the screen would come and go.
+- **Of a tree model only the faces toward the eye are handed over**, and its haze is worked out at the corners of its faces, not at every pixel (#365, `PHASE3` §9.7).
 
 | Triangles in view from the wood eye (40 blocks up, the mean of ten directions), on the land with the mountains | No wood | A wood: land + leaves + trunks | More |
 |---|--:|--:|--:|
