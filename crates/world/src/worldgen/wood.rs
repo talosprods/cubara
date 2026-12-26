@@ -753,6 +753,7 @@ impl WorldGen {
     }
 
     /// **The tree of one square**, if it holds one.
+    #[cfg(test)]
     pub(crate) fn tree_in_square(&self, square: [i32; 2]) -> Option<PlacedTree> {
         self.stood(self.drawn_in(square)?)
     }
