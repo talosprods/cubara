@@ -229,7 +229,12 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // mud and a turf of its own for five lands), and none of them is in a world without biomes.
 // Without their sixteen files this test gives the old value, with every line of code as it
 // is now (run so, 2026-12).
-const KNOWN_SURVIVAL_HASH: u64 = 0x70EE_87D0_1324_D718;
+//
+// Updated for #364 (the trees of the lands; `0x70EE_87D0_1324_D718` before it): **ids
+// only, again.** The five new kinds of tree are blocks, items and recipes more, and none
+// of them is in a world without biomes. Without the files they add under `assets/` this
+// test gives the old value, with every line of code as it is now (run so, 2026-12).
+const KNOWN_SURVIVAL_HASH: u64 = 0x7FE4_9A5B_8EAB_F16D;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
