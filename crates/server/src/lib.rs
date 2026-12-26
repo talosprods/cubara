@@ -225,6 +225,9 @@ pub struct Server {
     /// (`docs/LIGHT.md` step 9): [`tick_furnaces`](Self::tick_furnaces) keeps
     /// a furnace's block to its fire. Empty until the blocks are known.
     lit_twins: Vec<(BlockId, BlockId)>,
+    /// How far from a log the leaves of each kind of tree hold. Empty until the blocks are
+    /// known.
+    pub(crate) leaf_reach: growth::LeafReach,
     pub blocks_registry: Option<Arc<BlockRegistry>>,
     pub terrain: Option<TerrainBlocks>,
     pub items: Option<ItemRegistry>,
@@ -637,6 +640,7 @@ impl Server {
             driven: std::collections::BTreeSet::new(),
             creative_wait: std::collections::BTreeMap::new(),
             lit_twins: Vec::new(),
+            leaf_reach: growth::LeafReach::default(),
         };
         // The local client is watching from the start. A `Server` with no view
         // would queue every effect into nothing, which is not a smaller server
@@ -683,6 +687,7 @@ impl Server {
                 .with_oak(&structures, &registry)
                 .with_ores(&assets::load_ore_registry(), &registry),
         );
+        self.leaf_reach = growth::LeafReach::new(&structures, &registry);
         self.lit_twins = ["cubara:furnace", "cubara:blast_furnace"]
             .into_iter()
             .filter_map(|plain| {
@@ -2236,6 +2241,21 @@ impl Server {
     /// told about, and will then fail for a reason that has nothing to do with
     /// what it was testing.
     pub fn set_block(&mut self, pos: [i32; 3], block: BlockId) -> ChunkCoord {
+        let (cc, old) = self.change_block(pos, block);
+        if let Some(old) = old {
+            self.ask_the_leaves(pos, old, block);
+        }
+        cc
+    }
+
+    /// [`set_block`](Self::set_block), and what stood there, but no leaf is asked whether it
+    /// still holds: for a leaf whose moment has come, on which none hangs that does
+    /// (`docs/SEASONS.md` §8.4).
+    pub(crate) fn change_block(
+        &mut self,
+        pos: [i32; 3],
+        block: BlockId,
+    ) -> (ChunkCoord, Option<BlockId>) {
         let old = self
             .terrain
             .map(|t| self.world.block_at(pos[0], pos[1], pos[2], t));
@@ -2253,7 +2273,7 @@ impl Server {
         if let Some(old) = old {
             self.after_edit(pos, old, block);
         }
-        cc
+        (cc, old)
     }
 
     /// Give the block at `pos` a furnace, and tell the client.

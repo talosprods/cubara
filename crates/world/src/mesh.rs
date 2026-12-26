@@ -2774,7 +2774,6 @@ mod tests {
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 2,
-                leaf_reach: 6,
             }),
             ..ground
         };

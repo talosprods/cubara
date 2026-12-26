@@ -382,13 +382,16 @@ At its moment:
 
 ### 8.4 Leaves without a trunk fall
 
-- When a log or a leaf is broken, one flood from the logs that are left says which leaves round it still hold: through leaves, at most 6 steps. Each of the others
+- When a log or a leaf is broken, one flood from the logs that are left says which leaves round it still hold: through leaves that hold, at most 6 steps. Each of the others
   gets a moment, 5 to 45 seconds later. Placing a log runs the same flood and takes names off the list.
+- **Only a leaf within its reach of the change is judged.** One further on never hung by it, and its own log may stand past what the flood looked at. In a wood, where crown
+  touches crown, giving that one a moment too made the trees that stand shed, one leaf after another, through the whole wood (found on the day the ten lands went on).
 - At its moment a leaf goes, with its chance of a sapling. Nothing else is asked then.
 - So a felled tree loses its crown in some forty seconds, in the same order on every machine, whether he waits for it or walks away.
 - **Leaves he placed himself stay for ever.** They are a block of their own, `cubara:oak_leaves_placed`, with the same look; the item names it (`places`). In a world from before
   this, every leaf that is an edit was placed by a player, so loading renames them.
-- A species with a wide crown names a longer reach in its file. A test holds every shipped tree together.
+- A species with a wide crown names a longer reach in its file, and its leaves hang by that one: 9 for an oak of the woods, 14 for a jungle tree. A test holds every shipped tree together.
+- **So in a closed wood part of a felled crown stays up**, where a neighbour's trunk is near enough to hold it.
 
 ## 9. Players, saves, commands
 

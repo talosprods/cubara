@@ -1990,7 +1990,6 @@ mod tests {
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 1,
-                leaf_reach: 6,
             }),
             ..dry
         };
@@ -2344,7 +2343,6 @@ mod tests {
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 4,
-                leaf_reach: 6,
             }),
             ores: OreSet::EMPTY,
             grass: BlockId(1),

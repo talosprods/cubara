@@ -3,15 +3,17 @@
 //! species grows on. And what else comes off when its block goes: a sapling,
 //! and a torch (`docs/LIGHT.md` §9.6).
 //!
-//! Everything here runs from one place, [`Server::after_edit`], which every
-//! block change passes through, and from one line of [`Server::tick_world`]. No
+//! Everything here runs from where a block changes ([`Server::set_block`]):
+//! [`Server::after_edit`] for what hangs on it, [`Server::ask_the_leaves`] for
+//! the leaves round it; and from one line of [`Server::tick_world`]. No
 //! block asks "am I held?" when its moment comes: the flood below decides when
 //! a block changes beside it, and the list ([`cubara_world::due::DueList`])
 //! carries the answer until then.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-
-use cubara_voxel::{BlockId, BlockRegistry, DropRule, FixedVec3, Wood, TORCH_FACES};
+use cubara_voxel::{
+    BlockId, BlockRegistry, DropRule, FixedVec3, StructureRegistry, Wood, DEFAULT_LEAF_REACH,
+    TORCH_FACES,
+};
 use cubara_world::due::What;
 
 use crate::{drop_centre, Server};
@@ -39,6 +41,76 @@ fn step(p: [i32; 3], d: [i32; 3]) -> [i32; 3] {
     [p[0] + d[0], p[1] + d[1], p[2] + d[2]]
 }
 
+/// **How many leaves from a log a leaf may hang and still hold** (`SEASONS.md` §8.4), by its
+/// block: what the file of its own kind of tree says. A jungle tree's crown is wider than a
+/// birch's, and one number for both would let the one shed while it stands.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LeafReach {
+    of: Vec<(BlockId, u32)>,
+    /// The longest of them.
+    most: u32,
+}
+
+impl LeafReach {
+    /// Of every kind of tree that grows: those of the woods, or the one oak of a land without.
+    pub(crate) fn new(structures: &StructureRegistry, registry: &BlockRegistry) -> Self {
+        let mut of = Vec::new();
+        let alone = structures.woods().is_none();
+        let alone = structures.get("cubara:oak").filter(|_| alone);
+        for def in structures.kinds().chain(alone) {
+            let grown = &def.canopy.block;
+            for name in [grown.clone(), format!("{grown}_placed")] {
+                of.extend(registry.id_of(&name).map(|block| (block, def.leaf_reach)));
+            }
+        }
+        let most = of.iter().map(|&(_, reach)| reach).max();
+        let most = most.unwrap_or(0).max(DEFAULT_LEAF_REACH);
+        Self { of, most }
+    }
+
+    fn get(&self, leaf: BlockId) -> u32 {
+        let own = self.of.iter().find(|(block, _)| *block == leaf);
+        own.map_or(DEFAULT_LEAF_REACH, |&(_, reach)| reach)
+    }
+}
+
+/// What a flood knows of one block.
+#[derive(Clone, Copy, Default)]
+struct Met {
+    /// What it is; `None` until somebody looked.
+    wood: Option<Wood>,
+    /// A leaf's own reach.
+    reach: u32,
+    /// How many leaves it is from the change, itself counted; 0 for one that is not joined
+    /// to it.
+    away: u32,
+    holds: bool,
+}
+
+/// The blocks round a change, each looked at once: a cube of them.
+struct Round {
+    first: [i32; 3],
+    side: i32,
+    met: Vec<Met>,
+}
+
+impl Round {
+    /// Those at most `far` from `pos` along each axis.
+    fn new(pos: [i32; 3], far: i32) -> Self {
+        let side = 2 * far + 1;
+        Self {
+            first: pos.map(|v| v - far),
+            side,
+            met: vec![Met::default(); (side * side * side) as usize],
+        }
+    }
+
+    fn at(&mut self, p: [i32; 3]) -> &mut Met {
+        let [x, y, z] = [0, 1, 2].map(|a| p[a] - self.first[a]);
+        &mut self.met[((y * self.side + z) * self.side + x) as usize]
+    }
+}
+
 /// The moment a leaf that lost its trunk at `now` goes.
 fn fall_moment(seed: u64, pos: [i32; 3], now: u64) -> u64 {
     let span = FALL_AFTER_MAX - FALL_AFTER_MIN + 1;
@@ -64,8 +136,8 @@ fn scatter(seed: u64, pos: [i32; 3], now: u64) -> u64 {
 }
 
 impl Server {
-    /// What a block change at `pos` (`old` to `new`) sets going. Called by
-    /// [`Server::set_block`], so a break, a placement and a fall all pass here.
+    /// What a block change at `pos` (`old` to `new`) sets going at once. Called by
+    /// [`Server::change_block`], so a break, a placement and a fall all pass here.
     pub(crate) fn after_edit(&mut self, pos: [i32; 3], old: BlockId, new: BlockId) {
         let Some(registry) = self.blocks_registry.clone() else {
             return;
@@ -97,6 +169,13 @@ impl Server {
                 }
             }
         }
+    }
+
+    /// Where a log or a leaf came or went, which of the leaves near it still hold.
+    pub(crate) fn ask_the_leaves(&mut self, pos: [i32; 3], old: BlockId, new: BlockId) {
+        let Some(registry) = self.blocks_registry.clone() else {
+            return;
+        };
         let touches_tree = |b: BlockId| registry.wood(b) != Wood::None;
         if touches_tree(old) || touches_tree(new) {
             self.reflood(pos, &registry);
@@ -131,59 +210,103 @@ impl Server {
     }
 
     /// One flood from the logs beside a change at `pos` says which of the
-    /// leaves near it still hold (`SEASONS.md` §8.4): a leaf holds when a path
-    /// of at most `leaf_reach` leaves joins it to a log. Each leaf that does
-    /// not gets a moment; each that does has its moment taken off.
+    /// leaves near it still hold (`SEASONS.md` §8.4): a leaf holds when leaves
+    /// that hold join it to a log, no more of them than its own kind's reach.
+    /// Each leaf that does not gets a moment; each that does has its moment
+    /// taken off.
+    ///
+    /// **Only a leaf within its reach of the change is judged**: one further on
+    /// never hung by what changed, and its own log may stand past what is
+    /// looked at here. In a wood, where crown touches crown, giving that one a
+    /// moment as well took leaves off the trees that stand, whose fall was a
+    /// change again, and so on through the whole wood.
     fn reflood(&mut self, pos: [i32; 3], registry: &BlockRegistry) {
         let Some(terrain) = self.terrain else {
             return;
         };
-        let reach = terrain
-            .oak
-            .map_or(cubara_voxel::DEFAULT_LEAF_REACH, |o| o.leaf_reach);
-        let now = self.sim.tick;
-        let wood_at =
-            |s: &Server, p: [i32; 3]| registry.wood(s.world.block_at(p[0], p[1], p[2], terrain));
-
-        // The crown that touches the change: every leaf joined to it by leaves,
-        // at most twice the reach away. Logs are found on its edge.
-        let mut crown: BTreeMap<[i32; 3], Wood> = BTreeMap::new();
-        let mut depth: VecDeque<([i32; 3], u32)> = VecDeque::new();
-        // The change itself, if it is a leaf now, and every leaf beside it.
-        for d in std::iter::once([0, 0, 0]).chain(NEIGHBOURS) {
-            let p = step(pos, d);
-            let w = wood_at(self, p);
-            if matches!(w, Wood::Leaves | Wood::PlacedLeaves) && crown.insert(p, w).is_none() {
-                depth.push_back((p, 1));
+        let most = self.leaf_reach.most;
+        // A leaf at its reach from the change may hang by a log its reach further on.
+        let far = 2 * most as i32 + 1;
+        let mut round = Round::new(pos, far);
+        let area = [-far, far].map(|by| [pos[0] + by, pos[2] + by]);
+        let land = self.world.worldgen().tiled(area[0], area[1]).remembering();
+        let (world, reach) = (&self.world, &self.leaf_reach);
+        let look = |p: [i32; 3]| {
+            let block = world.block_by(&land, p, terrain);
+            Met {
+                wood: Some(registry.wood(block)),
+                reach: reach.get(block),
+                ..Met::default()
             }
-        }
-        let mut sources: BTreeSet<[i32; 3]> = BTreeSet::new();
-        while let Some((p, n)) = depth.pop_front() {
-            for d in NEIGHBOURS {
-                let q = step(p, d);
-                match wood_at(self, q) {
-                    Wood::Log => {
-                        sources.insert(p);
-                    }
-                    w @ (Wood::Leaves | Wood::PlacedLeaves) => {
-                        if n < 2 * reach && crown.insert(q, w).is_none() {
-                            depth.push_back((q, n + 1));
-                        }
-                    }
-                    Wood::None => {}
+        };
+        let wood_at = |round: &mut Round, p: [i32; 3]| {
+            let met = round.at(p);
+            if met.wood.is_none() {
+                *met = look(p);
+            }
+            met.wood.unwrap_or_default()
+        };
+        // Whether `p` is a leaf nobody met yet; it is so many leaves away then.
+        let meets = |round: &mut Round, p: [i32; 3], away: u32| {
+            let leaf = matches!(wood_at(round, p), Wood::Leaves | Wood::PlacedLeaves);
+            let met = round.at(p);
+            let new = leaf && met.away == 0;
+            if new {
+                met.away = away;
+            }
+            new
+        };
+
+        // The leaves joined to the change by leaves, from it outward: the change itself, if
+        // it is a leaf now, and every leaf beside it. As far as one that is judged can hang.
+        let mut wave: Vec<[i32; 3]> = std::iter::once([0; 3])
+            .chain(NEIGHBOURS)
+            .map(|d| step(pos, d))
+            .filter(|&p| meets(&mut round, p, 1))
+            .collect();
+        let (mut crown, mut by_a_log) = (Vec::new(), Vec::new());
+        let (mut away, mut limit) = (1, most);
+        while !wave.is_empty() {
+            for &p in &wave {
+                let reach = round.at(p).reach;
+                if away <= reach {
+                    limit = limit.max(away + reach);
                 }
             }
+            let mut next = Vec::new();
+            for &p in &wave {
+                let mut holds = false;
+                for d in NEIGHBOURS {
+                    let q = step(p, d);
+                    if away < limit && meets(&mut round, q, away + 1) {
+                        next.push(q);
+                    }
+                    holds |= round.at(q).wood == Some(Wood::Log);
+                }
+                if holds {
+                    by_a_log.push(p);
+                }
+            }
+            crown.append(&mut wave);
+            wave = next;
+            away += 1;
         }
 
-        // From the logs outward, through the crown.
-        let mut held: BTreeSet<[i32; 3]> = sources.iter().copied().collect();
-        let mut wave: Vec<[i32; 3]> = sources.into_iter().collect();
-        for _ in 1..reach {
+        // From the logs outward, through the leaves that hold.
+        let mut wave = by_a_log;
+        for &p in &wave {
+            round.at(p).holds = true;
+        }
+        let mut from_a_log = 1;
+        while !wave.is_empty() {
+            from_a_log += 1;
             let mut next = Vec::new();
             for p in wave {
                 for d in NEIGHBOURS {
                     let q = step(p, d);
-                    if crown.contains_key(&q) && held.insert(q) {
+                    let met = round.at(q);
+                    if met.away > 0 && !met.holds && from_a_log <= met.reach {
+                        met.holds = true;
                         next.push(q);
                     }
                 }
@@ -191,21 +314,19 @@ impl Server {
             wave = next;
         }
 
+        let now = self.sim.tick;
         let world = std::sync::Arc::make_mut(&mut self.world);
-        let mut falling = Vec::new();
-        for (&p, &w) in &crown {
-            if w != Wood::Leaves {
+        for p in crown {
+            let leaf = *round.at(p);
+            if leaf.wood != Some(Wood::Leaves) {
                 continue; // a placed leaf holds nothing and falls never
             }
-            if held.contains(&p) {
+            if leaf.holds {
                 world.due_mut().remove(p);
-            } else if world.due().get(p).is_none() {
-                falling.push(p);
+            } else if leaf.away <= leaf.reach && world.due().get(p).is_none() {
+                let moment = fall_moment(world.seed(), p, now);
+                world.due_mut().insert(p, moment, What::Fall);
             }
-        }
-        for p in falling {
-            let moment = fall_moment(world.seed(), p, now);
-            world.due_mut().insert(p, moment, What::Fall);
         }
     }
 
@@ -230,7 +351,8 @@ impl Server {
                     if registry.wood(block) != Wood::Leaves {
                         continue;
                     }
-                    self.set_block(pos, BlockId::AIR);
+                    // Nothing that holds hangs on it, so no leaf is asked.
+                    self.change_block(pos, BlockId::AIR);
                     self.leave_what_it_leaves(block, pos, &registry);
                 }
             }
