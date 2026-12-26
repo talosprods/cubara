@@ -39,7 +39,7 @@ pub use angle::Angle;
 pub use aniso::{AnisoChunk, NodeChunk, NO_STAND, NO_WATER};
 pub use biome::{
     Biome, BiomeDef, BiomeError, BiomePoint, BiomeRegistry, SurfaceRules, SurfaceRulesDef,
-    MAX_BIOMES,
+    TreesDef, MAX_BIOMES,
 };
 pub use block::BlockId;
 pub use bounds::{
@@ -49,8 +49,8 @@ pub use bounds::{
 pub use connectivity::FaceLinks;
 pub use coord::ChunkCoord;
 pub use crowns::{
-    leaf_light, turned, under_a_roof, Crown, CrownBox, CrownDef, Crowns, Species, Stature, TreeLook,
-    CROWN_REACH, LEAF_SHADES, NEAR_BY, ROOF, UNDER_LEAVES, WIDE_BY,
+    leaf_light, turned, under_a_roof, Crown, CrownBox, CrownDef, Crowns, Species, Stature,
+    TreeLook, CROWN_REACH, LEAF_SHADES, NEAR_BY, ROOF, UNDER_LEAVES, WIDE_BY,
 };
 pub use face_light::{sky_share, CellLight, MeshLight};
 pub use fixed::{Fixed, FixedVec3, FRAC_BITS};

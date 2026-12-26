@@ -11,6 +11,7 @@ use crate::aggregate::Materials;
 use crate::anchor::{self, Anchor};
 use crate::arena::SlabAllocator;
 use crate::culling::{Aabb, Frustum};
+use crate::materials::Palette;
 use crate::render::far_bind_group_layout;
 use cubara_voxel::{BlockId, BlockRegistry, Face};
 use glam::Vec3;

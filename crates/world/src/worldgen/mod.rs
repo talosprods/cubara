@@ -4193,7 +4193,10 @@ impl WorldGen {
                     let land = ground.tops[i] - origin[1];
                     // The block the whole stored row would hold: by its highest row.
                     let end = origin[1] + land.div_euclid(v) * v + v - 1;
-                    (local(ground.tops[i]), rocks.blocks.of_a_stand(stand, end))
+                    (
+                        local(ground.tops[i]),
+                        rocks.blocks.of_a_stand(stand, self.wood(), end),
+                    )
                 }
                 None => (NO_STAND, BlockId::AIR),
             })
