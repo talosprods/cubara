@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use crate::crowns::{CrownDef, Crowns};
+use crate::crowns::{CrownDef, Crowns, Species};
 
 /// A canopy: which block, and how far it reaches from the trunk.
 #[derive(Debug, Clone, Deserialize)]
@@ -56,6 +56,16 @@ pub struct StructureDef {
     pub leaf_reach: u32,
 }
 
+impl StructureDef {
+    /// The kind of tree it is among those of a wood.
+    pub fn species(&self) -> Species<'_> {
+        Species {
+            width: self.trunk.width,
+            crowns: &self.canopy.crowns,
+        }
+    }
+}
+
 /// The oak of a wood (`docs/BIOMES.md` §7.5), until the biomes go on and every
 /// oak is this one.
 pub const FOREST_OAK: &str = "cubara:forest_oak";
@@ -74,6 +84,17 @@ pub struct TrunkDef {
     /// Inclusive `(min, max)`, resolved from the same hash that chose the
     /// tree's position — so a tree's size is as reproducible as its location.
     pub height: (i32, i32),
+    /// How wide it is, in blocks: two for a giant, whose trunk is four logs.
+    #[serde(default = "one_log")]
+    pub width: i32,
+    /// The block of its boughs and roots ([`CrownDef::boughs`]), which show bark on every
+    /// side. Absent: the trunk's.
+    #[serde(default)]
+    pub bough: Option<String>,
+}
+
+fn one_log() -> i32 {
+    1
 }
 
 #[derive(Debug)]
@@ -222,7 +243,7 @@ impl StructureRegistry {
     /// whoever draws "the oak" draws the one that grows there.
     pub fn in_a_wood(mut self) -> Self {
         let forest_oak = self.by_name.get(FOREST_OAK);
-        let crowns = forest_oak.and_then(|oak| Crowns::of(&oak.canopy.crowns));
+        let crowns = forest_oak.and_then(|oak| Crowns::of(&[oak.species()]));
         if let (Some(crowns), Some(mut oak)) = (crowns, self.by_name.remove(FOREST_OAK)) {
             oak.name = "cubara:oak".to_string();
             self.by_name.insert(oak.name.clone(), oak);

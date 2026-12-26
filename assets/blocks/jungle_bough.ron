@@ -1,0 +1,12 @@
+// A bough or a root of the tree: bark all round, where a log lies with its cut face up.
+// It gives the log.
+Material(
+    name:   "cubara:jungle_bough",
+    solid:  true,
+    faces:  All("jungle_log_side"),
+    shapes: [Full],
+    wood:   Log,
+    drops:  Item((item: "cubara:jungle_log", count: 1)),
+    hardness: Some(90),
+    tool: Some(Axe),
+)

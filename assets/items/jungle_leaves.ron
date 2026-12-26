@@ -1,0 +1,6 @@
+ItemDef(
+    name:       "cubara:jungle_leaves",
+    max_stack:  64,
+    durability: None,
+    places:     Some("cubara:jungle_leaves_placed"),
+)

@@ -12,18 +12,29 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
-/// How far a crown may reach from its trunk, in blocks.
-pub const CROWN_REACH: i32 = 7;
+use crate::TreePart;
+
+/// How far a crown may reach from its trunk, in blocks: a row of it is a bit a block in a
+/// `u32`.
+pub const CROWN_REACH: i32 = 11;
 /// The cells across the table of a crown's row.
 const ACROSS: usize = 2 * CROWN_REACH as usize + 1;
 /// The rows a crown may fill, from the topmost block of the trunk.
-const ROWS: std::ops::RangeInclusive<i32> = -12..=8;
+const ROWS: std::ops::RangeInclusive<i32> = -36..=14;
 /// How many shades of green the leaves of a wood have.
 pub const LEAF_SHADES: usize = 4;
 
 /// A bunch of leaves: its middle and its half widths `(x, y, z)`, in half blocks, the
 /// middle from that of the trunk's topmost block.
 pub type Bunch = ((i32, i32, i32), (i32, i32, i32));
+
+/// A bough: a line of logs from one block to another, both from the trunk's topmost block.
+/// It carries a bunch that hangs beside the trunk, so that no leaves float.
+pub type Bough = ((i32, i32, i32), (i32, i32, i32));
+
+/// A root: a pillar of logs beside the trunk's foot, `(x, z)` from the trunk, and how
+/// many blocks high from the ground the trunk stands on.
+pub type Root = (i32, i32, i32);
 
 /// The crowns of one form, as authored.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -39,6 +50,19 @@ pub struct CrownDef {
     /// or less here and there, so that few trees of a wood are quite alike.
     pub grains: Vec<u32>,
     pub bunches: Vec<Bunch>,
+    #[serde(default)]
+    pub boughs: Vec<Bough>,
+    #[serde(default)]
+    pub roots: Vec<Root>,
+}
+
+/// One kind of tree among those of a wood: how wide its trunk is, and its crowns.
+#[derive(Debug, Clone, Copy)]
+pub struct Species<'a> {
+    /// The trunk's width in blocks, one or two. The trunk fills `0..width` both ways, and a
+    /// crown's middle is the trunk's.
+    pub width: i32,
+    pub crowns: &'a [CrownDef],
 }
 
 /// Which of a wood's trees one is: its crown, how it is turned and how green it is.
@@ -55,8 +79,12 @@ pub struct TreeLook {
 /// One crown, grown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Crown {
-    /// Which of the forms it is one of, by the order of the file.
+    /// Which of the kinds of tree it is one of, by the order they were given in.
+    kind: u8,
+    /// Which of the forms it is one of, by the order of the files.
     form: u8,
+    /// How wide its trunk is.
+    width: i32,
     /// How many trees in 100 have its form, and in 100,000 this crown.
     share: u32,
     own_share: u32,
@@ -66,12 +94,21 @@ pub struct Crown {
     reach: i32,
     /// Per quarter turn, row and `z`: the leaves along `x`, a bit each, from
     /// `-CROWN_REACH` on.
-    leaves: [Vec<[u16; ACROSS]>; 4],
+    leaves: [Vec<Row>; 4],
+    /// The rows with boughs, lowest and highest, and the boughs as the leaves are kept; none
+    /// for most trees.
+    bough_rows: (i32, i32),
+    boughs: [Vec<Row>; 4],
+    /// Per quarter turn the roots.
+    roots: [Vec<Root>; 4],
     /// The mean of its columns' highest leaves, from the trunk's topmost block.
     mean_top: i32,
 }
 
-/// The crowns of a wood, in the order of its file.
+/// A row of a crown's table: per `z` a bit for each `x`.
+type Row = [u32; ACROSS];
+
+/// The crowns of a wood, kind by kind, in the order of their files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Crowns(Vec<Crown>);
 
@@ -133,48 +170,127 @@ fn scatter(grain: u32, cell: [i32; 3]) -> u32 {
     h ^ (h >> 16)
 }
 
-/// The leaves of a crown, from the trunk's topmost block; the trunk's own column up to
-/// there is not one of them.
-fn grown(def: &CrownDef, grain: u32) -> BTreeSet<[i32; 3]> {
-    let is_log = |[x, y, z]: [i32; 3]| x == 0 && z == 0 && y <= 0;
-    let across = -CROWN_REACH..=CROWN_REACH;
-    let cells: Vec<[i32; 3]> = ROWS
-        .flat_map(|y| across.clone().map(move |z| (y, z)))
-        .flat_map(|(y, z)| across.clone().map(move |x| [x, y, z]))
-        .collect();
+/// The cells of a bough, face to face: each step along the axis that lags most behind,
+/// up before out, so that no light falls between two of its logs.
+fn bough_cells((from, to): Bough) -> Vec<[i32; 3]> {
+    let (from, to): ([i32; 3], [i32; 3]) = (from.into(), to.into());
+    let far: [i32; 3] = std::array::from_fn(|a| (to[a] - from[a]).abs());
+    let (mut at, mut gone) = (from, [0; 3]);
+    let mut cells = vec![at];
+    for _ in 0..far.iter().sum::<i32>() {
+        let left = [1, 0, 2].into_iter().filter(|&a| gone[a] < far[a]);
+        let lags = |a: usize, b: usize| (2 * gone[a] + 1) * far[b] < (2 * gone[b] + 1) * far[a];
+        let Some(axis) = left.reduce(|best, a| if lags(a, best) { a } else { best }) else {
+            break;
+        };
+        at[axis] += (to[axis] - from[axis]).signum();
+        gone[axis] += 1;
+        cells.push(at);
+    }
+    cells
+}
+
+/// The logs beside the trunk that hold the crown's bunches, from its topmost block.
+fn boughs_of(def: &CrownDef, width: i32) -> BTreeSet<[i32; 3]> {
+    let cells = def.boughs.iter().flat_map(|&bough| bough_cells(bough));
+    cells.filter(|&cell| !is_trunk(cell, width)).collect()
+}
+
+/// Whether a cell is of the trunk, from its topmost block down.
+fn is_trunk([x, y, z]: [i32; 3], width: i32) -> bool {
+    (0..width).contains(&x) && (0..width).contains(&z) && y <= 0
+}
+
+/// A mark for every cell of a crown's table.
+struct Marks(Vec<bool>);
+
+impl Marks {
+    fn none() -> Self {
+        Self(vec![false; ROWS.count() * ACROSS * ACROSS])
+    }
+
+    fn place([x, y, z]: [i32; 3]) -> Option<usize> {
+        let across = |v: i32| {
+            let v = usize::try_from(v + CROWN_REACH).ok()?;
+            (v < ACROSS).then_some(v)
+        };
+        let row = ROWS.contains(&y).then(|| (y - ROWS.start()) as usize)?;
+        Some((row * ACROSS + across(z)?) * ACROSS + across(x)?)
+    }
+
+    fn has(&self, cell: [i32; 3]) -> bool {
+        Self::place(cell).is_some_and(|k| self.0[k])
+    }
+
+    fn set(&mut self, cell: [i32; 3], to: bool) {
+        if let Some(k) = Self::place(cell) {
+            self.0[k] = to;
+        }
+    }
+}
+
+/// The leaves of a crown, from the trunk's topmost block (of a wide trunk the one with the
+/// lowest `x` and `z`); the logs are not among them.
+fn grown(def: &CrownDef, grain: u32, width: i32) -> BTreeSet<[i32; 3]> {
+    let boughs = boughs_of(def, width);
+    let is_log = |cell: [i32; 3]| is_trunk(cell, width) || boughs.contains(&cell);
     let strays = |cell: [i32; 3]| {
         let ragged = def.ragged as i32;
         // By cells of two blocks: tufts, and not crumbs.
         let tuft = cell.map(|v| v >> 1);
         (scatter(grain, tuft) % (2 * def.ragged + 1)) as i32 - ragged
     };
-    let within = |cell: [i32; 3], &((cx, cy, cz), (rx, ry, rz)): &Bunch| {
-        let part = |v: i32, c: i32, r: i32| (2 * v - c).pow(2) * 4096 / (r * r);
-        let [x, y, z] = cell;
-        part(x, cx, rx) + part(y, cy, ry) + part(z, cz, rz) <= 4096 + strays(cell)
+    let middle = width - 1;
+    let across = -CROWN_REACH..=CROWN_REACH;
+    let mut leaves = Marks::none();
+    // The bunches are small in the table: each is looked for where it can be, a block round
+    // it for what strays.
+    let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+    for &((cx, cy, cz), (rx, ry, rz)) in &def.bunches {
+        let (c, r) = ([cx + middle, cy, cz + middle], [rx, ry, rz]);
+        let span = |a: usize| {
+            let table = if a == 1 { ROWS } else { across.clone() };
+            let from = (c[a] - r[a] - 3).div_euclid(2).max(*table.start());
+            from..=((c[a] + r[a] + 3).div_euclid(2) + 1).min(*table.end())
+        };
+        for a in 0..3 {
+            lo[a] = lo[a].min(*span(a).start() - 1);
+            hi[a] = hi[a].max(*span(a).end() + 1);
+        }
+        let part = |v: i32, a: usize| (2 * v - c[a]).pow(2) * 4096 / (r[a] * r[a]);
+        for (y, z) in span(1).flat_map(|y| span(2).map(move |z| (y, z))) {
+            for x in span(0) {
+                if part(x, 0) + part(y, 1) + part(z, 2) <= 4096 + strays([x, y, z]) {
+                    leaves.set([x, y, z], true);
+                }
+            }
+        }
+    }
+    let cells = || {
+        let rows = (lo[1]..=hi[1]).flat_map(|y| (lo[2]..=hi[2]).map(move |z| (y, z)));
+        rows.flat_map(|(y, z)| (lo[0]..=hi[0]).map(move |x| [x, y, z]))
+            .filter(|&cell| Marks::place(cell).is_some())
     };
-    let is_leaf = |&cell: &[i32; 3]| def.bunches.iter().any(|bunch| within(cell, bunch));
-    let mut leaves: BTreeSet<[i32; 3]> = cells.iter().copied().filter(is_leaf).collect();
     let beside = |[x, y, z]: [i32; 3]| BESIDE.map(|[a, b, c]| [x + a, y + b, z + c]);
-    let full = |leaves: &BTreeSet<[i32; 3]>, cell| {
+    let full = |leaves: &Marks, cell| {
         let near = beside(cell).into_iter();
-        near.filter(|&n| leaves.contains(&n) || is_log(n)).count()
+        near.filter(|&n| leaves.has(n) || is_log(n)).count()
     };
     for _ in 0..2 {
-        let loose = |&&cell: &&[i32; 3]| full(&leaves, cell) < 2;
-        let loose: Vec<_> = leaves.iter().filter(loose).copied().collect();
-        leaves.retain(|cell| !loose.contains(cell));
-        let hole = |&&cell: &&[i32; 3]| !leaves.contains(&cell) && full(&leaves, cell) >= 5;
-        let holes: Vec<_> = cells.iter().filter(hole).copied().collect();
-        leaves.extend(holes);
+        let loose = |&cell: &[i32; 3]| leaves.has(cell) && full(&leaves, cell) < 2;
+        let loose: Vec<_> = cells().filter(loose).collect();
+        loose.into_iter().for_each(|cell| leaves.set(cell, false));
+        let hole = |&cell: &[i32; 3]| !leaves.has(cell) && full(&leaves, cell) >= 5;
+        let holes: Vec<_> = cells().filter(hole).collect();
+        holes.into_iter().for_each(|cell| leaves.set(cell, true));
     }
-    leaves.retain(|&cell| !is_log(cell));
     // What hangs together with the trunk.
     let mut held = BTreeSet::new();
-    let mut edge: Vec<[i32; 3]> = ROWS.map(|y| [0, y, 0]).filter(|&c| is_log(c)).collect();
+    let trunk = ROWS.flat_map(|y| (0..width).flat_map(move |x| (0..width).map(move |z| [x, y, z])));
+    let mut edge: Vec<[i32; 3]> = trunk.filter(|&c| is_log(c)).chain(boughs.clone()).collect();
     while let Some(cell) = edge.pop() {
         for next in beside(cell) {
-            if leaves.contains(&next) && held.insert(next) {
+            if leaves.has(next) && !is_log(next) && held.insert(next) {
                 edge.push(next);
             }
         }
@@ -182,27 +298,44 @@ fn grown(def: &CrownDef, grain: u32) -> BTreeSet<[i32; 3]> {
     held
 }
 
-/// `(x, z)` after `turn` quarter turns about the trunk: as the renderer turns a model.
-pub fn turned([x, z]: [i32; 2], turn: u8) -> [i32; 2] {
-    (0..turn & 3).fold([x, z], |[x, z], _| [-z, x])
+/// `(x, z)` after `turn` quarter turns about the middle of a trunk so wide: as the renderer
+/// turns a model.
+pub fn turned([x, z]: [i32; 2], turn: u8, width: i32) -> [i32; 2] {
+    (0..turn & 3).fold([x, z], |[x, z], _| [width - 1 - z, x])
+}
+
+/// Cells as a table, per quarter turn, and its lowest and highest row.
+fn table(cells: &BTreeSet<[i32; 3]>, width: i32) -> ([Vec<Row>; 4], (i32, i32)) {
+    let low = cells.iter().map(|c| c[1]).min().unwrap_or(0);
+    let high = cells.iter().map(|c| c[1]).max().unwrap_or(-1);
+    let tables = std::array::from_fn(|turn| {
+        let mut rows = vec![[0u32; ACROSS]; (high - low + 1) as usize];
+        for &[x, y, z] in cells {
+            let [x, z] = turned([x, z], turn as u8, width);
+            rows[(y - low) as usize][(z + CROWN_REACH) as usize] |= 1 << (x + CROWN_REACH);
+        }
+        rows
+    });
+    (tables, (low, high))
 }
 
 impl Crown {
     /// The crown of the form `def` that strays as its `n`th grain says; `None` for one
     /// without a leaf.
-    fn of(form: usize, def: &CrownDef, n: usize) -> Option<Self> {
-        let cells = grown(def, def.grains[n]);
-        let low = cells.iter().map(|c| c[1]).min()?;
-        let high = cells.iter().map(|c| c[1]).max()?;
-        let reach = cells.iter().map(|c| c[0].abs().max(c[2].abs())).max()?;
-        let leaves = std::array::from_fn(|turn| {
-            let mut rows = vec![[0u16; ACROSS]; (high - low + 1) as usize];
-            for &[x, y, z] in &cells {
-                let [x, z] = turned([x, z], turn as u8);
-                rows[(y - low) as usize][(z + CROWN_REACH) as usize] |= 1 << (x + CROWN_REACH);
-            }
-            rows
-        });
+    fn of([kind, form]: [usize; 2], width: i32, def: &CrownDef, n: usize) -> Option<Self> {
+        let cells = grown(def, def.grains[n], width);
+        cells.first()?;
+        let boughs = boughs_of(def, width);
+        let foot = def.roots.iter().map(|&(x, z, _)| [x, 0, z]);
+        // The furthest of its blocks, whichever way it is turned: a wide trunk's middle is
+        // not on a block.
+        let all = cells.iter().chain(&boughs).copied().chain(foot);
+        let reach = all
+            .flat_map(|[x, _, z]| [x, z, width - 1 - x, width - 1 - z])
+            .map(i32::abs)
+            .max()?;
+        let (leaves, rows) = table(&cells, width);
+        let (boughs, bough_rows) = table(&boughs, width);
         let mut tops = std::collections::BTreeMap::new();
         for &[x, y, z] in &cells {
             let top = tops.entry([x, z]).or_insert(y);
@@ -211,16 +344,107 @@ impl Crown {
         let (sum, columns) = (tops.values().sum::<i32>(), tops.len() as i32);
         // The parts of a form's share are all of it.
         let up_to = |n: usize| def.share * 1000 * n as u32 / def.grains.len() as u32;
+        let roots = std::array::from_fn(|turn| {
+            let roots = def.roots.iter().map(|&(x, z, high)| {
+                let [x, z] = turned([x, z], turn as u8, width);
+                (x, z, high)
+            });
+            roots.collect()
+        });
         Some(Self {
+            kind: kind as u8,
             form: form as u8,
+            width,
             share: def.share,
             own_share: up_to(n + 1) - up_to(n),
             trunk: def.trunk,
-            rows: (low, high),
+            rows,
             reach,
             leaves,
+            bough_rows,
+            boughs,
+            roots,
             mean_top: (2 * sum + columns).div_euclid(2 * columns),
         })
+    }
+
+    /// Which of the kinds of tree it is one of.
+    pub fn kind(&self) -> usize {
+        self.kind as usize
+    }
+
+    /// How wide its trunk is, in blocks: it fills `0..width` both ways from where the tree
+    /// stands.
+    pub fn width(&self) -> i32 {
+        self.width
+    }
+
+    /// The rows with boughs, lowest and highest, from the trunk's topmost block: an empty
+    /// range where it has none.
+    pub fn bough_rows(&self) -> (i32, i32) {
+        self.bough_rows
+    }
+
+    /// The boughs of a row, as [`leaves`](Self::leaves) gives the leaves.
+    pub fn boughs(&self, turn: u8, dy: i32, dz: i32) -> u32 {
+        Self::bits(
+            &self.boughs[(turn & 3) as usize],
+            dy - self.bough_rows.0,
+            dz,
+        )
+    }
+
+    /// The roots at its trunk's foot.
+    pub fn roots(&self, turn: u8) -> &[Root] {
+        &self.roots[(turn & 3) as usize]
+    }
+
+    /// The highest of its blocks, from the trunk's topmost.
+    pub fn highest(&self) -> i32 {
+        self.rows.1.max(self.bough_rows.1)
+    }
+
+    /// **Every block of a tree** with this crown, turned so, on a trunk `height` high: from
+    /// the lowest block of its trunk, logs before leaves.
+    pub fn parts(&self, turn: u8, height: i32) -> Vec<([i32; 3], TreePart)> {
+        let wide = 0..self.width;
+        let trunk = wide
+            .clone()
+            .flat_map(|x| wide.clone().map(move |z| (x, z, height, TreePart::Trunk)));
+        let roots = self.roots(turn).iter();
+        let pillars = trunk.chain(roots.map(|&(x, z, high)| (x, z, high, TreePart::Bough)));
+        let logs = pillars.flat_map(|(x, z, high, part)| (0..high).map(move |y| ([x, y, z], part)));
+        let hung = |rows: (i32, i32), row: &dyn Fn(i32, i32) -> u32, part| {
+            let mut out = Vec::new();
+            for (dy, dz) in
+                (rows.0..=rows.1).flat_map(|y| (-CROWN_REACH..=CROWN_REACH).map(move |z| (y, z)))
+            {
+                let mut left = row(dy, dz);
+                while left != 0 {
+                    let x = left.trailing_zeros() as i32 - CROWN_REACH;
+                    left &= left - 1;
+                    out.push(([x, height - 1 + dy, dz], part));
+                }
+            }
+            out
+        };
+        let boughs = hung(
+            self.bough_rows,
+            &|dy, dz| self.boughs(turn, dy, dz),
+            TreePart::Bough,
+        );
+        let leaves = hung(
+            self.rows,
+            &|dy, dz| self.leaves(turn, dy, dz),
+            TreePart::Canopy,
+        );
+        logs.chain(boughs).chain(leaves).collect()
+    }
+
+    fn bits(rows: &[Row], row: i32, dz: i32) -> u32 {
+        let row = usize::try_from(row).ok().and_then(|row| rows.get(row));
+        let z = usize::try_from(dz + CROWN_REACH).unwrap_or(ACROSS);
+        row.and_then(|row| row.get(z)).copied().unwrap_or(0)
     }
 
     /// How many trees in 100 have its form ([`CrownDef::share`]).
@@ -251,12 +475,8 @@ impl Crown {
 
     /// The leaves of the row `dy` from the trunk's topmost block and `dz` from the
     /// trunk, along `x`: a bit each, the lowest [`CROWN_REACH`] blocks before the trunk.
-    pub fn leaves(&self, turn: u8, dy: i32, dz: i32) -> u16 {
-        let row = usize::try_from(dy - self.rows.0)
-            .ok()
-            .and_then(|row| self.leaves[(turn & 3) as usize].get(row));
-        let z = usize::try_from(dz + CROWN_REACH).unwrap_or(ACROSS);
-        row.and_then(|row| row.get(z)).copied().unwrap_or(0)
+    pub fn leaves(&self, turn: u8, dy: i32, dz: i32) -> u32 {
+        Self::bits(&self.leaves[(turn & 3) as usize], dy - self.rows.0, dz)
     }
 
     /// Whether a cell is under a roof of its leaves ([`ROOF`]), from the trunk's topmost
@@ -381,13 +601,12 @@ impl Crown {
         let corner = [-self.reach, low, -self.reach];
         let across = 2 * self.reach as usize + 1;
         let [nx, ny, nz] = [across, (high - low + 1) as usize, across];
-        let worth = |cell: [i32; 3]| {
-            let is_log = cell[0] == 0 && cell[2] == 0 && cell[1] <= 0;
-            match is_log || taken.iter().any(|b| b.holds(cell)) {
-                true => 0,
-                false if self.is_leaf(0, cell) => 1,
-                false => -1,
-            }
+        let worth = |cell: [i32; 3]| match is_trunk(cell, self.width)
+            || taken.iter().any(|b| b.holds(cell))
+        {
+            true => 0,
+            false if self.is_leaf(0, cell) => 1,
+            false => -1,
         };
         // What the box from the corner up to each cell is worth.
         let at = |x: usize, y: usize, z: usize| (x * (ny + 1) + y) * (nz + 1) + z;
@@ -402,7 +621,13 @@ impl Crown {
             }
         }
         let mut best = (0, [[0; 3]; 2]);
-        let spans = |n: usize| (0..n).flat_map(move |a| (a + 1..=n).map(move |b| (a, b)));
+        // A large crown is looked through two blocks at a time: each side twice as many
+        // cells is four times as many boxes, and it is drawn from as far.
+        let step = if nx * ny > 250 { 2 } else { 1 };
+        let ends = move |n: usize| (0..n).step_by(step).chain([n]);
+        let spans = |n: usize| {
+            ends(n).flat_map(move |a| ends(n).filter(move |&b| b > a).map(move |b| (a, b)))
+        };
         for ((x0, x1), (y0, y1)) in spans(nx).flat_map(|x| spans(ny).map(move |y| (x, y))) {
             let up_to = |z: usize| {
                 sums[at(x1, y1, z)] - sums[at(x0, y1, z)] - sums[at(x1, y0, z)]
@@ -436,12 +661,16 @@ impl Add for [i32; 3] {
 }
 
 impl Crowns {
-    /// The crowns of a structure's file; `None` where it has none, or one that grows
-    /// nothing.
-    pub fn of(defs: &[CrownDef]) -> Option<Self> {
-        let each = defs.iter().enumerate().flat_map(|(form, def)| {
+    /// The crowns of these kinds of tree, a number each in this order; `None` where there
+    /// are none, or one that grows nothing.
+    pub fn of(species: &[Species]) -> Option<Self> {
+        let each = species.iter().enumerate().flat_map(|(kind, of)| {
+            let defs = of.crowns.iter();
+            defs.map(move |def| (kind, of.width, def))
+        });
+        let each = each.enumerate().flat_map(|(form, (kind, width, def))| {
             let grains = 0..def.grains.len();
-            grains.map(move |n| Crown::of(form, def, n))
+            grains.map(move |n| Crown::of([kind, form], width, def, n))
         });
         let crowns: Option<Vec<Crown>> = each.collect();
         crowns.filter(|crowns| !crowns.is_empty()).map(Self)
@@ -531,12 +760,19 @@ mod tests {
         oak.expect("the oak of a wood").canopy.crowns.clone()
     }
 
+    fn oaks(defs: &[CrownDef]) -> Option<Crowns> {
+        Crowns::of(&[Species {
+            width: 1,
+            crowns: defs,
+        }])
+    }
+
     /// Every crown of the file, and the leaves it is grown of.
     fn shipped_crowns() -> Vec<(Crown, BTreeSet<[i32; 3]>)> {
-        let crowns = Crowns::of(&shipped()).expect("crowns");
+        let crowns = oaks(&shipped()).expect("crowns");
         let grains = shipped().into_iter().flat_map(|def| {
             let grains = def.grains.clone();
-            grains.into_iter().map(move |grain| grown(&def, grain))
+            grains.into_iter().map(move |grain| grown(&def, grain, 1))
         });
         crowns.0.into_iter().zip(grains).collect()
     }
@@ -551,23 +787,23 @@ mod tests {
         for (k, (crown, _)) in crowns.iter().enumerate() {
             let def = &defs[crown.form as usize];
             let (low, high) = crown.rows();
-            let row = |dy: i32| -> Vec<u16> {
+            let row = |dy: i32| -> Vec<u32> {
                 let z = -CROWN_REACH..=CROWN_REACH;
                 z.map(|dz| crown.leaves(0, dy, dz)).collect()
             };
-            let count = |row: &[u16]| row.iter().map(|z| z.count_ones()).sum::<u32>();
+            let count = |row: &[u32]| row.iter().map(|z| z.count_ones()).sum::<u32>();
             for dy in low..high {
                 assert_ne!(row(dy), row(dy + 1), "crown {k}: rows {dy} and the next");
             }
             assert!(count(&row(high)) <= 17, "crown {k} ends in a table");
             for dy in low..=high {
-                let open: Vec<u16> = row(dy)
+                let open: Vec<u32> = row(dy)
                     .iter()
                     .zip(row(dy + 1))
                     .map(|(leaf, over)| leaf & !over)
                     .collect();
-                let lid = |z: &[u16]| {
-                    let all = z.iter().fold(u16::MAX, |all, z| all & z);
+                let lid = |z: &[u32]| {
+                    let all = z.iter().fold(u32::MAX, |all, z| all & z);
                     all & all >> 1 & all >> 2 & all >> 3 != 0
                 };
                 assert!(
@@ -602,11 +838,11 @@ mod tests {
                 ragged: 0,
                 ..def.clone()
             };
-            let round = grown(&round, 0);
+            let round = grown(&round, 0, 1);
             let inside = |c: [i32; 3]| round.contains(&c) || (c[0], c[2]) == (0, 0) && c[1] <= 0;
             let mut seen = BTreeSet::new();
             for &grain in &def.grains {
-                let own = grown(def, grain);
+                let own = grown(def, grain, 1);
                 for &leaf in own.difference(&round) {
                     let near = beside(leaf).any(inside);
                     assert!(near, "form {k}, grain {grain}: a leaf far out at {leaf:?}");
@@ -653,7 +889,7 @@ mod tests {
                 let all: u32 = (low..=high).map(bits).sum();
                 assert_eq!(all as usize, cells.len());
                 for &[x, y, z] in &cells {
-                    let [tx, tz] = turned([x, z], turn);
+                    let [tx, tz] = turned([x, z], turn, 1);
                     assert!(
                         crown.is_leaf(turn, [tx, y, tz]),
                         "{x} {y} {z} turned {turn}"
@@ -661,8 +897,8 @@ mod tests {
                 }
             }
         }
-        assert_eq!(turned([2, 1], 1), [-1, 2]);
-        assert_eq!(turned([2, 1], 4), [2, 1]);
+        assert_eq!(turned([2, 1], 1, 1), [-1, 2]);
+        assert_eq!(turned([2, 1], 4, 1), [2, 1]);
     }
 
     /// Under a roof of leaves it is as light everywhere, but in a cave's mouth; leaves have
@@ -690,7 +926,7 @@ mod tests {
     /// **A few boxes are the crown from afar**: as many as its outline asks, and few.
     #[test]
     fn a_few_boxes_have_the_outline_of_the_crown() {
-        let crowns = Crowns::of(&shipped()).expect("crowns");
+        let crowns = oaks(&shipped()).expect("crowns");
         let (mut faces, mut trees) = ([0; 2], 0);
         for (k, crown) in crowns.forms().enumerate() {
             for (i, off_by) in [NEAR_BY, WIDE_BY].into_iter().enumerate() {
@@ -732,7 +968,7 @@ mod tests {
     /// and at its edge the large ones are not.
     #[test]
     fn the_large_ones_stand_in_the_heart_of_a_wood() {
-        let (defs, crowns) = (shipped(), Crowns::of(&shipped()).expect("crowns"));
+        let (defs, crowns) = (shipped(), oaks(&shipped()).expect("crowns"));
         let count = |thick: u32| {
             let mut n = vec![0u32; defs.len()];
             for crown in (0..1000).map(|draw| crowns.drawn(draw, thick)) {

@@ -1,0 +1,5 @@
+ItemDef(
+    name:       "cubara:acacia_sapling",
+    max_stack:  64,
+    durability: None,
+)

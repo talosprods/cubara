@@ -452,7 +452,7 @@ fn oak_triangles(registry: &BlockRegistry, blocks: TerrainBlocks, height: i32) -
     let tree = AnisoChunk::from_fn(dims, [1; 3], |x, y, z| {
         let [x, y, z] = [x as i32 + min[0], y as i32 + min[1], z as i32 + min[2]];
         match cubara_voxel::tree_part_at(x.abs(), z.abs(), y, height, oak.canopy_radius) {
-            Some(TreePart::Trunk) => oak.log,
+            Some(TreePart::Trunk | TreePart::Bough) => oak.log,
             Some(TreePart::Canopy) => oak.leaves,
             None => BlockId::AIR,
         }

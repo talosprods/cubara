@@ -1,0 +1,6 @@
+ItemDef(
+    name:       "cubara:giant_leaves",
+    max_stack:  64,
+    durability: None,
+    places:     Some("cubara:giant_leaves_placed"),
+)

@@ -1,0 +1,6 @@
+ItemDef(
+    name:       "cubara:jungle_log",
+    max_stack:  64,
+    durability: None,
+    burn_ticks: Some(800),
+)

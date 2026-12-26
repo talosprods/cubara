@@ -485,7 +485,7 @@ impl WorldGen {
     ) -> Option<BlockId> {
         if let Some(canopy) = &trees.canopy {
             return match canopy.part([x, y, z])? {
-                cubara_voxel::TreePart::Trunk => Some(oak.log),
+                cubara_voxel::TreePart::Trunk | cubara_voxel::TreePart::Bough => Some(oak.log),
                 cubara_voxel::TreePart::Canopy => {
                     (!self.keeps_its_ground([x, y, z])).then_some(oak.leaves)
                 }
@@ -495,7 +495,9 @@ impl WorldGen {
         for t in trees.iter() {
             let (dx, dz, dy) = ((x - t.x).abs(), (z - t.z).abs(), y - t.base);
             match cubara_voxel::tree_part_at(dx, dz, dy, t.height, t.canopy_radius) {
-                Some(cubara_voxel::TreePart::Trunk) => return Some(oak.log),
+                Some(cubara_voxel::TreePart::Trunk | cubara_voxel::TreePart::Bough) => {
+                    return Some(oak.log)
+                }
                 Some(cubara_voxel::TreePart::Canopy) => leaves = true,
                 None => {}
             }

@@ -65,7 +65,7 @@ impl Rig {
                     let part = tree_part_at(dx.abs(), dz.abs(), dy, height, radius);
                     let p = [base[0] + dx, base[1] + dy, base[2] + dz];
                     match part {
-                        Some(TreePart::Trunk) => out.push((p, true)),
+                        Some(TreePart::Trunk | TreePart::Bough) => out.push((p, true)),
                         Some(TreePart::Canopy) => out.push((p, false)),
                         None => {}
                     }

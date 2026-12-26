@@ -1,0 +1,9 @@
+Material(
+    name:   "cubara:spruce_log",
+    solid:  true,
+    faces:  Sided(top: "spruce_log_top", side: "spruce_log_side", bottom: "spruce_log_top"),
+    shapes: [Full],
+    wood:   Log,
+    hardness: Some(90),
+    tool: Some(Axe),
+)

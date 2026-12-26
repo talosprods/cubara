@@ -1,0 +1,55 @@
+// The acacia (docs/BIOMES.md 7.5): flat plates of leaves on a trunk that forks. How a crown is written down:
+// forest_oak.ron. A row of leaves that is to hang free, or a tip, is written two blocks
+// longer than it grows. PROVISIONAL.
+Structure(
+    name:     "cubara:acacia",
+    trunk:    (block: "cubara:acacia_log", height: (6, 11), bough: "cubara:acacia_bough"),
+    canopy:   (
+        block: "cubara:acacia_leaves",
+        radius: 10,
+        crowns: [
+            (
+                share: 40, trunk: (6, 7), ragged: 350, grains: [31, 77, 250],
+                bunches: [
+                    ((5, 8, 2), (12, 2, 11)),
+                    ((4, 10, 2), (7, 1, 6)),
+                    ((-8, 4, -3), (8, 2, 7)),
+                ],
+                boughs: [
+                    ((0, 0, 0), (3, 3, 1)),
+                    ((0, -1, 0), (-3, 1, -1)),
+                ],
+            ),
+            (
+                share: 40, trunk: (7, 9), ragged: 350, grains: [38, 84, 257],
+                bunches: [
+                    ((-6, 10, 2), (14, 2, 12)),
+                    ((-6, 12, 2), (9, 1, 8)),
+                    ((9, 4, -4), (10, 2, 9)),
+                ],
+                boughs: [
+                    ((0, 0, 0), (-4, 4, 1)),
+                    ((0, -2, 0), (4, 1, -2)),
+                ],
+            ),
+            (
+                share: 20, trunk: (9, 11), ragged: 350, grains: [45, 91, 264],
+                bunches: [
+                    ((4, 12, 4), (15, 2, 14)),
+                    ((4, 14, 4), (10, 1, 9)),
+                    ((-11, 4, -2), (9, 2, 9)),
+                    ((5, 4, -11), (9, 2, 8)),
+                ],
+                boughs: [
+                    ((0, 0, 0), (3, 5, 2)),
+                    ((0, -2, 0), (-5, 1, -1)),
+                    ((0, -1, 0), (2, 1, -5)),
+                ],
+            ),
+        ],
+    ),
+    grows_on: "cubara:grass",
+    density:  12,
+    // The furthest leaf of the widest crown is 12 leaves from a log.
+    leaf_reach: 13,
+)

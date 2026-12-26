@@ -1,0 +1,9 @@
+Material(
+    name:   "cubara:jungle_log",
+    solid:  true,
+    faces:  Sided(top: "jungle_log_top", side: "jungle_log_side", bottom: "jungle_log_top"),
+    shapes: [Full],
+    wood:   Log,
+    hardness: Some(90),
+    tool: Some(Axe),
+)

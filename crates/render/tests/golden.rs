@@ -9841,3 +9841,76 @@ fn a_wood_from_a_hill() {
     let frame = wooded.seen(shot, &rings, 4000.0);
     assert_frame_golden("wood_from_a_hill", frame);
 }
+
+/// **The six trees** (`docs/BIOMES.md` §7.5) beside each other on a lawn by day: the oak of
+/// a wood, birch, spruce, acacia, jungle tree and giant, of each the largest crown at the
+/// back and a smaller one before it. Each is known by its outline, its bark and its green,
+/// and nothing of a crown floats.
+#[test]
+fn six_trees() {
+    const LAWN: i32 = 60;
+    let registry = real_registry();
+    let id = |n: &str| registry.id_of(n).unwrap_or_else(|| panic!("no block {n}"));
+    let mut world = old_land();
+    for (x, z) in (-80..=80).flat_map(|x| (-24..=72).map(move |z| (x, z))) {
+        world.set_block(x, LAWN - 1, z, id("cubara:soil"));
+        world.set_block(x, LAWN, z, id("cubara:grass"));
+    }
+    let structures = cubara_render::load_structures();
+    let kinds = ["forest_oak", "birch", "spruce", "acacia", "jungle", "giant"];
+    let trees: Vec<_> = kinds
+        .iter()
+        .map(|kind| {
+            let def = structures.get(&format!("cubara:{kind}")).expect("a tree");
+            let crowns = cubara_voxel::Crowns::of(&[def.species()]).expect("its crowns");
+            let bough = def.trunk.bough.as_ref().unwrap_or(&def.trunk.block);
+            let blocks = [&def.trunk.block, bough, &def.canopy.block].map(|n| id(n));
+            let forms: Vec<_> = crowns.forms().cloned().collect();
+            (forms, blocks)
+        })
+        .collect();
+    let room = |forms: &[cubara_voxel::Crown]| {
+        2 * forms.iter().map(|c| c.reach()).max().expect("a form") + 4
+    };
+    let mut x = -trees.iter().map(|(forms, _)| room(forms)).sum::<i32>() / 2;
+    for (forms, blocks) in &trees {
+        let last = forms.len() - 1;
+        for (form, dx, z) in [(last, 2, 0), (last.saturating_sub(1) / 2, -4, 21)] {
+            let crown = &forms[form];
+            for ([px, py, pz], part) in crown.parts(0, crown.trunk().1) {
+                let block = blocks[match part {
+                    cubara_voxel::TreePart::Trunk => 0,
+                    cubara_voxel::TreePart::Bough => 1,
+                    cubara_voxel::TreePart::Canopy => 2,
+                }];
+                let at = [x + room(forms) / 2 + dx + px, LAWN + 1 + py, z + pz];
+                world.set_block(at[0], at[1], at[2], block);
+            }
+        }
+        x += room(forms);
+    }
+    let layers = TextureLayers::from_registry(&registry);
+    let layer_of = |name: &str| layers.layer_of(name);
+    let meshed = mesh_region(
+        &world,
+        &registry,
+        &layer_of,
+        ChunkCoord::new(0, 0, 0),
+        3..=7,
+        &schedule_for_radius(5),
+        real_blocks_without_trees(),
+    );
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((
+            glam::DVec3::new(0.0, f64::from(LAWN) + 9.0, 70.0),
+            glam::Vec3::new(0.0, 0.17, -1.0),
+        )),
+        lighting: cubara_render::Sky::at(0.42),
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    let frame = headless::render(meshed.into_iter().filter_map(to_meshed_node), shot);
+    assert_frame_golden("six_trees", frame);
+}

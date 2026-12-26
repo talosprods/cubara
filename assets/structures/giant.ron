@@ -1,0 +1,78 @@
+// The giant (docs/BIOMES.md 7.5): a trunk of four logs on wide roots, and clouds of leaves
+// on its boughs, one over the other. How a crown is written down:
+// forest_oak.ron. A row of leaves that is to hang free, or a tip, is written two blocks
+// longer than it grows. PROVISIONAL.
+Structure(
+    name:     "cubara:giant",
+    trunk:    (block: "cubara:giant_log", height: (24, 40), width: 2, bough: "cubara:giant_bough"),
+    canopy:   (
+        block: "cubara:giant_leaves",
+        radius: 11,
+        crowns: [
+            (
+                share: 60, trunk: (24, 28), ragged: 450, grains: [5, 68, 219],
+                bunches: [
+                    ((0, 12, 0), (6, 6, 6)),
+                    ((1, 5, 0), (10, 6, 10)),
+                    ((0, -4, 0), (14, 7, 14)),
+                    ((9, -13, 5), (9, 4, 9)),
+                    ((-9, -20, -3), (8, 4, 8)),
+                    ((2, -26, -9), (7, 3, 7)),
+                ],
+                boughs: [
+                    ((1, -9, 0), (5, -6, 2)),
+                    ((0, -13, 1), (-4, -10, -1)),
+                    ((0, -16, 0), (1, -13, -4)),
+                ],
+                roots: [
+                    (2, 0, 4),
+                    (2, 1, 2),
+                    (-1, 1, 4),
+                    (-1, 0, 2),
+                    (1, 2, 3),
+                    (0, 2, 1),
+                    (0, -1, 4),
+                    (1, -1, 2),
+                ],
+            ),
+            (
+                share: 40, trunk: (34, 40), ragged: 450, grains: [12, 75, 226],
+                bunches: [
+                    ((0, 15, 0), (7, 7, 7)),
+                    ((-1, 6, 1), (12, 7, 12)),
+                    ((0, -4, 0), (16, 7, 16)),
+                    ((11, -14, 4), (10, 5, 10)),
+                    ((-10, -21, -3), (10, 5, 10)),
+                    ((2, -30, -10), (9, 4, 9)),
+                    ((-1, -38, 11), (8, 4, 8)),
+                    ((-9, -47, -4), (6, 3, 6)),
+                ],
+                boughs: [
+                    ((1, -10, 0), (6, -7, 2)),
+                    ((0, -14, 1), (-5, -11, -1)),
+                    ((0, -18, 0), (1, -15, -5)),
+                    ((1, -22, 1), (0, -19, 6)),
+                    ((0, -26, 0), (-4, -24, -2)),
+                ],
+                roots: [
+                    (2, 0, 6),
+                    (2, 1, 3),
+                    (3, 0, 2),
+                    (-1, 1, 6),
+                    (-1, 0, 3),
+                    (-2, 1, 2),
+                    (1, 2, 5),
+                    (0, 2, 2),
+                    (1, 3, 1),
+                    (0, -1, 6),
+                    (1, -1, 3),
+                    (0, -2, 2),
+                ],
+            ),
+        ],
+    ),
+    grows_on: "cubara:grass",
+    density:  12,
+    // The furthest leaf of the widest crown is 12 leaves from a log.
+    leaf_reach: 13,
+)

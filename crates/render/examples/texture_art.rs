@@ -15,6 +15,9 @@
 
 use std::path::Path;
 
+#[path = "texture_art/trees.rs"]
+mod trees;
+
 const N: usize = 16;
 
 type Rgba = [u8; 4];
@@ -625,100 +628,34 @@ fn rock(colour: usize) -> Vec<Rgba> {
         .collect()
 }
 
-/// The leaves of a wood (`docs/BIOMES.md` §8.3): eighty leaves over each other on the dark
-/// of the crown, each next one lighter and lit from the upper left. The tile wraps, and
-/// every layer of leaves is spread evenly over it, so that a crown as wide as the view
-/// shows no pattern; the seed is the best of 1,200 at that. Its mean is the lone oak's
-/// own green, which every form of the tree further out goes by.
+/// The leaves of a wood (`docs/BIOMES.md` §8.3): eighty small ones. The seed is the best of
+/// 1,200 at showing no pattern in a crown as wide as the view, and the mean is the lone
+/// oak's own green, which every form of the tree further out goes by.
 fn forest_leaves() -> Vec<Rgba> {
-    const SEED: u32 = 939;
-    const LEAVES: u32 = 80;
-    const LAYER: u32 = 16;
-    // The mean of `oak_leaves`, in linear light.
-    const GREEN: [f64; 3] = [0.040154, 0.140566, 0.027255];
-    // The shapes: a leaf's texels and how light each is.
-    const SHAPES: [&[(usize, usize, f64)]; 5] = [
-        &[(0, 0, 1.16), (1, 0, 1.0), (0, 1, 1.0), (1, 1, 0.82)],
-        &[
-            (1, 0, 1.14),
-            (0, 1, 1.08),
-            (1, 1, 1.0),
-            (2, 1, 0.88),
-            (1, 2, 0.8),
+    trees::foliage(&trees::Foliage {
+        seed: 939,
+        leaves: 80,
+        layer: 16,
+        // The mean of `oak_leaves`, in linear light.
+        green: [0.040154, 0.140566, 0.027255],
+        shapes: &[
+            &[(0, 0, 1.16), (1, 0, 1.0), (0, 1, 1.0), (1, 1, 0.82)],
+            &[
+                (1, 0, 1.14),
+                (0, 1, 1.08),
+                (1, 1, 1.0),
+                (2, 1, 0.88),
+                (1, 2, 0.8),
+            ],
+            &[(0, 0, 1.16), (1, 0, 1.06), (1, 1, 0.96), (2, 1, 0.82)],
+            &[(1, 0, 1.12), (2, 0, 1.0), (0, 1, 1.02), (1, 1, 0.84)],
+            &[(0, 0, 1.14), (0, 1, 1.0), (1, 1, 0.92), (1, 2, 0.8)],
         ],
-        &[(0, 0, 1.16), (1, 0, 1.06), (1, 1, 0.96), (2, 1, 0.82)],
-        &[(1, 0, 1.12), (2, 0, 1.0), (0, 1, 1.02), (1, 1, 0.84)],
-        &[(0, 0, 1.14), (0, 1, 1.0), (1, 1, 0.92), (1, 2, 0.8)],
-    ];
-    let drawn = |x: u32, y: u32| f64::from(unit(SEED, x, y));
-    // Per texel how light it is, and how far to the warm side or the cool one.
-    let mut texels: Vec<(f64, f64)> = (0..N * N)
-        .map(|i| (0.5 + 0.1 * drawn((i % N) as u32, (i / N) as u32), 0.0))
-        .collect();
-    let mut placed: Vec<[usize; 2]> = Vec::new();
-    for k in 0..LEAVES {
-        // Of seven places the first that is furthest from the leaves of its own layer.
-        let of_the_layer = &placed[(k / LAYER * LAYER) as usize..];
-        let apart = |a: usize, b: usize| a.abs_diff(b).min(N - a.abs_diff(b)).pow(2);
-        let room = |p: [usize; 2]| {
-            let to = |q: &[usize; 2]| apart(p[0], q[0]) + apart(p[1], q[1]);
-            of_the_layer.iter().map(to).min().unwrap_or(99)
-        };
-        let place = |t: u32| [100, 300].map(|of| hash(SEED, of + k, t) as usize % N);
-        let further = |best, next| if room(next) > room(best) { next } else { best };
-        let [x, y] = (1..7).map(place).fold(place(0), further);
-        placed.push([x, y]);
-        let over = f64::from(k) / f64::from(LEAVES - 1);
-        let tone = 0.62 + 0.5 * over + 0.14 * (drawn(500, k) - 0.5);
-        let warm = (f64::from(k) * 0.618034 + drawn(700, k / LAYER)).fract() - 0.5;
-        for &(dx, dy, light) in SHAPES[hash(SEED, 900, k) as usize % SHAPES.len()] {
-            texels[(y + dy) % N * N + (x + dx) % N] = (tone * light, warm);
-        }
-    }
-    // In linear light, the mean of each channel the green's.
-    let srgb = |v: f64| (255.0 * (1.055 * v.powf(1.0 / 2.4) - 0.055)).round() as u8;
-    let mut out = vec![[0, 0, 0, 255]; N * N];
-    for (c, warmth) in [0.5, 0.0, -0.5].into_iter().enumerate() {
-        let of = |&(light, warm): &(f64, f64)| light * light * (1.0 + warmth * warm);
-        let mean = texels.iter().map(of).sum::<f64>() / texels.len() as f64;
-        for (texel, own) in out.iter_mut().zip(&texels) {
-            texel[c] = srgb(GREEN[c] * of(own) / mean);
-        }
-    }
-    out
-}
-
-/// A sapling: a thin trunk and a small crown of leaves on a transparent tile.
-/// The block draws it as two crossed pictures; the item shows it flat.
-fn sapling() -> Vec<Rgba> {
-    let mut s = Sprite::new();
-    const LEAF: [u8; 3] = [76, 140, 52];
-    const LEAF_LIGHT: [u8; 3] = [112, 176, 72];
-    const LEAF_DARK: [u8; 3] = [48, 98, 40];
-    // The trunk, from the ground up.
-    for y in 9..16 {
-        s.set(7, y, WOOD_LIGHT);
-        s.set(8, y, WOOD_DARK);
-    }
-    // The crown: a rough round of leaves, lit at the top, shaded below.
-    for y in 2..10 {
-        let half = match y {
-            2 | 9 => 2,
-            3 | 8 => 4,
-            _ => 5,
-        };
-        for x in (8 - half)..(8 + half) {
-            let c = if y <= 4 && (x + y) % 3 != 0 {
-                LEAF_LIGHT
-            } else if y >= 7 && (x + y) % 2 == 0 {
-                LEAF_DARK
-            } else {
-                LEAF
-            };
-            s.set(x, y, c);
-        }
-    }
-    s.0.to_vec()
+        dark: 0.5,
+        span: 0.5,
+        hue: 1.0,
+        spark: 0.0,
+    })
 }
 
 /// A torch as an item: the stick, the charred cloth round its end, and a flame
@@ -1229,7 +1166,10 @@ fn main() {
     // Item icons: sprites on a transparent tile, named `item_<item>` so no
     // block can ever pick one up as a face texture by accident.
     save(&dir, "forest_leaves", &forest_leaves());
-    save(&dir, "oak_sapling", &sapling());
+    save(&dir, "oak_sapling", &trees::sapling(&trees::OAK));
+    for (name, picture) in trees::pictures() {
+        save(&dir, &name, &picture);
+    }
     save(&dir, "item_stick", &stick());
     save(&dir, "item_torch", &torch_icon());
     save(&dir, "item_charcoal", &charcoal());

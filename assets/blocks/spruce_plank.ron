@@ -1,0 +1,8 @@
+Material(
+    name:   "cubara:spruce_plank",
+    solid:  true,
+    faces:  All("spruce_plank"),
+    shapes: [Full],
+    hardness: Some(90),
+    tool: Some(Axe),
+)

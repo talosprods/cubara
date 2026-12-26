@@ -185,23 +185,22 @@ impl Canopy {
         let (crown, turn) = (crowns.get(tree.look), tree.look.turn);
         let topmost = tree.base + tree.height - 1;
         let [x0, z0] = self.min;
-        let mask = (1u32 << (end[0] - x0)) - 1;
+        let mask = (1u64 << (end[0] - x0)) - 1;
         // The crown's bits along x, moved to where its trunk stands.
         let shift = tree.x - CROWN_REACH - x0;
-        let (lowest, highest) = crown.rows();
+        let moved = |bits: u32| match shift < 0 {
+            true => (u64::from(bits) >> -shift & mask) as u16,
+            false => (u64::from(bits) << shift & mask) as u16,
+        };
         let r = crown.reach();
+        let along = z0.max(tree.z - r)..end[1].min(tree.z + r + 1);
+        let (lowest, highest) = crown.rows();
         for dy in lowest..=highest {
             let row = &mut self.rows[(topmost + dy - self.low) as usize];
-            for z in z0.max(tree.z - r)..end[1].min(tree.z + r + 1) {
-                let bits = u32::from(crown.leaves(turn, dy, z - tree.z));
-                let bits = if shift < 0 {
-                    bits >> -shift
-                } else {
-                    bits << shift
-                };
+            for z in along.clone() {
                 let k = (z - z0) as usize;
                 // Where two crowns meet, the leaf is the first one's.
-                let new = (bits & mask) as u16 & !row.leaves[k];
+                let new = moved(crown.leaves(turn, dy, z - tree.z)) & !row.leaves[k];
                 row.leaves[k] |= new;
                 for (bit, shade) in row.shade.iter_mut().enumerate() {
                     shade[k] |= if tree.look.shade >> bit & 1 == 1 {
@@ -212,10 +211,26 @@ impl Canopy {
                 }
             }
         }
-        if (x0..end[0]).contains(&tree.x) && (z0..end[1]).contains(&tree.z) {
-            let (k, i) = self.place([tree.x, tree.z]);
-            let trunk = (tree.base - self.low) as usize..=(topmost - self.low) as usize;
-            self.rows[trunk]
+        let (lowest, highest) = crown.bough_rows();
+        for dy in lowest..=highest {
+            let row = &mut self.rows[(topmost + dy - self.low) as usize];
+            for z in along.clone() {
+                row.logs[(z - z0) as usize] |= moved(crown.boughs(turn, dy, z - tree.z));
+            }
+        }
+        // The trunk and its roots, pillar by pillar.
+        let wide = 0..crown.width();
+        let trunk = wide
+            .clone()
+            .flat_map(|z| wide.clone().map(move |x| (x, z, tree.height)));
+        for (dx, dz, high) in trunk.chain(crown.roots(turn).iter().copied()) {
+            let [x, z] = [tree.x + dx, tree.z + dz];
+            if !(x0..end[0]).contains(&x) || !(z0..end[1]).contains(&z) {
+                continue;
+            }
+            let (k, i) = self.place([x, z]);
+            let foot = (tree.base - self.low) as usize;
+            self.rows[foot..foot + high as usize]
                 .iter_mut()
                 .for_each(|row| row.logs[k] |= 1 << i);
         }
@@ -485,7 +500,7 @@ impl WorldGen {
         let crowns = &*self.wood.as_ref()?.crowns;
         let mut trees = Vec::new();
         self.trees_reaching(min, max, |tree| trees.push(tree));
-        let highest = |t: &PlacedTree| t.base + t.height - 1 + crowns.get(t.look).rows().1;
+        let highest = |t: &PlacedTree| t.base + t.height - 1 + crowns.get(t.look).highest();
         let low = trees.iter().map(|t| t.base).min()?;
         let high = trees.iter().map(highest).max()?;
         let mut canopy = Canopy {
