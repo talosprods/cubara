@@ -1865,7 +1865,7 @@ impl WorldGen {
 
     /// How high the land stands at a column with its rivers and canyons, in blocks above the
     /// sea, to the 256th: what its surface block is cut from.
-    fn land_height(&self, x: i32, z: i32) -> f64 {
+    pub fn land_height(&self, x: i32, z: i32) -> f64 {
         let (carved, _) = self.carved_at(x, z);
         f64::from(self.with_canyons(carved, x, z).ground) / 256.0
     }

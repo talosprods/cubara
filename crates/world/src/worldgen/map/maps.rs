@@ -401,7 +401,7 @@ impl Maps {
     }
 
     /// The kept climate of the square column `(x, z)` lies in.
-    pub(crate) fn climate_square(
+    pub fn climate_square(
         &self,
         x: i32,
         z: i32,
