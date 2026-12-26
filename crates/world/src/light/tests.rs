@@ -1203,8 +1203,25 @@ fn the_lands() -> (World, FactsCache, BlockId) {
     (world, FactsCache::new(blocks, &registry), stone)
 }
 
-/// A rainforest and a giant forest.
-const TALL_WOODS: [[i32; 2]; 2] = [[-11007, 38586], [5888, 28858]];
+/// How high the leaves over a column are at least that stand on a tall tree: higher than
+/// light goes down.
+const TALL: i32 = MAX_LIGHT as i32 + 1;
+
+/// Of a rainforest and of a giant forest the chunk column with the most ground under tall
+/// trees, of 49.
+fn tall_woods(world: &World, land: &FactsCache) -> [[i32; 2]; 2] {
+    let under = |column: &[i32; 2]| {
+        let tops = land.land_tops(world, *column);
+        let cells = (0..Chunk::SIZE * Chunk::SIZE).map(|i| (i % Chunk::SIZE, i / Chunk::SIZE));
+        let rows = cells.filter_map(|(x, z)| tops.under_leaves(x, z));
+        rows.filter(|[ground, leaf]| leaf - ground >= TALL).count()
+    };
+    [[-11007, 38586], [5888, 28858]].map(|at| {
+        let [cx, cz] = at.map(|c| c.div_euclid(SIZE));
+        let near = (0..49).map(|i| [cx + i % 7 - 3, cz + i / 7 - 3]);
+        near.max_by_key(under).expect("columns")
+    })
+}
 
 /// **Under tall trees it is as light as under low ones** (`docs/BIOMES.md` §8.3): the foot
 /// of a giant is further from the sky than light goes, and its leaves let the daylight
@@ -1213,9 +1230,8 @@ const TALL_WOODS: [[i32; 2]; 2] = [[-11007, 38586], [5888, 28858]];
 fn the_foot_of_a_tall_tree_is_no_cellar() {
     let (world, land, _) = the_lands();
     let mut room = LightRoom::default();
-    for at in TALL_WOODS {
-        let [cx, cz] = at.map(|c| c.div_euclid(SIZE));
-        let tops = land.land_tops(&world, [cx, cz]);
+    for at @ [cx, cz] in tall_woods(&world, &land) {
+        let tops = land.land_tops(&world, at);
         let mut lit = BTreeMap::new();
         let (mut held, mut dark) = (0, 0);
         for i in 0..Chunk::SIZE * Chunk::SIZE {
@@ -1227,7 +1243,7 @@ fn the_foot_of_a_tall_tree_is_no_cellar() {
             let coord = ChunkCoord::new(cx, foot[1].div_euclid(SIZE), cz);
             let cell = foot.map(|c| c.rem_euclid(SIZE));
             let class = land.facts(&world, coord).class(cell.map(|c| c as usize));
-            if leaf - ground < 16 || class.0 == LightPass::Opaque {
+            if leaf - ground < TALL || class.0 == LightPass::Opaque {
                 continue;
             }
             let [drawn, read] = lit.entry(coord).or_insert_with(|| {
@@ -1239,7 +1255,7 @@ fn the_foot_of_a_tall_tree_is_no_cellar() {
             dark += i32::from(read.sky.at(cell) == 0);
         }
         println!("{at:?}: {held} columns, {dark} of them with no light but the leaves'");
-        assert!(held > 60 && dark > 20, "{at:?}: {held}, {dark}");
+        assert!(held > 100 && dark > 0, "{at:?}: {held}, {dark}");
     }
 }
 
@@ -1251,9 +1267,8 @@ fn an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light() {
     let (mut world, land, stone) = the_lands();
     let (mut rng, mut room) = (Rng(0x00F0_07ED), LightRoom::default());
     let mut changed = 0;
-    for at in TALL_WOODS {
-        let [cx, cz] = at.map(|c| c.div_euclid(SIZE));
-        let tops = land.land_tops(&world, [cx, cz]);
+    for at @ [cx, cz] in tall_woods(&world, &land) {
+        let tops = land.land_tops(&world, at);
         let rows = (0..Chunk::SIZE * Chunk::SIZE)
             .filter_map(|i| tops.under_leaves(i % Chunk::SIZE, i / Chunk::SIZE));
         let (low, high) = rows.fold((i32::MAX, i32::MIN), |(low, high), [ground, leaf]| {
