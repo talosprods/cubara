@@ -591,7 +591,7 @@ impl Game {
         let coord = ChunkCoord::from_block(cell[0], cell[1], cell[2]);
         let world = &self.world;
         let light = self.floor_light.entry(coord).or_insert_with(|| {
-            light::chunk_light(world, land, coord, &mut light::LightRoom::default())
+            light::drawn_light(world, land, coord, &mut light::LightRoom::default())
         });
         let cell = cell.map(|c| c.rem_euclid(cubara_voxel::Chunk::SIZE as i32));
         (light.sky.at(cell), light.block.at(cell))

@@ -11,7 +11,8 @@
 //!
 //! For daylight a source is 15 in every cell above the top of its column, the
 //! highest block there that is not [`LightPass::Clear`]; for lamps it is the
-//! light the block gives. Every step costs a level, so there is exactly one
+//! light the block gives. Under the leaves of a wood it can be [`UNDER_LEAVES`] all the way
+//! down ([`LightInput::set_leaves`]). Every step costs a level, so there is exactly one
 //! answer, whoever asks and in whatever order (§4.1 has the proof). That is why
 //! nothing here mends an old answer after an edit, which is where a lamp that is
 //! gone leaves light behind: the answer is made from nothing each time.
@@ -23,6 +24,7 @@
 //!
 //! No world and no GPU here: `cubara_world::light` fills the box.
 
+use crate::crowns::UNDER_LEAVES;
 use crate::registry::LightPass;
 use crate::voxel::Chunk;
 
@@ -58,6 +60,8 @@ pub struct LightInput {
     open: Rows,
     /// The cells daylight falls into for nothing: those above their column's top.
     sky: Rows,
+    /// The cells it falls into through the leaves of a wood, if one stands in the box.
+    leaves: Option<Box<Rows>>,
     /// The lamps, a box for each level one of them gives. A box and no list, so
     /// that a lake of lava costs what a torch does.
     lamps: Vec<(u8, Rows)>,
@@ -69,6 +73,7 @@ impl LightInput {
         Box::new(Self {
             open: [!0 >> (64 - BOX); BOX * BOX],
             sky: [0; BOX * BOX],
+            leaves: None,
             lamps: Vec::new(),
         })
     }
@@ -77,6 +82,7 @@ impl LightInput {
     pub fn clear(&mut self) {
         self.open.fill(!0 >> (64 - BOX));
         self.sky.fill(0);
+        self.leaves = None;
         self.lamps.clear();
     }
 
@@ -150,9 +156,43 @@ impl LightInput {
         }
     }
 
+    /// Where daylight comes through the leaves of a wood: `falls(x, z)` says of a column
+    /// the top of the land under them and the row of the leaf it comes out of. From there it
+    /// is [`UNDER_LEAVES`] down to that land, or to the first block in its way, however tall
+    /// the trees are. Asked when the box knows its blocks.
+    pub fn set_leaves(&mut self, falls: impl Fn(i32, i32) -> Option<[i32; 2]>) {
+        let corner = Chunk::SIZE as i32;
+        let mut leaves: Box<Rows> = Box::new([0; BOX * BOX]);
+        let mut land: Box<Rows> = Box::new([0; BOX * BOX]);
+        for z in 0..BOX {
+            for x in 0..BOX {
+                let Some(rows) = falls(x as i32 - corner, z as i32 - corner) else {
+                    continue;
+                };
+                let [bottom, from] = rows.map(|row| (row + corner).min(BOX as i32 - 1));
+                if from < 0 || from <= bottom {
+                    continue;
+                }
+                leaves[from as usize * BOX + z] |= 1 << x;
+                if bottom >= 0 {
+                    land[bottom as usize * BOX + z] |= 1 << x;
+                }
+            }
+        }
+        for row in (0..BOX * BOX).rev() {
+            let over = leaves.get(row + BOX).copied().unwrap_or(0);
+            leaves[row] = (leaves[row] | over) & self.open[row] & !land[row];
+        }
+        self.leaves = Some(leaves);
+    }
+
     /// The daylight of the chunk.
     pub fn sky(&self, work: &mut Work) -> Channel {
-        let sources = |level: u8| (level == MAX_LIGHT).then_some(&self.sky);
+        let sources = |level: u8| match level {
+            MAX_LIGHT => Some(&self.sky),
+            UNDER_LEAVES => self.leaves.as_deref(),
+            _ => None,
+        };
         solve(&self.open, sources, work)
     }
 
@@ -723,6 +763,38 @@ mod tests {
         assert_eq!(shaft.sky(&mut work), Channel::Uniform(15));
         shaft.set_tops(|_, _| 500);
         assert_eq!(shaft.sky(&mut work), Channel::Uniform(0));
+    }
+
+    /// **At the foot of a tall tree it is as light as right under its crown**: the daylight
+    /// its leaves let through falls to the land, or to the first block in its way, and into
+    /// no cave under land that is higher than the box.
+    #[test]
+    fn daylight_falls_through_leaves_to_the_land() {
+        let mut work = Work::new();
+        let mut wood = LightInput::new();
+        wood.set_tops(|_, _| 30);
+        assert_eq!(
+            wood.sky(&mut work),
+            Channel::Uniform(0),
+            "too far from the sky"
+        );
+        for from in [28, 200] {
+            wood.set_leaves(|_, _| Some([-1, from]));
+            let light = wood.sky(&mut work);
+            assert_eq!(light.at([5, 0, 5]), UNDER_LEAVES, "on the land");
+            assert_eq!(light.at([5, -1, 5]), UNDER_LEAVES - 1, "in a lake");
+        }
+        wood.set_cell([5, 10, 5], (Opaque, 0));
+        wood.set_leaves(|_, _| Some([-1, 28]));
+        let light = wood.sky(&mut work);
+        let column = [11, 9, 0].map(|y| light.at([5, y, 5]));
+        assert_eq!(column, [UNDER_LEAVES, UNDER_LEAVES - 1, UNDER_LEAVES - 1]);
+        for land in [30, 31, 40] {
+            wood.set_leaves(|_, _| Some([land, 60]));
+            assert_eq!(wood.sky(&mut work), Channel::Uniform(0), "under {land}");
+        }
+        wood.set_leaves(|_, _| None);
+        assert_eq!(wood.sky(&mut work), Channel::Uniform(0));
     }
 
     /// The box is the same whether it is told a chunk at a time or a cell at a
