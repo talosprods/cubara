@@ -198,8 +198,8 @@ mod tests {
         }
         assert!(seen >= 10, "a ground for each biome: {seen}");
         assert_eq!(
-            mixed, 3,
-            "gravel on the tundra, moss in the taiga, mud in the swamp"
+            mixed, 4,
+            "heath on the tundra, moss in the taiga, flowers in the high meadow, mud in the swamp"
         );
         // (Of its lush grass the colours: where woods stand its trees are the land's.)
         let every = usize::from(cubara_render::far::LUSH);
