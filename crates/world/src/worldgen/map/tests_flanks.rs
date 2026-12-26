@@ -5,7 +5,8 @@
 //! back up as a wall.
 //!
 //! Every property here has been seen to fail with a line no longer carried to the place that is
-//! pulled (`carried` in `river_ground.rs`), and with what its own text names.
+//! pulled (`carried` in `river_ground.rs`), and with what its own text names; the column that
+//! stands alone with that and with a line that lets go at once (`letting_go`).
 //!
 //! **One making of the squares, three checks**: making them is most of the cost, so all that is
 //! asked of them shares them. Each check is a function named after what it holds, and
@@ -290,13 +291,12 @@ fn a_flank_by_a_river_has_no_walls_and_no_stairs(flanks: &[Flank]) {
     let lone = said.iter().map(|s| &s.1).max().expect("a square");
     let stair = (said.iter().map(|s| &s.2)).max_by(|a, b| a.0.total_cmp(&b.0));
     let stair = stair.expect("a square");
-    eprintln!("the highest wall {wall:?}, column that stands clear {lone:?}, stair {stair:?}");
-    assert!(wall.0 < 20, "a wall of {wall:?} where the maps have none");
-    assert!(lone.0 < 5, "a column alone by {lone:?}");
-    assert!(
-        stair.0 <= 3.0,
-        "a stair of {stair:?} along the squares of 32"
+    let found = format!(
+        "a wall of {wall:?} where the maps have none, a column alone by {lone:?}, a stair of \
+         {stair:?} along the squares of 32"
     );
+    eprintln!("at most {found}");
+    assert!(wall.0 < 20 && lone.0 < 5 && stair.0 <= 3.0, "{found}");
 }
 
 /// **A top stays a top**: by the blocks a summit is as high as by the maps, all but a few, though
