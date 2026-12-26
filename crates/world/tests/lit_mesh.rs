@@ -1340,10 +1340,26 @@ fn a_wood_that_stands_up_is_no_black_wall() {
                 if top.ground == top.land || front[1] > top.ground || of_leaves {
                     continue;
                 }
-                let under_the_land = top.land - front[1];
-                let want = match under_the_land {
-                    0.. => u32::from(UNDER_LEAVES).saturating_sub(under_the_land as u32),
-                    _ => u32::from(MAX_LIGHT),
+                // From the lowest top that a level it is seen from draws there: this one, the
+                // one above, or the finer cells that touch the face.
+                let drawn = |[x, _, z]: [i32; 3], w: i32| {
+                    let [x, z] = [x, z].map(|v| v.div_euclid(w) * w);
+                    let cell = CellTop::from(&snapshot.cell_ground(x, z, w));
+                    cell.water.map_or(cell.land, |water| water.max(cell.land))
+                };
+                let finer = [0, w / 2].map(|a| {
+                    let mut cell = front;
+                    cell[d] += if out == 0 { 0 } else { w / 2 };
+                    cell[along] += a;
+                    drawn(cell, w / 2)
+                });
+                let lowest = finer
+                    .into_iter()
+                    .chain([drawn(front, w), drawn(front, 2 * w)]);
+                let deep = (lowest.min().expect("four") - front[1]).max(0);
+                let want = match front[1] <= top.land {
+                    true => u32::from(UNDER_LEAVES).saturating_sub(deep as u32),
+                    false => u32::from(MAX_LIGHT),
                 };
                 // Where one beside is over its own land, at a step, its light falls on this
                 // corner too.
@@ -1352,7 +1368,7 @@ fn a_wood_that_stands_up_is_no_black_wall() {
                     continue;
                 }
                 assert_eq!(v.sky(), want, "{at}");
-                if under_the_land >= 0 {
+                if front[1] <= top.land {
                     in_the_land[want as usize] += 1;
                 } else {
                     deep_in_the_wood += usize::from(top.ground - front[1] >= 8);

@@ -436,7 +436,8 @@ fewer trees.
   edge of the crown, with the sun on it wherever there are fewer over it. By the rule of `LIGHT.md` alone it was full daylight or, between the trunks, a black
   cellar. It is a rule of the picture, not of the world: no animal and no crop reads it. Levels 1 and 2 give their ground the mean of the same shade, so nothing
   jumps at a ring; under standing squares no ground is drawn. A felled tree leaves none. Where standing squares end at a node that draws trees, their side is the
-  side they have everywhere: a level of light less a block, as rock has it there, was a black hole in a green hillside.
+  side they have everywhere: a level of light less a block, as rock has it there, was a black hole in a green hillside. The cells inside a standing square have
+  the shade too: to the coarse levels' light they were a cellar, and the slope beside a square had soot in its corners.
 - **A row of level 3 keeps its ground.** A stored row there is four blocks and holds one block. The row with the ground's top in it holds the ground, and
   the wood over that top is kept beside it, as the water over a column is (`AnisoChunk::with_stands`). Handed to the wood whole, it took up to three rows of the
   ground with it, and a side of a hill showed trunk where it has soil.
