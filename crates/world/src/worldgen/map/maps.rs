@@ -372,12 +372,27 @@ impl Maps {
     }
 
     /// Maps of the same land for a world with biomes (`docs/BIOMES.md`): the
-    /// climate by [`ClimateRules::BIOMES`], so the water on them too. Made anew
-    /// with every other switch as it stands here.
+    /// climate by [`ClimateRules::BIOMES`], so the water on them too. The game's
+    /// have it already, and are these same maps.
     pub fn with_biomes(&self) -> Arc<Self> {
+        self.in_climate(true)
+    }
+
+    /// ...and with the climate and the water the game had before the ten lands:
+    /// what `--biomes off` compares with.
+    pub fn before_the_lands(&self) -> Arc<Self> {
+        self.in_climate(false)
+    }
+
+    /// These maps in the climate of the lands or in the one before them: made anew
+    /// with every other switch as it stands here, unless it is theirs already.
+    fn in_climate(&self, of_the_lands: bool) -> Arc<Self> {
         let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
         let mut rules = self.land.rules();
-        rules.climate = true;
+        if let (true, Some(same)) = (rules.climate == of_the_lands, self.me.upgrade()) {
+            return same;
+        }
+        rules.climate = of_the_lands;
         Self::build_floors(
             self.seed,
             self.steep.anew(),

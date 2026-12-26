@@ -592,14 +592,14 @@ impl ClientItems {
 }
 
 impl Server {
-    /// An empty world with no assets — what `Game::new()` builds before a
-    /// window exists, and what a test that does not care about content wants.
+    /// The game's world ([`assets::world`]) with nobody in it and no definitions loaded:
+    /// what `Game::new()` builds before a window exists, and what a test wants.
     ///
     /// The player starts at y = 48 because terrain does not exist yet at this
     /// point; [`set_assets`](Self::set_assets) is what stands them on the
     /// ground once it does.
     pub fn new() -> Self {
-        Self::over(World::new())
+        Self::over(assets::world(cubara_world::DEFAULT_SEED))
     }
 
     /// [`new`](Self::new) over an unedited world made elsewhere. The worlds that come

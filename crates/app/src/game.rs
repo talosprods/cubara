@@ -752,7 +752,7 @@ impl Game {
 
         // Terrain is generated here from the seed, never received (§3). Nothing
         // of the old world survives: a different seed is a different world.
-        self.world = Arc::new(World::with_seed(joined.seed));
+        self.world = Arc::new(cubara_server::assets::world(joined.seed));
         self.me = Prediction::new(joined.seed, *self.me.player());
         self.others = OtherPlayers::new();
         self.me_id = joined.you;

@@ -1214,11 +1214,11 @@ pub struct WorldGen {
     /// before any of it sank into one ([`sinkholes`]).
     cracks: Option<CrackCaves>,
     /// The table of grounds, and of biomes, in a world that has them
-    /// ([`with_biomes`](Self::with_biomes)). Off in the game.
+    /// ([`with_biomes`](Self::with_biomes)), as the game's does.
     surfaces: Option<std::sync::Arc<biome::Surfaces>>,
     /// What this job's area knows of the climate ([`wears`]).
     skies: wears::Skies,
-    /// The woods on the land ([`with_wood`](Self::with_wood)). Off in the game.
+    /// The woods on the land ([`with_wood`](Self::with_wood)): the game's are the lands'.
     wood: Option<wood::Wood>,
     /// Their trees that the jobs of this world have worked out. Of this land with these
     /// woods: who changes either begins with none.
@@ -1365,16 +1365,24 @@ impl WorldGen {
         gen
     }
 
-    /// **The switch of `docs/BIOMES.md`**, off in the game until its step 8: the
-    /// climate by [`ClimateRules::BIOMES`](climate::ClimateRules::BIOMES), so
-    /// the water on it too, and a biome for every column. Without it not one bit
-    /// differs. Asked where a generator is made, before any job's share of it.
+    /// **The lands of `docs/BIOMES.md`**, as the game has them: the climate by
+    /// [`ClimateRules::BIOMES`](climate::ClimateRules::BIOMES), so the water on
+    /// it too, and a biome for every column. Asked where a generator is made,
+    /// before any job's share of it.
     pub fn with_biomes(self, surfaces: std::sync::Arc<biome::Surfaces>) -> Self {
         self.switched(self.maps.with_biomes(), Some(surfaces))
     }
 
-    /// **This land under woods** (`docs/BIOMES.md` §15, step 1), off in the game too: the
-    /// maps stay as they are, for the trees move no ground.
+    /// **The land as it was before the ten lands**: its climate and its water, one
+    /// ground and the lone oaks. What `--biomes off` compares with.
+    pub fn before_the_lands(&self) -> Self {
+        let mut before = self.switched(self.maps.before_the_lands(), None);
+        before.wood = None;
+        before
+    }
+
+    /// **This land under woods** (`docs/BIOMES.md` §8): the maps stay as they are, for
+    /// the trees move no ground.
     pub fn with_wood(mut self, wood: wood::Wood) -> Self {
         self.wood = Some(wood);
         self.grown = Default::default();

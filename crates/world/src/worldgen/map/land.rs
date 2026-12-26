@@ -90,10 +90,9 @@ pub struct LandRules {
     pub field: Field,
     /// An island in every cell of open sea and in a large lake (step 2).
     pub islands: bool,
-    /// The climate of a world with biomes (`docs/BIOMES.md` §4): half the
-    /// scale, a steeper fall with height. Off in the game, and not yet part of
-    /// [`DECIDED`](Self::DECIDED): [`Maps::with_biomes`](super::maps::Maps::with_biomes)
-    /// turns it on.
+    /// The climate of the ten lands (`docs/BIOMES.md` §4): half the scale, a
+    /// steeper fall with height. In the game, and off in the land as it was before
+    /// them ([`Maps::before_the_lands`](super::maps::Maps::before_the_lands)).
     pub climate: bool,
     /// Many pans that the climate fills (step 4); not built yet.
     pub pans: bool,
@@ -114,7 +113,7 @@ impl LandRules {
     pub const DECIDED: Self = Self {
         field: Field::Arms,
         islands: true,
-        climate: false,
+        climate: true,
         pans: false,
         ranges: false,
     };

@@ -1,33 +1,30 @@
-//! `--biomes off|wood|on`: the lands of `docs/BIOMES.md` before the game has them. `wood`
-//! is the land under one giant forest of oaks (that design's step 1), `on` the land with
-//! the biomes, what their ground wears and their own trees (its steps 2 to 5). With `--screenshot`, and
-//! for the window with a test world (`--world <dir>`); the wood with the benches too. It
-//! goes with step 8.
+//! `--biomes off|wood|on`: the ten lands of `docs/BIOMES.md` are the game's own, `on`. To
+//! compare with there are still the land as it was before them (`off`), and that land under
+//! one giant forest of oaks (`wood`, the design's step 1): with `--screenshot` and the
+//! benches, and for the window with a test world (`--world <dir>`). Both go with step 8.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use cubara_render::aggregate::Materials;
 use cubara_render::materials::Palette;
 use cubara_voxel::{BiomeRegistry, StructureRegistry};
-use cubara_world::biome::Surfaces;
 use cubara_world::wood::Wood;
 use cubara_world::{World, WorldGen, SOIL_DEPTH};
 
 /// Which land the worlds of this run have.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Biomes {
-    /// The game's own.
-    #[default]
+    /// The land as it was before the ten lands.
     Off,
-    /// The game's own under one giant forest.
+    /// ...and that land under one giant forest.
     Wood,
-    /// The biomes, each on its own ground with its own trees.
+    /// The game's own: the ten lands, each on its own ground with its own trees.
+    #[default]
     On,
 }
 
 impl Biomes {
-    /// Whether woods grow there: other trees than the game's, in colours of their own.
+    /// Whether woods grow there, in colours of their own.
     pub fn has_woods(self) -> bool {
         self != Self::Off
     }
@@ -45,7 +42,7 @@ impl Biomes {
 /// What the command line asks for.
 pub fn asked_for(args: &[String]) -> Result<Biomes, String> {
     let Some(i) = args.iter().position(|a| a == "--biomes") else {
-        return Ok(Biomes::Off);
+        return Ok(Biomes::default());
     };
     match args.get(i + 1).map(String::as_str) {
         Some("off") => Ok(Biomes::Off),
@@ -59,12 +56,6 @@ fn assets() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
 }
 
-/// The game's table of grounds, from its files.
-fn surfaces() -> Surfaces {
-    let registry = cubara_render::load_registry();
-    Surfaces::load(&assets(), &registry).expect("assets/biomes and assets/worldgen must load")
-}
-
 /// What grows in the world: with `woods` its oak is the larger one of those.
 pub fn structures(woods: bool) -> StructureRegistry {
     let structures = crate::game::load_structure_registry();
@@ -75,28 +66,20 @@ pub fn structures(woods: bool) -> StructureRegistry {
     }
 }
 
-/// The trees of a world: one forest of the oaks of `assets/biomes`' giant forest over all
-/// of the land, or with `lands` those each land names.
-fn forest(lands: bool) -> Wood {
+/// One forest of the oaks of `assets/biomes`' giant forest over all of the land.
+fn forest() -> Wood {
     let registry = cubara_server::assets::load_block_registry();
     let biomes = BiomeRegistry::load(&assets().join("biomes"), &registry, &structures(false))
         .expect("assets/biomes must load");
-    let of = if lands {
-        Wood::of_the_lands
-    } else {
-        Wood::giant_forest
-    };
-    of(&registry, &biomes, &structures(true)).expect("the trees the biomes name")
+    Wood::giant_forest(&registry, &biomes, &structures(true)).expect("the trees the biomes name")
 }
 
-/// `world` on the land asked for, or as it is.
+/// `world`, that nobody has touched yet, with the land asked for.
 pub fn world(world: World, biomes: Biomes) -> World {
     match biomes {
-        Biomes::Off => world,
-        Biomes::Wood => world.with_wood(forest(false)),
-        Biomes::On => world
-            .with_biomes(Arc::new(surfaces()))
-            .with_wood(forest(true)),
+        Biomes::Off => world.before_the_lands(),
+        Biomes::Wood => world.before_the_lands().with_wood(forest()),
+        Biomes::On => cubara_server::assets::with_the_lands(world),
     }
 }
 
@@ -147,6 +130,7 @@ mod tests {
     use super::*;
     use cubara_voxel::Face;
     use glam::Vec3;
+    use std::sync::Arc;
 
     /// A word it does not know is refused: a picture of the world without them
     /// would look like an answer.
@@ -156,7 +140,7 @@ mod tests {
             let args: Vec<String> = list.iter().map(|s| s.to_string()).collect();
             asked_for(&args)
         };
-        assert_eq!(asked(&["cubara"]), Ok(Biomes::Off));
+        assert_eq!(asked(&["cubara"]), Ok(Biomes::On));
         assert_eq!(asked(&["cubara", "--biomes", "off"]), Ok(Biomes::Off));
         assert_eq!(asked(&["cubara", "--biomes", "wood"]), Ok(Biomes::Wood));
         assert_eq!(asked(&["cubara", "--biomes", "on"]), Ok(Biomes::On));
@@ -263,7 +247,10 @@ mod tests {
             let items = crate::game::load_item_registry();
             let recipes = crate::game::load_recipe_book(&items);
             game.set_assets(Arc::new(cubara_render::load_registry()), items, recipes);
-            let wood = biomes.has_woods().then(|| forest(biomes == Biomes::On));
+            let wood = biomes.has_woods().then(|| match biomes {
+                Biomes::On => cubara_server::assets::load_woods(),
+                _ => forest(),
+            });
             let is_so = |game: &crate::game::Game, when: &str| {
                 let land = game.world().worldgen();
                 assert_eq!(land.surfaces().is_some(), biomes == Biomes::On, "{when}");

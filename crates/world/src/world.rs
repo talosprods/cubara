@@ -393,6 +393,14 @@ impl World {
         self
     }
 
+    /// This world **as it was before the ten lands**
+    /// ([`WorldGen::before_the_lands`]), asked where a world is made too.
+    pub fn before_the_lands(mut self) -> Self {
+        debug_assert_eq!(self.edit_count(), 0, "a world with edits keeps its ground");
+        self.terrain.worldgen = self.terrain.worldgen.before_the_lands();
+        self
+    }
+
     /// This world **under woods** ([`WorldGen::with_wood`]), asked where a world is
     /// made too.
     pub fn with_wood(mut self, wood: crate::worldgen::wood::Wood) -> Self {

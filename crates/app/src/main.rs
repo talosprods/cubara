@@ -1442,7 +1442,7 @@ fn main() {
         std::process::exit(2);
     });
     let tunes = |pair: &[String]| pair[0] == "--bench" && pair[1] == "tune";
-    if biomes != Biomes::Off && args.windows(2).any(tunes) {
+    if biomes != Biomes::default() && args.windows(2).any(tunes) {
         eprintln!("--bench tune judges the game's own land: without --biomes");
         std::process::exit(2);
     }
@@ -1804,12 +1804,12 @@ fn main() {
                 return;
             }
             // `--bench wood [--turns N]`: what a wood costs the workers and then a frame,
-            // the wood off and on by turns, three times each (`docs/BIOMES.md` §11): that of
-            // `--biomes wood`, or with `--biomes on` the lands'. With 0 turns the workers
-            // alone, and no GPU is asked for.
+            // the wood off and on by turns, three times each (`docs/BIOMES.md` §11): the
+            // lands', or with `--biomes wood` that one's. With 0 turns the workers alone,
+            // and no GPU is asked for.
             bench::Target::Wood => {
                 let turns = flag("--turns").and_then(|t| t.parse().ok()).unwrap_or(3);
-                let woods = [Biomes::Wood, Biomes::On][usize::from(biomes == Biomes::On)];
+                let woods = [Biomes::On, Biomes::Wood][usize::from(biomes == Biomes::Wood)];
                 let eye = bench::wood_eye(woods);
                 log::info!("{}", worldgen_cost::wood_run(eye.eye, woods).line());
                 if turns == 0 {
@@ -2067,7 +2067,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees, light, Biomes::Off),
+                    (far_quad_scale, far_trees, light, Biomes::default()),
                     // What is written to the settings is for each quality's own
                     // rings, whatever `--ring-schedule` says.
                     None,
@@ -2264,10 +2264,10 @@ fn main() {
             }
         });
 
-    // The window keeps what it plays: a land that is only being tried never in the
-    // owner's own world, and a world joined is its server's.
+    // The window keeps what it plays: a land that is only there to compare with never in
+    // the owner's own world, and a world joined is its server's.
     let its_own = connect_to.is_none() && present::refuse_owners_world(&paths).is_ok();
-    if biomes != Biomes::Off && !its_own {
+    if biomes != Biomes::default() && !its_own {
         eprintln!("--biomes in a window needs --world <dir>: a test's own world");
         std::process::exit(2);
     }

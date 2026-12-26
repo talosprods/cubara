@@ -23,9 +23,14 @@
 //! what a block *is*; they disagree only about whether it can be seen.
 
 use cubara_voxel::{
-    BlockRegistry, ItemRegistry, OreRegistry, RecipeBook, SmeltBook, StructureRegistry,
+    BiomeRegistry, BlockRegistry, ItemRegistry, OreRegistry, RecipeBook, SmeltBook,
+    StructureRegistry,
 };
+use cubara_world::biome::Surfaces;
+use cubara_world::wood::Wood;
+use cubara_world::World;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The repository root, found relative to this crate rather than to the
 /// process's working directory.
@@ -80,6 +85,40 @@ pub fn load_smelt_book(items: &ItemRegistry) -> SmeltBook {
 /// Load `assets/recipes/*.ron`, resolving ingredient names through `items`.
 pub fn load_recipe_book(items: &ItemRegistry) -> RecipeBook {
     RecipeBook::load(&repo_root().join("assets/recipes"), items).expect("assets/recipes must load")
+}
+
+/// The table of grounds: what each of the ten lands wears
+/// (`assets/biomes`, `assets/worldgen`; `docs/BIOMES.md` §7).
+pub fn load_surfaces() -> Surfaces {
+    Surfaces::load(&repo_root().join("assets"), &load_block_registry())
+        .expect("assets/biomes and assets/worldgen must load")
+}
+
+/// The woods of the ten lands: the trees each names, and how many of each.
+pub fn load_woods() -> Wood {
+    let registry = load_block_registry();
+    let structures = load_structure_registry();
+    let folder = repo_root().join("assets/biomes");
+    let biomes =
+        BiomeRegistry::load(&folder, &registry, &structures).expect("assets/biomes must load");
+    Wood::of_the_lands(&registry, &biomes, &structures.in_a_wood())
+        .expect("the trees the biomes name")
+}
+
+/// `world`, that nobody has touched yet, **with the ten lands on it** (`docs/BIOMES.md`):
+/// their climate and the water it makes, what their ground wears, and their trees.
+pub fn with_the_lands(world: World) -> World {
+    world
+        .with_biomes(Arc::new(load_surfaces()))
+        .with_wood(load_woods())
+}
+
+/// **The world of the game**: the land of `seed` as nobody has touched it. Whoever starts
+/// a world asks for it here, a server and a client that joins one alike (Rule 5): made
+/// over the seed alone it is another world, for the seed says neither what the ground
+/// wears nor which trees stand on it.
+pub fn world(seed: u64) -> World {
+    with_the_lands(World::with_seed(seed))
 }
 
 #[cfg(test)]
