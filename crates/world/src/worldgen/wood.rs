@@ -26,6 +26,8 @@ const STEEPER: i64 = 21;
 /// is as thick as it gets: a tenth of the land, in places some 200 blocks wide.
 /// PROVISIONAL.
 const GROVES: [i32; 2] = [1650, 1900];
+/// How many squares in 1,000 hold an oak in the one forest of step 1.
+const OF_OAKS: u32 = 650;
 /// The ground a tree stands on steps less than this to every side (#359).
 const STEP: i32 = 2;
 /// A tree of a wood is a few boxes wherever it is not blocks (§8.3, and the first of the
@@ -159,8 +161,8 @@ impl Wood {
         })
     }
 
-    /// One giant forest of oaks (step 1): as many trees as that biome has, each as the
-    /// structures of a world of woods have it
+    /// One forest of oaks (step 1) in place of the giant forest: [`OF_OAKS`] of them, whatever
+    /// that land has now, each as the structures of a world of woods have it
     /// ([`StructureRegistry::in_a_wood`](cubara_voxel::StructureRegistry::in_a_wood)).
     /// `None` where either is missing.
     pub fn giant_forest(
@@ -169,10 +171,10 @@ impl Wood {
         structures: &cubara_voxel::StructureRegistry,
     ) -> Option<Self> {
         let mut all = biomes.all().iter();
-        let biome = all.find(|b| b.name == "cubara:giant_forest")?;
+        all.find(|b| b.name == "cubara:giant_forest")?;
         let oaks = Stock {
-            share: biome.trees.share,
-            groves: biome.trees.groves,
+            share: OF_OAKS,
+            groves: 0,
             mix: vec![(0, 1)],
         };
         Self::new(blocks, structures, vec![oaks])

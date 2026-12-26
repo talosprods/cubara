@@ -1,9 +1,9 @@
-// Giants wide apart, one in every eleven squares, over oaks and birches.
+// Giants wide apart, one in every seventeen squares, and few oaks and birches between them.
 Biome(
     name:   "cubara:giant_forest",
     at:     Climate(t: 1300, wet: 700),
     ground: (top: "cubara:forest_moss", sub: "cubara:soil", sub_depth: 4),
     patch:  None,
     bed:    "cubara:gravel",
-    trees:  (share: 650, mix: [("cubara:giant", 3), ("cubara:oak", 14), ("cubara:birch", 5)]),
+    trees:  (share: 360, mix: [("cubara:giant", 1), ("cubara:oak", 4), ("cubara:birch", 1)]),
 )

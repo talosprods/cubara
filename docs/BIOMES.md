@@ -269,7 +269,7 @@ Biome(
 |---|---|---|---|---|--:|---|
 | Tundra | too cold for trees | **lichen**, a quarter gravel | soil 2 | gravel | 4 | spruce, low |
 | Taiga | 0, 550 | **podzol** | soil 3 | gravel | 700 | spruce 9, birch 1 |
-| Giant forest | 13, 700 | **moss** with fallen leaves | soil 4 | gravel | 650 | oak 14, birch 5, giant 3 |
+| Giant forest | 13, 700 | **moss** with fallen leaves | soil 4 | gravel | 360 | oak 4, birch 1, giant 1 |
 | Grassland | 12, 380 | grass | soil 4 | gravel | 20, in a grove 380 more | oak 3, birch 1 |
 | Steppe | 7, 130 | **dry grass** | soil 2 | gravel | 2 | oak |
 | Savanna | 26, 420 | **golden grass**, green in the wet half of the year (`SEASONS.md` §5.3) | soil 3 | sand | 35, in a group 120 more | acacia |
@@ -377,7 +377,7 @@ the sticks and the wooden pick need no recipe of their own for each tree.
 | **Spruce** | 14 to 34 | skirts of needles from low on, each wider than the one over it; a tip of single blocks | mid brown scales (126, 97, 73); blue green (40, 80, 66) |
 | **Acacia** | 11 to 18 | two or three flat plates, each on its own bough of a trunk that forks, together up to 20 wide | grey with furrows (142, 128, 112), cut face orange; olive (108, 134, 54) |
 | **Jungle tree** | 19 to 38 | a wide round roof on boughs over a long bare trunk on roots; strands of leaves hang from it | grey brown with moss (156, 140, 110); deep full green (44, 114, 42) |
-| **Giant** | 32 to 50, on **2 x 2** logs | clouds of leaves one over the other under a round top, the lower ones on boughs; wide roots | red brown with deep upright grooves (178, 116, 84); dark warm green (66, 100, 44) |
+| **Giant** | 37 to 50, on **2 x 2** logs | a trunk bare for 18 to 24 blocks on wide roots; over it clouds of leaves one over the other under a round top, the lower ones on boughs | red brown with deep upright grooves (178, 116, 84); dark warm green (66, 100, 44) |
 
 - A tree is **data**, as the oak of a wood is: a few forms of crown, each some bunches of leaves on a trunk of its own height, each form in three outlines.
   No shape stands in the code, so another tree is another file. All numbers PROVISIONAL.
@@ -665,7 +665,7 @@ the old mesher in the same program, that took 7 to 12% off the job of a chunk or
 gains nothing. What is left at level 0 is leaves; the third lever, fewer trees, would take it off.
 
 **Step 5, as counted**: the woods of five lands beside the same ground without trees and beside the oak wood of step 1, on one thread of GitHub's Linux, the fastest of
-three. A column is what stands over 16 x 16 blocks at level 0, 32 x 32 at level 1 and 64 x 64 at level 2, the mean of 25.
+three. (The giant forest had 650 trees in 1,000 squares then, and has 360 now.) A column is what stands over 16 x 16 blocks at level 0, 32 x 32 at level 1 and 64 x 64 at level 2, the mean of 25.
 
 | ms for a column (its faces): bare / oaks / its own | Level 0 | Level 1 | Level 2 |
 |---|--:|--:|--:|
@@ -843,7 +843,7 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | Straw and needles give soil when he digs them, mud gives mud | each gives itself | `drops:` in the block files |
 | A valley or a canyon belongs to the land it is cut into | its own land down there, a little warmer | `still_air` in `wears.rs` |
 | The kinds of trees change over a walk of twenty minutes | over a few hundred blocks | `BELT` |
-| Giants stand wide apart, one in every eleven squares, with oaks and birches under them | a forest of nothing but giants | `giant_forest.ron` |
+| Giants stand wide apart, one in every seventeen squares, their trunks bare for some twenty blocks, with few oaks and birches between them | a forest of nothing but giants | `giant_forest.ron` |
 | A few low spruces stand on the lower edge of the alpine meadow, and one now and then on the tundra | bare from the tree line on | `alpine_meadow.ron`, `tundra.ron` |
 | A wood is dense: seen from above about half of the ground is under leaves, with clearings | a third: more open, and lighter for the computer | `trees:` in the biome files |
 | Trees are big: an oak in a wood stands 9 to 17 blocks tall, one in thirty is a giant of 21 to 23 (as built, step 1); a jungle tree up to 36, a spruce up to 34, a giant up to 51 on a trunk of four logs | the small trees of today | `assets/structures/` |
