@@ -709,8 +709,9 @@ three. (The giant forest had 650 trees in 1,000 squares then, and has 360 now.) 
 | Voxels | 98,969 / 131,253 | 98,528 / 100,336 | 172,336 / 180,296 | 0 |
 | - leaves that stand up as a wood, level 3 | 0 / 36,150 | 0 / 5,965 | 0 / 17,644 | 0 |
 | - leaves and trunks at level 0 | 229 / 9,393 | 1,073 / 0 | 961 / 0 | 0 |
-| Near trees' models | 59,232 / 72,835 | 53,568 / 27,138 | 90,573 / 40,615 | 0 |
-| - of these facing away from the eye | 32,415 / 36,502 | 24,367 / 13,576 | 40,979 / 20,322 | 0 |
+| Near trees' models, every face (before #365) | 59,232 / 72,835 | 53,568 / 27,138 | 90,573 / 40,615 | 0 |
+| **Near trees' models, as handed over since** | **32,406 / 36,610** | **29,220 / 13,569** | **49,604 / 20,317** | 0 |
+| - of these facing away from the eye | 5,589 / 277 | 19 / 7 | 10 / 24 | 0 |
 | Far terrain | 82,295 / 82,930 | 105,239 / 106,914 | 104,297 / 105,931 | 93,305 / 93,259 |
 | - of these a wood that stands up | 0 / 30,107 | 0 / 36,944 | 0 / 36,589 | 0 / 21,030 |
 | - of these smaller than two pixels | 39,759 / 39,356 | 44,369 / 44,344 | 43,454 / 43,418 | 39,192 / 39,196 |
@@ -723,8 +724,8 @@ three. (The giant forest had 650 trees in 1,000 squares then, and has 360 now.) 
 | Vertex runs (32 a tree > 20) | 442,176 > 58,340 | 267,232 > 47,160 | 254,848 > 48,000 |
 
 - **The far trees were the waste**: 3.7 to 5.4 were handed over for each one seen, the rest stood beside or behind the eye. It is 1.1 now (`PHASE3` §9.16).
-- Half of every near tree's model faces away from the eye and is handed over all the same; the voxels are culled by direction, the models are not. That is the next
-  lever nobody can see.
+- **Half of every near tree's model faced away from the eye** and was handed over all the same. Only the faces on the eye's side are now (§8.3). What still faces away
+  belongs to trees level with the eye, which is then between the two faces and sees neither: the lone oaks on the valley's floor.
 - A giant costs no more than an oak far away: every tree of the woods goes at some 2,180 blocks, whatever its height (`SEEN_AS`). The many are oaks in the valley
   (two in three) and spruces at the peak (two in three).
 
