@@ -1646,10 +1646,13 @@ impl std::ops::Deref for MapsRef<'_> {
     }
 }
 
+/// A column and the land the fit gave it.
+type Fit = ((i32, i32), i32);
+
 /// Sixteen fits of map level 3, those of the columns asked last, each in the slot its place
 /// on the lattice gives it: four by four beside each other have one each. An accelerator.
 #[derive(Default)]
-pub(crate) struct LastFits(std::sync::Mutex<[Option<((i32, i32), i32)>; 16]>);
+pub(crate) struct LastFits(std::sync::Mutex<[Option<Fit>; 16]>);
 
 /// A rectangle of regions of one map level, held so that columns can be answered
 /// without a lock.
