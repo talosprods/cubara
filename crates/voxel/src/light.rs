@@ -170,10 +170,9 @@ impl LightInput {
                     continue;
                 };
                 let [bottom, from] = rows.map(|row| (row + corner).min(BOX as i32 - 1));
-                if from < 0 || from <= bottom {
-                    continue;
+                if from >= 0 {
+                    leaves[from as usize * BOX + z] |= 1 << x;
                 }
-                leaves[from as usize * BOX + z] |= 1 << x;
                 if bottom >= 0 {
                     land[bottom as usize * BOX + z] |= 1 << x;
                 }
