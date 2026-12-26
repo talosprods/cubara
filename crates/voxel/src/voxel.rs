@@ -375,21 +375,6 @@ impl Chunk {
         self.storage.ids(Self::VOLUME)
     }
 
-    /// The block id at a local position, with bounds handling: anything
-    /// outside the chunk counts as air. The mesher's primitive -- unlike
-    /// [`is_solid`](Self::is_solid) it doesn't collapse to a bool, since a
-    /// greedy quad also needs to know *which* block it belongs to.
-    fn block_at(&self, x: i32, y: i32, z: i32) -> BlockId {
-        if x < 0 || y < 0 || z < 0 {
-            return BlockId::AIR;
-        }
-        let (x, y, z) = (x as usize, y as usize, z as usize);
-        if x >= Self::SIZE || y >= Self::SIZE || z >= Self::SIZE {
-            return BlockId::AIR;
-        }
-        self.get(x, y, z)
-    }
-
     /// Build a chunk by asking `f` for each local block's id.
     ///
     /// Samples every cell into a flat buffer first, then chooses `Uniform` or
@@ -4333,7 +4318,7 @@ mod tests {
             ][bit]
         };
         let registry = registry();
-        for round in 0..256 {
+        for (round, shades) in SHADES.iter().enumerate() {
             for d in 0..3 {
                 let (u, v) = across(d);
                 let mut chunk = empty();
@@ -4343,13 +4328,13 @@ mod tests {
                     let [x, y, z] = p.map(|c: i32| c as usize);
                     set(&mut chunk, x, y, z);
                 }
-                let block = |x: i32, y: i32, z: i32| chunk.block_at(x, y, z);
+                let block = |x: i32, y: i32, z: i32| chunk.get(x as usize, y as usize, z as usize);
                 let solid = |x: i32, y: i32, z: i32| block(x, y, z) != BlockId::AIR;
                 let cells = Cells::read([16; 3], &registry, block);
                 let read = cells.round(d, 5, (7, 9)).expect("inside");
                 assert_eq!(usize::from(read), round, "across {d}");
                 let rule = face_ao_of(&solid, d, u, v, 5, 7, 9);
-                assert_eq!(SHADES[round], rule, "{round:08b} across {d}");
+                assert_eq!(*shades, rule, "{round:08b} across {d}");
             }
         }
     }
