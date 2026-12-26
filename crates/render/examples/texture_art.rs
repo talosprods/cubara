@@ -820,7 +820,12 @@ fn fringed(top: &[Rgba], least: u32, more: u32, seed: u32) -> Vec<Rgba> {
         .collect()
 }
 
-/// The straw of the dry lands: short strokes that lean a little, light and dark yellow.
+/// Blades that stand up or lean a little to one side.
+const BLADES: &[[i32; 2]] = &[[0, -1], [0, -1], [1, -1], [-1, -1]];
+/// Strokes that lie every way.
+const CROSSED: &[[i32; 2]] = &[[1, 0], [0, 1], [1, 1], [1, -1]];
+
+/// The steppe's straw, light and dark yellow.
 const STRAW: Floor = Floor {
     ground: [[190, 166, 90], [180, 158, 86]],
     tones: &[
@@ -831,31 +836,123 @@ const STRAW: Floor = Floor {
     ],
     strokes: 42,
     lengths: &[2, 2, 3],
-    ways: &[[0, -1], [0, -1], [1, -1], [-1, -1]],
+    ways: BLADES,
     room: [1.0; 2],
     grain: 0.05,
     seed: 0xD3,
 };
 
+/// The savanna's grass: a warm gold, redder than straw.
+const SAVANNA: Floor = Floor {
+    ground: [[206, 149, 68], [196, 139, 64]],
+    tones: &[
+        [222, 168, 86],
+        [216, 160, 78],
+        [182, 125, 56],
+        [189, 132, 60],
+    ],
+    seed: 0xD7,
+    ..STRAW
+};
+
+/// The rainforest's: the fullest and warmest green there is.
+const JUNGLE: Floor = Floor {
+    ground: [[75, 146, 35], [67, 134, 32]],
+    tones: &[[96, 167, 45], [88, 159, 41], [55, 118, 28], [61, 126, 31]],
+    strokes: 46,
+    lengths: &[2, 3],
+    seed: 0xB3,
+    ..STRAW
+};
+
+/// The floor of the giant forest: deep moss, with leaves that fell ([`LITTER`]).
+const MOSS: Floor = Floor {
+    ground: [[90, 116, 50], [83, 108, 46]],
+    tones: &[[101, 127, 56], [97, 122, 54], [77, 101, 43], [81, 105, 45]],
+    strokes: 44,
+    lengths: &[2, 3],
+    ways: CROSSED,
+    seed: 0xA5,
+    ..STRAW
+};
+const LITTER: &[Fleck] = &[
+    Fleck(7, [2, 1], [134, 100, 48], 0x97),
+    Fleck(6, [1, 2], [120, 84, 44], 0x98),
+    Fleck(4, [1, 1], [150, 128, 62], 0x99),
+];
+
+/// The tundra's lichen: a grey olive, with rusty flecks ([`RUST`]).
+const LICHEN: Floor = Floor {
+    ground: [[138, 140, 110], [128, 131, 102]],
+    tones: &[
+        [154, 156, 127],
+        [147, 149, 120],
+        [114, 118, 90],
+        [120, 123, 95],
+    ],
+    strokes: 30,
+    lengths: &[1, 2, 2],
+    ways: CROSSED,
+    grain: 0.06,
+    seed: 0x64,
+    ..STRAW
+};
+const RUST: &[Fleck] = &[
+    Fleck(6, [1, 1], [166, 102, 60], 0x65),
+    Fleck(3, [2, 1], [152, 88, 54], 0x66),
+];
+
+/// The meadow above the trees: a pale, cool green, with tiny white and yellow flowers
+/// ([`FLOWERS`]).
+const ALPINE: Floor = Floor {
+    ground: [[142, 176, 138], [132, 166, 129]],
+    tones: &[
+        [152, 185, 147],
+        [147, 180, 143],
+        [123, 157, 121],
+        [128, 162, 125],
+    ],
+    lengths: &[1, 2, 2],
+    grain: 0.045,
+    seed: 0xC3,
+    ..STRAW
+};
+/// Hardly lighter than the grass, and pale tufts between them: few bright ones stood in
+/// rows from twenty blocks on, one a block.
+const FLOWERS: &[Fleck] = &[
+    Fleck(5, [1, 1], [198, 214, 188], 0x8D),
+    Fleck(3, [1, 1], [200, 196, 124], 0x8E),
+    Fleck(5, [1, 1], [170, 195, 162], 0x89),
+];
+
 /// The floor of a needle wood: short needles across each other in orange brown and dark
-/// brown, and a green one here and there ([`needles`]).
+/// brown, and a green one here and there.
 const NEEDLES: Floor = Floor {
     ground: [[126, 84, 42], [110, 74, 37]],
     tones: &[[146, 96, 45], [138, 91, 43], [98, 66, 35], [104, 70, 37]],
     strokes: 44,
     lengths: &[2, 3],
-    ways: &[[1, 0], [0, 1], [1, 1], [1, -1]],
+    ways: CROSSED,
     room: [1.0; 2],
     grain: 0.07,
     seed: 0xE3,
 };
+const GREEN_NEEDLES: &[Fleck] = &[Fleck(4, [1, 1], [108, 100, 52], NEEDLES.seed ^ 0x55)];
 
-fn needles() -> Vec<Rgba> {
-    let mut out = floor(&NEEDLES);
-    for [x, y] in spread(4, [1.0; 2], NEEDLES.seed ^ 0x55) {
-        out[y as usize * N + x as usize] = shade([108, 100, 52], 1.0);
+/// What lies strewn over a floor: how many, how wide and high, their tone, and the seed of
+/// their places.
+struct Fleck(usize, [usize; 2], [u8; 3], u32);
+
+fn strewn(mut floor: Vec<Rgba>, flecks: &[Fleck]) -> Vec<Rgba> {
+    for &Fleck(count, [wide, high], tone, seed) in flecks {
+        for [x, y] in spread(count, [1.0; 2], seed) {
+            for k in 0..wide * high {
+                let (x, y) = (x as usize + k % wide, y as usize + k / wide);
+                floor[y % N * N + x % N] = shade(tone, 1.0);
+            }
+        }
     }
-    out
+    floor
 }
 
 /// Wet ground: smooth and dark, flat streaks on it that are lighter and cooler where water
@@ -1413,11 +1510,21 @@ fn main() {
         save(&dir, table.texture, &loose(k));
     }
     // The lands' own grounds (`docs/BIOMES.md` §7.4).
-    let (straw, needles) = (floor(&STRAW), needles());
-    save(&dir, "dry_grass_side", &fringed(&straw, 3, 2, STRAW.seed));
-    save(&dir, "dry_grass_top", &straw);
-    save(&dir, "podzol_side", &fringed(&needles, 2, 1, NEEDLES.seed));
-    save(&dir, "podzol_top", &needles);
+    // A deep fringe on the side: from below one sees more side than top, and a hill has to
+    // have its land's colour from there too.
+    let turf = |name: &str, f: &Floor, flecks: &[Fleck], [least, more]: [u32; 2]| {
+        let top = strewn(floor(f), flecks);
+        let side = fringed(&top, least, more, f.seed);
+        save(&dir, &format!("{name}_side"), &side);
+        save(&dir, &format!("{name}_top"), &top);
+    };
+    turf("dry_grass", &STRAW, &[], [8, 4]);
+    turf("savanna_grass", &SAVANNA, &[], [8, 4]);
+    turf("jungle_grass", &JUNGLE, &[], [8, 5]);
+    turf("forest_moss", &MOSS, LITTER, [8, 4]);
+    turf("tundra_lichen", &LICHEN, RUST, [8, 3]);
+    turf("alpine_grass", &ALPINE, FLOWERS, [8, 3]);
+    turf("podzol", &NEEDLES, GREEN_NEEDLES, [2, 1]);
     save(&dir, "mud", &floor(&MUD));
 
     // Item icons: sprites on a transparent tile, named `item_<item>` so no

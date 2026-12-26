@@ -1,4 +1,4 @@
-// The straw turf of the steppe, the savanna and the tundra.
+// The straw turf of the steppe.
 //
 // Digging it gives soil; the item is the block itself, as grass has one.
 ItemDef(

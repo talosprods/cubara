@@ -2700,7 +2700,7 @@ mod tests {
             oak: Some(crate::worldgen::Oak {
                 log: ground.stone,
                 leaves: ground.stone,
-                grows_on: ground.grass,
+                grows_on: ground.grass.into(),
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 2,

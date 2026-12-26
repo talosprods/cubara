@@ -209,7 +209,7 @@ fn a_land_wears_its_patches() {
     for (land, top, sub, patch, share) in [
         (
             "cubara:tundra",
-            "cubara:dry_grass",
+            "cubara:tundra_lichen",
             "cubara:soil",
             "cubara:gravel",
             250,

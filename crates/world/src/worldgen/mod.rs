@@ -4587,7 +4587,7 @@ pub(crate) mod tests {
             oak: Some(Oak {
                 log: BlockId(10),
                 leaves: BlockId(11),
-                grows_on: BlockId(1),
+                grows_on: BlockId(1).into(),
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 4,
@@ -4682,7 +4682,7 @@ pub(crate) mod tests {
         let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let mut blocks = tree_blocks();
         blocks.oak = Some(Oak {
-            grows_on: BlockId(99),
+            grows_on: BlockId(99).into(),
             ..blocks.oak.unwrap()
         });
         for cz in -3..3 {
@@ -5651,8 +5651,8 @@ pub(crate) mod tests {
                     !tile.tree_may_grow(x, z, g.surface, false, blocks),
                     "{name}: ({x}, {z})"
                 );
-                would += (tile.material_at(x, g.surface, z, g.surface, g.cover, false, blocks)
-                    == oak.grows_on) as u32;
+                let top = tile.material_at(x, g.surface, z, g.surface, g.cover, false, blocks);
+                would += oak.grows_on.holds(top) as u32;
             }
             assert!(would > 0, "{name}: no river column that could bear a tree");
         }
