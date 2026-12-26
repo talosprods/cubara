@@ -317,7 +317,7 @@ mod tests {
         let crowns = structures.woods().expect("a wood").clone();
         let forms = crowns.forms().count();
         assert!(
-            forms <= crate::far_trees::MAX_HEIGHTS,
+            forms <= crate::far_trees::MAX_FORMS,
             "{forms} forms: the far trees' shader has no room for them all"
         );
         for hundredths in [NEAR_BY, WIDE_BY] {

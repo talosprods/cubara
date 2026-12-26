@@ -354,8 +354,8 @@ impl AnisoChunk {
         }
     }
 
-    /// [`Chunk::block_at`]'s bounds handling, over the lattice the mesh is
-    /// built on ([`mesh_dims`](Self::mesh_dims)).
+    /// The block at a place of the lattice the mesh is built on
+    /// ([`mesh_dims`](Self::mesh_dims)); anything outside it counts as air.
     fn block_at(&self, x: i32, y: i32, z: i32) -> BlockId {
         if x < 0 || y < 0 || z < 0 {
             return BlockId::AIR;

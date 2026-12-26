@@ -34,6 +34,8 @@ use crate::bench::{GateEye, GATE_EYES};
 use crate::far_census_horizon::{Horizon, HorizonTile};
 use crate::far_streaming::{far_view_scaled, to_far_faces, FarQuality};
 
+mod frame;
+
 const SIZE: (u32, u32) = (1920, 1080);
 
 /// Camera directions sampled along the path the bench measures: frame

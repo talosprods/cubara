@@ -1018,3 +1018,46 @@ fn what_a_slope_bares() {
         }
     }
 }
+
+/// **A drift's flowers are strewn**: one column of three, in no pattern that a shift of a
+/// few blocks lays over itself; every other ground stays what it is.
+#[test]
+fn the_flowers_of_a_drift_are_strewn() {
+    let registry = blocks();
+    let surfaces = surfaces();
+    let flowers = registry.id_of("cubara:alpine_flowers").expect("a block");
+    let drift = (0..surfaces.all().len() as u8)
+        .map(SurfaceId)
+        .find(|&s| surfaces.get(s).top == flowers)
+        .expect("the flowers' ground");
+    let has = |x, z| surfaces.strewn(drift, [x, z]) == drift;
+    let square = || (-48..48).flat_map(|x| (-48..48).map(move |z| (x, z)));
+    let kept = square().filter(|&(x, z)| has(x, z)).count();
+    assert!((2700..3450).contains(&kept), "{kept} of 9216");
+    for (dx, dz) in (0..8).flat_map(|dx| (0..8).map(move |dz| (dx, dz))).skip(1) {
+        let same = square()
+            .filter(|&(x, z)| has(x, z) && has(x + dx, z + dz))
+            .count();
+        assert!(
+            same * 2 < kept,
+            "{same} of {kept} over themselves at {dx}, {dz}"
+        );
+    }
+    let meadow = surfaces.strewn(
+        drift,
+        (0..).map(|x| [x, 0]).find(|&[x, z]| !has(x, z)).unwrap(),
+    );
+    assert_eq!(
+        surfaces.get(meadow).top,
+        registry.id_of("cubara:alpine_grass").expect("a block")
+    );
+    for other in (0..surfaces.all().len() as u8)
+        .map(SurfaceId)
+        .filter(|&s| s != drift)
+    {
+        assert!(
+            (0..8).all(|x| surfaces.strewn(other, [x, 0]) == other),
+            "{other:?}"
+        );
+    }
+}
