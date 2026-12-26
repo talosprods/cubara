@@ -43,9 +43,17 @@ fn column(s: &Server) -> [i32; 3] {
 /// What is wrong with the start of `seed`, or nothing.
 fn faults(seed: u64) -> Vec<&'static str> {
     let (s, lands) = server(seed);
+    // What the search cost: within its budget, but for the batch it ends in.
+    let mut spent = cubara_world::start::Spent::default();
+    let terrain = s.terrain.expect("assets are loaded");
+    cubara_world::start::find_spending(&s.world.untouched(), &lands, terrain, &mut spent);
+    println!(
+        "seed {seed}: {} regions, {} asked",
+        spent.regions(),
+        spent.asked
+    );
     let [x, feet, z] = column(&s);
     let (world, gen) = (&s.world, s.world.worldgen());
-    let terrain = s.terrain.expect("assets are loaded");
     let here = world.column(x, z);
     let surface = here.surface;
     let c = climate(world.maps(), x, z);
@@ -80,6 +88,7 @@ fn faults(seed: u64) -> Vec<&'static str> {
     let water = (-32..=32)
         .any(|j| (-32..=32).any(|i| world.column(x + i * 8, z + j * 8).water_top.is_some()));
     [
+        (spent.regions() > 56 || spent.asked > 48, "over the budget"),
         (feet != surface + 2, "not on the surface"),
         (here.water_top.is_some() || surface < SEA_LEVEL + 2, "wet"),
         (

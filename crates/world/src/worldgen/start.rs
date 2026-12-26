@@ -40,6 +40,33 @@ const FOR_ITS_KIND: usize = 2;
 /// there is is asked: a long walk over land that seldom passes makes many regions.
 const WAIT_RINGS: i32 = 6;
 
+/// **The search has a budget**, so that a world never waits long to open: after this many
+/// squares of the fine map, or this many places asked for their blocks, it takes the best
+/// it has. Counted, never timed: every machine stops at the same place. **Chosen, not
+/// derived.**
+pub const REGIONS_MOST: usize = 40;
+pub const ASKED_MOST: usize = 32;
+/// The side of a region of the fine map, in blocks.
+const REGION: i32 = 2048;
+
+/// What a search has cost: the regions of the fine map its places read, and the places it
+/// asked for their blocks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Spent {
+    regions: std::collections::BTreeSet<(i32, i32)>,
+    pub asked: usize,
+}
+
+impl Spent {
+    pub fn regions(&self) -> usize {
+        self.regions.len()
+    }
+
+    fn all(&self) -> bool {
+        self.regions.len() >= REGIONS_MOST || self.asked >= ASKED_MOST
+    }
+}
+
 /// The least a start stands above the sea, in blocks.
 const ABOVE_SEA: i32 = 2;
 /// **The search goes over the coarse ground first** (#350): asking a column's
@@ -315,7 +342,13 @@ fn way_scores(world: &World, lands: &Lands, view: &View, from: [i32; 2], ground:
 }
 
 /// The place `(x, z)` of the rings scored, if it passes the rules that need no block.
-fn place(world: &World, lands: &Lands, kind: Kind, x: i32, z: i32) -> Option<Place> {
+fn place(
+    world: &World,
+    lands: &Lands,
+    kind: Kind,
+    spent: &mut Spent,
+    [x, z]: [i32; 2],
+) -> Option<Place> {
     let climate = may_be_temperate_land(world, x, z)?;
     let maps = world.maps();
     // The seasons at any height near that of the coarser map, before a region of the
@@ -328,6 +361,11 @@ fn place(world: &World, lands: &Lands, kind: Kind, x: i32, z: i32) -> Option<Pla
     {
         return None;
     }
+    let reach = NEAR + HILL + 64;
+    for [i, j] in [[-1, -1], [1, -1], [-1, 1], [1, 1]] {
+        let corner = [x + i * reach, z + j * reach].map(|v| v.div_euclid(REGION));
+        spent.regions.insert((corner[0], corner[1]));
+    }
     let (own, low, high) = maps.nodes_round(x, z, ROUND);
     let blocks = SEA_LEVEL + own.div_euclid(256);
     let relief = (high - low).div_euclid(256);
@@ -338,7 +376,6 @@ fn place(world: &World, lands: &Lands, kind: Kind, x: i32, z: i32) -> Option<Pla
     if NOT_IN.contains(&name) {
         return None;
     }
-    let reach = NEAR + HILL + 64;
     let view = maps.view(3, [x - reach, z - reach], [x + reach, z + reach]);
     // The highest ground near that is level: a view from a little higher up. The nearest
     // and then the first of the highest.
@@ -584,6 +621,16 @@ const DEGREE: i32 = (u32::MAX / 360) as i32;
 /// **Where a new player of `world` begins**, or `None` in a world without lands, and
 /// where no place within [`REACH`] of the origin will do.
 pub fn find(world: &World, registry: &BiomeRegistry, terrain: TerrainBlocks) -> Option<Start> {
+    find_spending(world, registry, terrain, &mut Spent::default())
+}
+
+/// [`find`], saying what it cost.
+pub fn find_spending(
+    world: &World,
+    registry: &BiomeRegistry,
+    terrain: TerrainBlocks,
+    spent: &mut Spent,
+) -> Option<Start> {
     world.worldgen().surfaces()?;
     let lands = Lands { registry };
     let kind = Kind::of(world.seed());
@@ -600,10 +647,12 @@ pub fn find(world: &World, registry: &BiomeRegistry, terrain: TerrainBlocks) -> 
                 if lx.abs().max(lz.abs()) != ring {
                     continue;
                 }
-                places.extend(place(world, &lands, kind, lx * STEP, lz * STEP));
+                places.extend(place(world, &lands, kind, spent, [lx * STEP, lz * STEP]));
                 since = since.or((!places.is_empty()).then_some(ring));
                 let waited = since.is_some_and(|first| ring > first + WAIT_RINGS);
-                if places.len() < BATCH && !(waited && places.len() >= ENOUGH) {
+                let over =
+                    spent.all() && (!places.is_empty() || other.is_some() || lacking.is_some());
+                if places.len() < BATCH && !(waited && places.len() >= ENOUGH) && !over {
                     continue;
                 }
                 // The best first; a stable sort keeps the order of the rings on a tie.
@@ -614,6 +663,7 @@ pub fn find(world: &World, registry: &BiomeRegistry, terrain: TerrainBlocks) -> 
                     kind,
                     &places,
                     terrain,
+                    spent,
                     &mut other,
                     &mut lacking,
                 );
@@ -623,7 +673,9 @@ pub fn find(world: &World, registry: &BiomeRegistry, terrain: TerrainBlocks) -> 
                 places.clear();
                 since = None;
                 batches += 1;
-                let enough = (batches >= FOR_ITS_KIND && other.is_some())
+                // At the budget's end the best there is, if there is any.
+                let enough = (spent.all() && (other.is_some() || lacking.is_some()))
+                    || (batches >= FOR_ITS_KIND && other.is_some())
                     || (batches >= BATCHES && lacking.is_some());
                 if enough {
                     return other.or(lacking).map(|(_, start)| start);
@@ -638,6 +690,7 @@ pub fn find(world: &World, registry: &BiomeRegistry, terrain: TerrainBlocks) -> 
         kind,
         &places,
         terrain,
+        spent,
         &mut other,
         &mut lacking,
     );
@@ -652,12 +705,17 @@ fn best_of(
     kind: Kind,
     places: &[Place],
     terrain: TerrainBlocks,
+    spent: &mut Spent,
     other: &mut Option<(i32, Start)>,
     lacking: &mut Option<(i32, Start)>,
 ) -> Option<Start> {
     let mut best: Option<(i32, Start)> = None;
     let mut held = 0;
     for p in places.iter().take(ASKED) {
+        if spent.asked >= ASKED_MOST && (best.is_some() || other.is_some() || lacking.is_some()) {
+            break;
+        }
+        spent.asked += 1;
         let Some((sight, border, near, start)) = column_near(world, lands, p.spot, terrain) else {
             continue;
         };

@@ -140,8 +140,10 @@ pub fn starts(
         let was = clock.elapsed().as_millis();
         server.world = fresh();
         let clock = std::time::Instant::now();
-        cubara_world::start::find(&server.world, &lands, terrain);
+        let mut spent = cubara_world::start::Spent::default();
+        cubara_world::start::find_spending(&server.world, &lands, terrain, &mut spent);
         let is = clock.elapsed().as_millis();
+        let (regions, asked) = (spent.regions(), spent.asked);
         server.world = fresh();
         let player = server
             .local
@@ -164,7 +166,7 @@ pub fn starts(
         let tree = gen.trunk_within(x, z, 512);
         let far = |d: Option<i32>| d.map_or("over 512".into(), |d| d.to_string());
         lines += &format!(
-            "seed {seed} | {land} | height {} | water {} | tree {} | at {x},{z} | yaw {:.0} pitch {:.0} | opened in {took} ms | search was {was} ms, is {is} ms\n",
+            "seed {seed} | {land} | height {} | water {} | tree {} | at {x},{z} | yaw {:.0} pitch {:.0} | opened in {took} ms | search was {was} ms, is {is} ms | {regions} regions, {asked} asked\n",
             gen.surface_height(x, z) - cubara_world::SEA_LEVEL,
             far(water),
             far(tree),
