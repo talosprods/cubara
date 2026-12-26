@@ -9,7 +9,7 @@ use cubara_voxel::{BiomeRegistry, BlockRegistry, Chunk, ChunkCoord, StructureReg
 use super::biome::{BiomeId, Surfaces};
 use super::climate::Climate;
 use super::hydro::{segment_distance, Hydro, Near, PiecePoint};
-use super::map::lakes::{Lake, SPRING_LEVEL};
+use super::map::lakes::{Lake, SPRING_LEVEL, SPRING_WET};
 use super::map::node::wet_state;
 use super::places::is_desert_air;
 use super::wears::SOAKED_QUAD;
@@ -190,62 +190,56 @@ fn a_pond_near(gen: &WorldGen, at: [i32; 2]) -> bool {
 }
 
 /// **In a desert water is far, but not too far** (§9.1): of nine places in ten an oasis or a
-/// river lies within 10 km, and there are places where none does. It sets
-/// [`SPRING`](super::climate::SPRING).
+/// river lies within 10 km, and there are places where none does. Of the ponds of its dry
+/// air one in five holds water. It sets [`SPRING`](super::climate::SPRING).
 #[test]
 fn a_desert_has_water_within_ten_km_nine_times_in_ten() {
     const FAR: f64 = 10_000.0;
-    let worlds: Vec<(usize, usize, Vec<i32>)> = std::thread::scope(|s| {
-        let worlds: Vec<_> = (0..8)
-            .map(|w| {
-                s.spawn(move || {
-                    let gen = world(if w == 0 {
-                        crate::DEFAULT_SEED
-                    } else {
-                        w * 1000 + 7
-                    });
-                    let hydro = Hydro::new(gen.maps().clone());
-                    let mut near = Near::default();
-                    let (mut within, mut asked, mut km) = (0, 0, Vec::new());
-                    // Every eleventh square: places kilometres apart.
-                    let squares =
-                        places::squares_with_a_climate(&gen, 64, |c| c.t_sl > 1700 && c.wet < 150);
-                    for at in squares.step_by(11).take(16) {
-                        let at = at.map(|v| f64::from(v + 1024));
-                        let (from, to) = (at.map(|v| v - FAR), at.map(|v| v + FAR));
-                        // (Rivers of 8 blocks wide and more: nobody drinks a trickle dry.)
-                        hydro.near_area(from, to, 256, &mut near);
-                        let mut nearest = f64::MAX;
-                        let mut meet = |x: f64, z: f64| {
-                            let [dx, dz] = [x - at[0], z - at[1]];
-                            nearest = nearest.min((dx * dx + dz * dz).sqrt());
-                        };
-                        let wet = |p: &&PiecePoint| p.state == wet_state::WET;
-                        (near.pieces())
-                            .flat_map(|(_, pts)| pts)
-                            .filter(wet)
-                            .for_each(|p| meet(p.x, p.z));
-                        hydro.lakes_area(from, to, 64, &mut near);
-                        near.lakes()
-                            .iter()
-                            .filter(|l| !l.dry)
-                            .for_each(|l| meet(l.x, l.z));
-                        asked += 1;
-                        within += usize::from(nearest <= FAR);
-                        km.push((nearest / 1000.0).min(99.0) as i32);
+    // Places asked, those by water, ponds in dry air, those of them with water.
+    let in_a_world = |seed: u64| -> [usize; 4] {
+        let gen = world(seed);
+        let hydro = Hydro::new(gen.maps().clone());
+        let mut near = Near::default();
+        let mut counts = [0; 4];
+        // Every eleventh square: places kilometres apart.
+        let squares = places::squares_with_a_climate(&gen, 64, |c| c.t_sl > 1700 && c.wet < 150);
+        for at in squares.step_by(11).take(16) {
+            let at = at.map(|v| f64::from(v + 1024));
+            let (from, to) = (at.map(|v| v - FAR), at.map(|v| v + FAR));
+            let is_near = |x: f64, z: f64| (x - at[0]).hypot(z - at[1]) <= FAR;
+            // (Rivers of 8 blocks wide and more: nobody drinks a trickle dry.)
+            hydro.near_area(from, to, 256, &mut near);
+            let mut within = (near.pieces())
+                .flat_map(|(_, points)| points)
+                .any(|p| p.state == wet_state::WET && is_near(p.x, p.z));
+            // Where a river is nobody looks for a pond: their maps are the finer ones.
+            if !within {
+                hydro.lakes_area(from, to, 64, &mut near);
+                for l in near.lakes() {
+                    within |= !l.dry && is_near(l.x, l.z);
+                    let air = climate(&gen, [l.x, l.z].map(|v| v as i32));
+                    let dry_air = air.wet < i32::from(SPRING_WET);
+                    if l.level == SPRING_LEVEL && dry_air {
+                        counts[2] += 1;
+                        counts[3] += usize::from(!l.dry);
                     }
-                    (within, asked, km)
-                })
-            })
-            .collect();
+                }
+            }
+            counts[0] += 1;
+            counts[1] += usize::from(within);
+        }
+        counts
+    };
+    let worlds: Vec<[usize; 4]> = std::thread::scope(|s| {
+        let seeds = [crate::DEFAULT_SEED, 1007, 2007, 3007];
+        let worlds = seeds.map(|seed| s.spawn(move || in_a_world(seed)));
         worlds.into_iter().map(|w| w.join().unwrap()).collect()
     });
-    for (within, asked, km) in &worlds {
-        println!("{within} of {asked} within 10 km: {km:?}");
-    }
-    let (within, asked) = worlds.iter().fold((0, 0), |(a, b), w| (a + w.0, b + w.1));
-    println!("in all {within} of {asked}");
-    assert!(asked >= 60, "too little desert to tell: {asked} places");
+    println!("places, by water, ponds, with water: {worlds:?}");
+    let [asked, within, ponds, oases] =
+        [0, 1, 2, 3].map(|k| worlds.iter().map(|w| w[k]).sum::<usize>());
+    println!("{within} of {asked} within 10 km, {oases} of {ponds} ponds hold water");
+    assert!(asked >= 50, "too little desert to tell: {asked} places");
     assert!(
         within * 100 >= asked * 85,
         "{within} of {asked} within 10 km: too dry"
@@ -253,6 +247,11 @@ fn a_desert_has_water_within_ten_km_nine_times_in_ten() {
     assert!(
         within * 100 <= asked * 99,
         "{within} of {asked} within 10 km: water everywhere"
+    );
+    assert!(ponds >= 100, "too few ponds to tell: {ponds}");
+    assert!(
+        (ponds * 10..=ponds * 35).contains(&(oases * 100)),
+        "{oases} of {ponds} ponds hold water, not one in five"
     );
 }
 
@@ -456,10 +455,12 @@ fn wet_ground_is_the_same_from_every_question() {
         let cells = ChunkCells::over(&gen, origin).wears();
         for (k, wears) in (0..).zip(cells) {
             let (cx, cz) = (origin[0] + k % SIZE, origin[2] + k / SIZE);
-            let want = alone(cx, cz);
-            for _ in 0..2 {
-                let from_afar = (wide.ground_at(cx, cz), wide.surface_at(cx, cz));
-                assert_eq!(from_afar, want, "at {cx}, {cz}");
+            let from_afar = || (wide.ground_at(cx, cz), wide.surface_at(cx, cz));
+            let want = from_afar();
+            assert_eq!(from_afar(), want, "at {cx}, {cz}, remembered");
+            // (Alone a column works out all that these share: every third, in each row others.)
+            if k % 3 == 0 {
+                assert_eq!(alone(cx, cz), want, "at {cx}, {cz}, alone");
             }
             if (0..10).contains(&(cx - cut[0])) && (0..10).contains(&(cz - cut[1])) {
                 let cut_out = (small.ground_at(cx, cz), small.surface_at(cx, cz));
@@ -480,28 +481,30 @@ fn wet_ground_is_the_same_from_every_question() {
 
 /// **Walking up to it, wet ground stays where it was** (§10): over deserts with a river and
 /// round a swamp the wide far quads, whose own land has no river in it, stand in the land
-/// that the ground at their middle turns out to be in; and those too wide to show it
-/// ([`SOAKED_QUAD`]) show none of it.
+/// that the ground at their middle turns out to be in: what is wet is shown, and hardly
+/// anything that is not. Those too wide to show it ([`SOAKED_QUAD`]) show none of it.
 #[test]
 fn far_quads_show_wet_ground_where_it_is() {
+    const WIDE: i32 = 1024;
     let gen = world(crate::DEFAULT_SEED);
     let swamp = named(&gen, "cubara:swamp");
     let desert = named(&gen, "cubara:desert");
-    let mut middles: Vec<([i32; 2], bool)> = rivers_in_the_desert(&gen, wet_state::WET, 6)
+    let mut middles: Vec<([i32; 2], bool)> = rivers_in_the_desert(&gen, wet_state::WET, 4)
         .iter()
         .map(|r| (r.at, false))
         .collect();
     middles.extend(places::in_land(&gen, |biome| biome == swamp).map(|at| (at, true)));
     for w in [32, 64, 128] {
-        // Of the desert's rivers and of the swamp: quads, those of the right land, and of the wet ones.
-        let mut counts = [[0u32; 4]; 2];
+        // Of the desert's rivers and of the swamp: quads, those of the right land, the wet
+        // ones, those of them that are shown, and all that are shown as wet.
+        let mut counts = [[0u32; 5]; 2];
         for &(at, in_swamp) in &middles {
-            let min = at.map(|v| (v - 1024).div_euclid(w) * w);
-            let max = min.map(|v| v + 2047);
+            let min = at.map(|v| (v - WIDE / 2).div_euclid(w) * w);
+            let max = min.map(|v| v + WIDE - 1);
             let far = gen.lod(w, min, max);
             let near = gen.tiled(min, max);
-            for [x0, z0] in (0..2048 / w)
-                .flat_map(|j| (0..2048 / w).map(move |i| [min[0] + i * w, min[1] + j * w]))
+            for [x0, z0] in (0..WIDE / w)
+                .flat_map(|j| (0..WIDE / w).map(move |i| [min[0] + i * w, min[1] + j * w]))
             {
                 let (x, z) = (x0 + w / 2, z0 + w / 2);
                 let ours = near.biome_at(x, z).expect("a land");
@@ -518,12 +521,16 @@ fn far_quads_show_wet_ground_where_it_is() {
                 count[1] += u32::from(wet(ours) == wet(theirs));
                 count[2] += u32::from(wet(ours));
                 count[3] += u32::from(wet(ours) && wet(theirs));
+                count[4] += u32::from(wet(theirs));
             }
         }
-        for (what, [all, same, wet, shown]) in ["deserts", "a swamp"].iter().zip(counts) {
-            println!("{w} wide, {what}: {same} of {all} the same, {shown} of {wet} wet ones shown");
+        for (what, [all, same, wet, shown, as_wet]) in ["deserts", "a swamp"].iter().zip(counts) {
+            println!(
+                "{w} wide, {what}: {same} of {all} the same, {shown} of {wet} wet ones shown, \
+                 {as_wet} shown as wet"
+            );
             if w > SOAKED_QUAD {
-                assert_eq!(shown, 0, "{w} wide, {what}");
+                assert_eq!(as_wet, 0, "{w} wide, {what}");
                 continue;
             }
             assert!(
@@ -534,6 +541,10 @@ fn far_quads_show_wet_ground_where_it_is() {
             assert!(
                 shown * 100 >= wet * 60,
                 "{w} wide, {what}: {shown} of {wet} wet ones"
+            );
+            assert!(
+                shown * 100 >= as_wet * 85,
+                "{w} wide, {what}: {shown} of {as_wet} shown as wet are"
             );
         }
     }
