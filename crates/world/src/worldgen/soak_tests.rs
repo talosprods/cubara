@@ -4,21 +4,26 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cubara_voxel::{BlockRegistry, Chunk, ChunkCoord};
+use cubara_voxel::{BiomeRegistry, BlockRegistry, Chunk, ChunkCoord, StructureRegistry, TreeLook};
 
 use super::biome::{BiomeId, Surfaces};
 use super::climate::Climate;
 use super::hydro::{segment_distance, Hydro, Near, PiecePoint};
-use super::map::lakes::SPRING_LEVEL;
+use super::map::lakes::{Lake, SPRING_LEVEL};
 use super::map::node::wet_state;
 use super::places::is_desert_air;
 use super::wears::SOAKED_QUAD;
-use super::{places, ChunkCells, WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
+use super::wood::{Wood, SQUARE};
+use super::{places, ChunkCells, TerrainBlocks, WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
+use crate::node::NodeKey;
+
+fn assets() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+}
 
 fn world(seed: u64) -> WorldGen {
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-    let blocks = BlockRegistry::load(&assets.join("blocks")).expect("assets/blocks");
-    let surfaces = Surfaces::load(&assets, &blocks).expect("surfaces");
+    let blocks = BlockRegistry::load(&assets().join("blocks")).expect("assets/blocks");
+    let surfaces = Surfaces::load(&assets(), &blocks).expect("surfaces");
     WorldGen::new(seed).with_biomes(Arc::new(surfaces))
 }
 
@@ -527,5 +532,267 @@ fn far_quads_show_wet_ground_where_it_is() {
                 "{w} wide, {what}: {shown} of {wet} wet ones"
             );
         }
+    }
+}
+
+/// The same world with the trees that its lands name.
+struct Grown {
+    gen: WorldGen,
+    blocks: TerrainBlocks,
+    /// The names of the kinds of tree, by [`cubara_voxel::Crown::kind`].
+    kinds: Vec<String>,
+}
+
+fn grown(seed: u64) -> Grown {
+    let registry = BlockRegistry::load(&assets().join("blocks")).expect("assets/blocks");
+    let structures =
+        StructureRegistry::load(&assets().join("structures")).expect("assets/structures");
+    let biomes = BiomeRegistry::load(&assets().join("biomes"), &registry, &structures)
+        .expect("assets/biomes");
+    let structures = structures.in_a_wood();
+    let wood = Wood::of_the_lands(&registry, &biomes, &structures).expect("trees");
+    Grown {
+        gen: world(seed).with_wood(wood),
+        blocks: TerrainBlocks::from_registry(&registry).with_oak(&structures, &registry),
+        kinds: structures.kinds().map(|kind| kind.name.clone()).collect(),
+    }
+}
+
+impl Grown {
+    fn kind(&self, look: TreeLook) -> &str {
+        let crowns = &self.gen.wood().expect("a world with trees").crowns;
+        &self.kinds[crowns.get(look).kind()]
+    }
+
+    /// Counts the square of a place by a desert's water, whose shore lies `off` blocks away,
+    /// in `counts`: of the squares of green ground close by it, of those farther off and of
+    /// those of sand how many there are, and how many hold a tree. A tree stands on no sand,
+    /// and is one of a dry land's river.
+    fn count_by_water(
+        &self,
+        tile: &WorldGen,
+        square: [i32; 2],
+        off: f64,
+        counts: &mut [[u32; 2]; 3],
+    ) {
+        let desert = named(tile, "cubara:desert");
+        let [x, z] = middle_of(square);
+        let tree = tile.tree_in_square(square);
+        if let Some(tree) = tree {
+            let (at, kind) = ([tree.x, tree.z], self.kind(tree.look));
+            let ground = tile.biome_at(tree.x, tree.z);
+            assert_ne!(ground, Some(desert), "a {kind} on the sand at {at:?}");
+            let by_a_river = ["cubara:acacia", "cubara:oak"].contains(&kind);
+            assert!(by_a_river, "a {kind} by a desert's water at {at:?}");
+        }
+        if tile.column(x, z).water_top.is_some() {
+            return;
+        }
+        let count = match tile.biome_at(x, z) == Some(desert) {
+            true => &mut counts[2],
+            false => &mut counts[usize::from(off >= 16.0)],
+        };
+        count[0] += 1;
+        count[1] += u32::from(tree.is_some());
+    }
+}
+
+fn middle_of(square: [i32; 2]) -> [i32; 2] {
+    square.map(|v| v * SQUARE + SQUARE / 2)
+}
+
+/// Of so many squares with so many trees how many in 1,000 hold one.
+fn in_1000(what: &str, [all, with]: [u32; 2]) -> u32 {
+    let share = with * 1000 / all.max(1);
+    println!("{what}: {with} of {all} squares with a tree, {share} in 1,000");
+    assert!(all > 100, "{what}: too few squares to tell");
+    share
+}
+
+/// The squares of trees within `half` blocks of a place.
+fn squares_round(at: [i32; 2], half: i32) -> impl Iterator<Item = [i32; 2]> {
+    let [i, j] = at.map(|v| v.div_euclid(SQUARE));
+    let n = half / SQUARE;
+    (j - n..j + n).flat_map(move |j| (i - n..i + n).map(move |i| [i, j]))
+}
+
+/// The ponds with water in the desert's heart, at most `n`.
+fn oases(gen: &WorldGen, n: usize) -> Vec<Lake> {
+    let desert = named(gen, "cubara:desert");
+    let hydro = Hydro::new(gen.maps().clone());
+    let mut near = Near::default();
+    let mut found = Vec::new();
+    for [x, z] in places::squares_with_a_climate(gen, 60, is_desert_air) {
+        let corner = [x, z].map(f64::from);
+        hydro.lakes_area(corner, corner.map(|v| v + 2048.0), 64, &mut near);
+        for l in near.lakes().iter().filter(|l| !l.dry) {
+            let at = [l.x, l.z].map(|v| v as i32);
+            let holds_water = gen.column(at[0], at[1]).water_top.is_some();
+            let all_sand = GROUND_DIRECTIONS
+                .iter()
+                .all(|[a, b]| gen.biome_at(at[0] + a * 300, at[1] + b * 300) == Some(desert));
+            if holds_water && all_sand {
+                found.push(*l);
+            }
+        }
+        if found.len() >= n {
+            break;
+        }
+    }
+    found.truncate(n);
+    found
+}
+
+/// **By the water stand the trees of the ground there** (§8.1). In the heart of a swamp only
+/// its own; along a desert's river acacias and low broad trees, more of them close to the
+/// water, and in the sand beside it none; round a pond in the desert a small dense grove.
+#[test]
+fn by_the_water_stand_the_trees_of_the_ground_there() {
+    let world = grown(crate::DEFAULT_SEED);
+    let gen = &world.gen;
+    let around = |at: [i32; 2], half: i32| {
+        let tile = gen.tiled(at.map(|v| v - half - 40), at.map(|v| v + half + 40));
+        tile.remembering()
+    };
+
+    let (heart, wide) = places::heart_of_a_swamp(gen, 100).expect("a swamp");
+    let (tile, mut own) = (around(heart, wide), [0; 2]);
+    for square in squares_round(heart, wide - 8) {
+        own[0] += 1;
+        if let Some(tree) = tile.tree_in_square(square) {
+            own[1] += 1;
+            let kind = world.kind(tree.look);
+            let its_own = ["cubara:oak", "cubara:birch"].contains(&kind);
+            assert!(its_own, "a {kind} in a swamp at {}, {}", tree.x, tree.z);
+        }
+    }
+    let in_a_swamp = in_1000("a swamp", own);
+    assert!(
+        (60..400).contains(&in_a_swamp),
+        "a swamp is neither bare nor a dense wood: {in_a_swamp} in 1,000"
+    );
+
+    let mut counts = [[0; 2]; 3];
+    for reach in rivers_in_the_desert(gen, wet_state::WET, 8) {
+        let tile = around(reach.at, 96);
+        for square in squares_round(reach.at, 96) {
+            let at = middle_of(square);
+            if is_desert_air(&climate(gen, at)) {
+                let off = reach.nearest(wet_state::WET, at).0;
+                world.count_by_water(&tile, square, off, &mut counts);
+            }
+        }
+    }
+    let close = in_1000("close to a desert's river", counts[0]);
+    let farther = in_1000("16 blocks and more from it", counts[1]);
+    assert_eq!(in_1000("the sand beside it", counts[2]), 0);
+    assert!(
+        close >= 100 && close * 2 >= farther * 3,
+        "more trees close to the water: {close} against {farther} in 1,000"
+    );
+
+    let mut counts = [[0; 2]; 3];
+    for lake in oases(gen, 6) {
+        let at = [lake.x, lake.z].map(|v| v as i32);
+        let half = lake.r as i32 * 2 + 48;
+        let tile = around(at, half);
+        for square in squares_round(at, half) {
+            let [x, z] = middle_of(square).map(f64::from);
+            world.count_by_water(&tile, square, lake.off_shore(x, z), &mut counts);
+        }
+    }
+    let grove = in_1000("the shore of an oasis", counts[0]);
+    assert_eq!(in_1000("the sand round it", counts[2]), 0);
+    assert!(
+        grove >= 250 && grove > close,
+        "a grove by a pond: {grove} in 1,000"
+    );
+}
+
+/// **A tree by the water is one tree, whoever asks** (§8.1): the square alone, its chunk, the
+/// coarse node and a far patch of quads up to 16 wide have the same trees; and a patch of
+/// wider quads, whose own ground has no river in it, has those of the ground it shows.
+#[test]
+fn a_tree_by_the_water_is_the_same_from_every_question() {
+    const HALF: i32 = 128;
+    type Tree = (i32, i32, i32, TreeLook);
+    let world = grown(crate::DEFAULT_SEED);
+    let gen = &world.gen;
+    let mut middles: Vec<([i32; 2], bool)> = rivers_in_the_desert(gen, wet_state::WET, 3)
+        .iter()
+        .map(|r| (r.at, true))
+        .collect();
+    middles.extend((oases(gen, 2).iter()).map(|l| ([l.x as i32, l.z as i32], true)));
+    middles.extend(places::heart_of_a_swamp(gen, 100).map(|(at, _)| (at, false)));
+    let mut from_afar = [[0; 3]; 2];
+    for (at, in_a_desert) in middles {
+        // Of whole nodes of level 2: 64 blocks a side.
+        let from = at.map(|v| (v - HALF).div_euclid(64) * 64);
+        let to = from.map(|v| v + 2 * HALF - 1);
+        let near = gen.tiled(from.map(|v| v - 24), to.map(|v| v + 24));
+        let near = near.remembering();
+        let of = |gen: &WorldGen, square: [i32; 2]| -> Option<Tree> {
+            let tree = gen.tree_in_square(square)?;
+            Some((tree.x, tree.z, tree.height, tree.look))
+        };
+        let squares: Vec<[i32; 2]> = squares_round(from.map(|v| v + HALF), HALF).collect();
+        let trees: Vec<Option<Tree>> = squares.iter().map(|&s| of(&near, s)).collect();
+        let count = trees.iter().flatten().count();
+        println!("round {at:?}: {count} trees");
+        assert!(count >= 5, "round {at:?}: {count} trees");
+
+        let with_one = (0..squares.len()).filter(|&k| trees[k].is_some());
+        for k in (with_one.step_by(9)).chain((0..squares.len()).step_by(151)) {
+            let square = squares[k];
+            assert_eq!(of(gen, square), trees[k], "the square {square:?} alone");
+            let chunk = gen.for_a_chunk_of_trees(square.map(|v| v.div_euclid(2)));
+            assert_eq!(of(&chunk, square), trees[k], "{square:?} by its chunk");
+        }
+
+        let ground = near.column(at[0], at[1]).surface;
+        for level in [1, 2] {
+            let w = 16 << level;
+            let node = NodeKey::new(level, [from[0], ground, from[1]].map(|v| v.div_euclid(w)));
+            let mut theirs: Vec<Tree> = (gen.node_trees(node, world.blocks).iter())
+                .map(|t| (t.x, t.z, t.height, t.look))
+                .collect();
+            let inside = |t: &&Tree| t.0 - from[0] < w && t.1 - from[1] < w;
+            let mut ours: Vec<Tree> = trees.iter().flatten().filter(inside).copied().collect();
+            theirs.sort_unstable();
+            ours.sort_unstable();
+            assert_eq!(theirs, ours, "the node of level {level} at {from:?}");
+        }
+
+        for q in [4, 16, 32, 64] {
+            let far = gen.lod(q, from.map(|v| v - 160), to.map(|v| v + 160));
+            let far = far.remembering();
+            let theirs: Vec<Option<Tree>> = squares.iter().map(|&s| of(&far, s)).collect();
+            if q <= 16 {
+                assert_eq!(theirs, trees, "round {at:?}, quads of {q}");
+                continue;
+            }
+            let counts = &mut from_afar[usize::from(q == 64)];
+            for (theirs, ours) in theirs.iter().zip(&trees) {
+                counts[0] += u32::from(ours.is_some());
+                counts[1] += u32::from(theirs.is_some());
+                counts[2] += u32::from(ours.is_some() && theirs.is_some());
+                if let Some(tree) = theirs.filter(|_| in_a_desert) {
+                    let kind = world.kind(tree.3);
+                    let by_a_river = ["cubara:acacia", "cubara:oak"].contains(&kind);
+                    assert!(by_a_river, "quads of {q}: a {kind} at {tree:?}");
+                }
+            }
+        }
+    }
+    for (q, [near, far, both]) in [32, 64].iter().zip(from_afar) {
+        println!("quads of {q}: {near} trees near by, {far} from afar, {both} in both");
+        assert!(
+            both * 10 >= near * 7,
+            "quads of {q}: {both} of {near} shown"
+        );
+        assert!(
+            both * 10 >= far * 7,
+            "quads of {q}: {both} of {far} are there"
+        );
     }
 }
