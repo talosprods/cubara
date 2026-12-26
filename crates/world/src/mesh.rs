@@ -311,7 +311,10 @@ fn build_node_in(
     parents: Option<&Parents>,
     land: Option<&FactsCache>,
 ) -> BuiltNode {
-    let chunk = world.node_at(node, blocks);
+    let chunk = world.node_over(node, blocks, |chunk| match land {
+        Some(land) => Arc::unwrap_or_clone(land.unedited(world, chunk)),
+        None => world.unedited_chunk(chunk, blocks),
+    });
     let links = crate::visibility::node_links(chunk.as_ref(), registry);
     // Worked out once: the mesh bakes them, and the trees ride them.
     let columns = chunk

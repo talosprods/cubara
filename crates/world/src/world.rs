@@ -1105,13 +1105,23 @@ impl WorldSnapshot {
     /// to disk). A player's edit is only ever visible in the always-present
     /// full-resolution near field the ring schedule keeps around them.
     pub fn node_at(&self, node: NodeKey, blocks: TerrainBlocks) -> Option<NodeChunk> {
+        self.node_over(node, blocks, |chunk| self.unedited_chunk(chunk, blocks))
+    }
+
+    /// [`node_at`](Self::node_at), a chunk of level 0 laid over the `unedited` one.
+    pub(crate) fn node_over(
+        &self,
+        node: NodeKey,
+        blocks: TerrainBlocks,
+        unedited: impl FnOnce(ChunkCoord) -> Chunk,
+    ) -> Option<NodeChunk> {
         if self.is_certainly_sky(node, blocks) {
             return None;
         }
         if node.level == 0 {
-            return self
-                .chunk_at(node.chunk_origin(), blocks)
-                .map(NodeChunk::Uniform);
+            let coord = node.chunk_origin();
+            let chunk = self.with_its_edits(coord, unedited(coord));
+            return (!chunk.is_empty()).then_some(NodeChunk::Uniform(chunk));
         }
         let chunk = self.worldgen.generate_aniso(
             node.world_origin(),
@@ -1218,7 +1228,7 @@ impl WorldSnapshot {
     }
 
     fn build_chunk(&self, coord: ChunkCoord, blocks: TerrainBlocks) -> Chunk {
-        self.chunk_with(coord, blocks, true)
+        self.with_its_edits(coord, self.unedited_chunk(coord, blocks))
     }
 
     /// The chunk at `coord` as it is before any player touches it: terrain
@@ -1233,19 +1243,14 @@ impl WorldSnapshot {
     /// [`build_chunk`]: Self::build_chunk
     /// [`load_chunk_edits`]: World::load_chunk_edits
     pub fn unedited_chunk(&self, coord: ChunkCoord, blocks: TerrainBlocks) -> Chunk {
-        self.chunk_with(coord, blocks, false)
-    }
-
-    fn chunk_with(&self, coord: ChunkCoord, blocks: TerrainBlocks, overlay_edits: bool) -> Chunk {
         // The whole chunk at once: one tile, one river query for its 16 x 16
         // columns (issue #354), its trees resolved once, not one per block.
-        let origin = coord.world_block();
-        let unedited = self.worldgen.chunk_with_trees(origin, blocks);
-        let edits = if overlay_edits {
-            self.edits.chunk(coord)
-        } else {
-            &[]
-        };
+        self.worldgen.chunk_with_trees(coord.world_block(), blocks)
+    }
+
+    /// The `unedited` chunk at `coord` with what the players changed there.
+    fn with_its_edits(&self, coord: ChunkCoord, unedited: Chunk) -> Chunk {
+        let edits = self.edits.chunk(coord);
         if edits.is_empty() {
             return unedited;
         }
