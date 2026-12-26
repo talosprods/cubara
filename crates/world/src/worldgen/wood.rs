@@ -7,7 +7,6 @@
 //! -- gets the same tree. Integers only (`ARCHITECTURE.md` Rule 1).
 
 use super::flats::FLAT;
-use super::soak::WHOLE;
 use super::*;
 use crate::keep::Keep;
 use cubara_voxel::{BlockRegistry, Crowns, Stature, TreeLook, TreePart, CROWN_REACH};
@@ -872,11 +871,9 @@ impl WorldGen {
         // Where water may wet the square, its ground may be as wet as water makes any, and
         // stand in a land of the dry air or of a wetter one (§5): the one with its trees by
         // the water, the other with its own.
-        let wet = self.may_be_wet_within(min, w);
-        let air = match wet {
-            true => [air[0], air[1].soaked(WHOLE, || FLAT)],
-            false => air,
-        };
+        let soak = self.soak_within(min, w);
+        let wet = soak > 0;
+        let air = [air[0], air[1].soaked(soak, || FLAT)];
         let mut room = (Stocked::default(), 0);
         surfaces.biomes().may_stand(&air, |land, left| {
             let stocked = wood.lands[usize::from(land.0)].stocked();

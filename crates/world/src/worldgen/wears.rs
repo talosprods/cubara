@@ -367,12 +367,15 @@ impl WorldGen {
         }
     }
 
-    /// The same of any column of the square `w` blocks a side from `min` on. Only a far
-    /// patch knows its waters as a whole; elsewhere some water may always be there.
-    pub(super) fn may_be_wet_within(&self, min: [i32; 2], w: i32) -> bool {
+    /// The most any column of the square `w` blocks a side from `min` on can be soaked, of
+    /// [`WHOLE`]. Only a far patch knows its waters as a whole; elsewhere all of it may be.
+    pub(super) fn soak_within(&self, min: [i32; 2], w: i32) -> i32 {
         match self.lod {
-            Some(_) => (self.far_soaks()).is_some_and(|soaks| soaks.may_wet_within(min, w)),
-            None => true,
+            // (As if its ground lay under every water: no height takes anything away.)
+            Some(_) => {
+                (self.far_soaks()).map_or(0, |soaks| soaks.most_within(min, w, f64::NEG_INFINITY))
+            }
+            None => WHOLE,
         }
     }
 
