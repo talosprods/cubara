@@ -1050,8 +1050,8 @@ fn mottled(under: &[Rgba], over: &[Rgba]) -> Vec<Rgba> {
 
 /// The meadow above the trees: short, fresh mountain grass.
 const ALPINE: Floor = Floor {
-    ground: [[111, 157, 82], [104, 148, 77]],
-    tones: &[[121, 172, 90], [116, 163, 85], [94, 132, 69], [99, 140, 73]],
+    ground: [[104, 156, 92], [97, 147, 87]],
+    tones: &[[114, 171, 100], [109, 162, 95], [87, 131, 79], [92, 139, 83]],
     strokes: 48,
     lengths: &[1, 2, 2],
     seed: 0xC3,
