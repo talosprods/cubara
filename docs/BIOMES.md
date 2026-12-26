@@ -446,15 +446,15 @@ fewer trees.
   jumps") is for `--transition morph` alone: there a tree moves with its ground, and its form changes at the ring.
 - At the rings of 288 and 512 a tree and its next form differ by at most 1.9 and 6.3 of 255 in colour, on the same ground.
 
-| Triangles in view from the wood eye (40 blocks up, the mean of ten directions) | No wood | A wood: land + leaves + trunks | More |
+| Triangles in view from the wood eye (40 blocks up, the mean of ten directions), on the land with the mountains | No wood | A wood: land + leaves + trunks | More |
 |---|--:|--:|--:|
-| to 160 blocks: blocks | 50,702 | 70,083 + 109,480 + 11,799 | 140,660 |
-| 160 to 288, level 1: boxes | 57,109 | 61,307 + 34,700 | 38,898 |
-| 288 to 512, level 2: fewer boxes | 60,784 | 55,619 + 47,162 | 41,997 |
-| 512 to 1,024, level 3: squares that stand up | 147,707 | 40,572 + 84,235 | −22,900 |
-| **All of it** | **316,302** | **514,957**, for 2,282 trees and the squares | **198,655** |
+| to 160 blocks: blocks | 52,822 | 72,186 + 109,389 + 11,882 | 140,635 |
+| 160 to 288, level 1: boxes | 66,279 | 74,560 + 48,655 | 56,936 |
+| 288 to 512, level 2: fewer boxes | 96,163 | 96,541 + 81,406 | 81,784 |
+| 512 to 1,024, level 3: squares that stand up | 171,329 | 48,383 + 95,785 | −27,161 |
+| **All of it** | **386,593** | **638,787**, for 3,588 trees and the squares | **252,194** |
 
-The rule above allowed some 255,000 more. The frame's time is measured on the laptops and the M3 (`--bench wood`, the row in `BENCHMARKS.md`).
+The rule above allowed some 255,000 more. (Before the mountains this eye stood elsewhere: 316,302 and 514,957, 198,655 more.) The frame's time is measured on the laptops and the M3 (`--bench wood`, the row in `BENCHMARKS.md`).
 
 ## 9. Special places
 
@@ -514,20 +514,21 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
 | A frame in a forest | | 0.35 to 0.5 ms more [E, §8.3] | step 1 |
 | Memory; a tick of the server | | 0.3 MB of climate, 2 KB of colours, no surface is kept; nothing a tick | step 2 |
 
-**Step 1, as measured**, the wood off and on by turns in one run, a job on one thread of GitHub's Linux (`--bench wood --turns 0`):
+**Step 1, as measured**, the wood off and on by turns in one run, a job on one thread of GitHub's Linux (`--bench wood --turns 0`, twice, 1% apart at most):
 
-| A job, in ms | The old mesher, no wood | Now, no wood | Now, a wood |
+| A job at the wood eye, in ms | No wood | A wood | |
 |---|--:|--:|--:|
-| Level 0, a chunk that holds the surface | 0.94 | 0.86 | 1.36 |
-| Level 1 | 1.74 | 1.53 | 1.73 |
-| Level 2 | 4.33 | 3.94 | 4.27 |
-| Level 3 | 8.94 | 8.28 | 9.24 |
-| A far patch, quads of 8 / 16 / 32 / 64 | 85 / 77 / 181 / 119 | 85 / 77 / 181 / 119 | 87 / 82 / 183 / 129 |
+| Level 0, a chunk that holds the surface | 1.52 | 2.51 | +65% |
+| Level 1 | 5.36 | 7.36 | +37% |
+| Level 2 | 11.03 | 12.60 | +14% |
+| Level 3 | 18.65 | 20.48 | +10% |
+| A far patch, quads of 8 / 16 / 32 / 64 | 105 / 138 / 323 / 223 | 107 / 144 / 326 / 240 | +2 / 5 / 1 / 7% |
 
-A wood is dearer than the table above guessed: a chunk half as much again and not a quarter, for its four times as many faces, and a level-2 node 0.3 ms, for the
-shade under its trees. Two things paid for part of it: a job works out the trees over its columns once, and the mesher reads each block once. That takes 7 to 12% off
-the job of a chunk or a node without a wood and 8 to 13% off one in a wood; a far patch meshes no blocks and gains nothing. The old mesher was timed in the same
-program; the engine from before the wood was not timed. What is left at level 0 is leaves; the third lever, fewer trees, would take it off.
+**A chunk in a wood is dearer than the table above guessed**, two thirds more and not a quarter, for its four times as many faces. On the land before the mountains, at
+another eye and on another of GitHub's machines, it was 0.86 to 1.36 ms (+59%), a level-1 node 1.53 to 1.73 and a level-2 node 3.94 to 4.27: why level 1 takes 2 ms more
+in a wood here was not looked into. Two things pay for part of it: a job works out the trees over its columns once, and the mesher reads each block once. Timed there beside
+the old mesher in the same program, that took 7 to 12% off the job of a chunk or a node without a wood and 8 to 13% off one in a wood; a far patch meshes no blocks and
+gains nothing. What is left at level 0 is leaves; the third lever, fewer trees, would take it off.
 
 **Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, at an eye of its own: 40 blocks above a
 giant forest that fills the view. It is measured on the laptops that build it (the GTX 1060 and the RTX 4060), and nothing waits for the M3: that machine is

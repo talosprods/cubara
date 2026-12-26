@@ -1283,7 +1283,7 @@ fn a_wood_that_stands_up_is_no_black_wall() {
         .find(|&(x, z)| snapshot.worldgen().is_wooded(x, z))
         .expect("a wood within 960 blocks of the origin");
     let mid = NodeKey::containing(ChunkCoord::from_block(x, world.column(x, z).surface, z), 3);
-    let nodes = (0..12).map(|k| [k % 2, k / 4 - 1, k / 2 % 2]);
+    let nodes = (0..27).map(|k| [k % 3, k / 9 - 1, k / 3 % 3]);
     let nodes: Vec<NodeKey> = nodes
         .map(|by| NodeKey::new(3, [0, 1, 2].map(|k| mid.pos[k] + by[k])))
         .collect();
