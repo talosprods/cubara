@@ -739,7 +739,19 @@ the switch on, against the same world with nothing worn):
 - **A chunk** on level land and at a beach: the shore asks the climate and the bend a column.
 - **A far patch with trees at level 3** asks each tree candidate what it stands on; the widest patches pay for their climate (2.9 ms at level 12).
 
-**The cost of step 4** (the air at the lattice's points, the patches) is not measured yet: the numbers above are step 3's.
+**The cost of step 4** (the air at the lattice's points, the patches), with the switch on, beside step 3's grounds: `cost 7` of both by turns, twice, on one
+of GitHub's machines. The two turns lie within 4% of each other. With the switch off not one block differs and none of this is paid.
+
+| Microseconds, step 3 and step 4 | level land | a border | a beach | a bare flank | §11 allows |
+|---|--:|--:|--:|--:|--:|
+| A chunk at the surface | 79 and 82 | 80 and 102 | 580 and 586 | 472 and 478 | 5 µs more |
+| A node of level 1, made | 674 and 1,429 | 692 and 3,060 | 4,004 and 5,280 | 2,487 and 3,552 | |
+| A node of level 2, made | 1,636 and 2,412 | 1,151 and 3,626 | 6,504 and 7,730 | 4,375 and 5,233 | 2% |
+| A node of level 3, made | 2,512 and 2,762 | 4,547 and 5,678 | 14,744 and 15,248 | 10,194 and 10,599 | |
+
+**Over what §11 allows, and by much in the coarse nodes of levels 1 and 2**: at a border a node of level 1 takes four times as long to make, one of level 2 three
+times. A node is made and meshed on a worker, so it costs no frame, only how soon the land stands. Not looked into yet. A far patch costs the same as before
+(within 2%).
 
 Each step is one PR. Every new test is seen red once, with a table "injected, caught by" in the PR. A step that touches the world's making ends with
 `--bench worldgen` against §11, two runs, by the lead.
