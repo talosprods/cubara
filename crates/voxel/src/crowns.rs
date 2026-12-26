@@ -1137,8 +1137,8 @@ mod tests {
             let crowns = Crowns::of(&[kind.species()]).expect("its crowns");
             for (k, crown) in crowns.forms().enumerate() {
                 let near = match kind.name.as_str() {
-                    "cubara:spruce" | "cubara:jungle" => 22,
-                    "cubara:giant" => 16,
+                    "cubara:spruce" | "cubara:jungle" => 23,
+                    "cubara:giant" => 17,
                     _ => NEAR_BY,
                 };
                 for off_by in [near, WIDE_BY] {

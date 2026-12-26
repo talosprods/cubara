@@ -560,8 +560,8 @@ fewer trees.
 
 - **Boxes from level 1 on**, in the leaves' own texture, as many as the outline of the crown asks (`Crown::boxes_within`): with its trunk a tree is some 50
   A spruce's skirts lie a block thick, so its boxes are sought row by row (`skirts` in its file): looked through two rows at a time, the tallest was 34
-  hundredths off its outline, now 22. At most 8 boxes a crown. **Within 12 hundredths near by are oak, acacia and birch**; a giant is up to 16, a jungle
-  tree and a spruce up to 22, and more boxes would be faces on every far tree [M]. All kinds are within 25 further out.
+  hundredths off its outline, now 22. At most 8 boxes a crown. **Within 12 hundredths near by are oak, acacia and birch**; a giant is up to 17, a jungle
+  tree and a spruce up to 23, and more boxes would be faces on every far tree [M]. All kinds are within 25 further out.
 - **A far wood of spruces is darker than its needles** (`far_colour: 82`, PROVISIONAL): a square lies in the open light and a near spruce shades itself.
   triangles at level 1 and some 30 at level 2, and no tree is drawn as a model of its blocks.
 - **Fewer triangles a crown.** Two thirds of the first version's were small faces: every leaf had its own light and its own shade in the corners, so
