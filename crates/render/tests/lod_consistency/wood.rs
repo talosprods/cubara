@@ -272,9 +272,11 @@ fn a_tree_of_every_kind_has_the_next_forms_outline() {
 
 /// How far a tree's far form may be off the models of its last ring, per kind in the order
 /// of a wood: the outline in its worst view, as a share of the models'. A little over what
-/// is measured, chosen, not derived (with the far boxes sought by what they held: up to
-/// TODO).
-const FAR_FORM: [f64; 6] = [1.0; 6];
+/// is measured, chosen, not derived. **Higher than with the far boxes sought by what they
+/// held** (0.17 to 0.40), which for many forms were the last ring's own two boxes and so off
+/// by nothing: the far boxes are now sought by the crown's outline from the side, the last
+/// ring's are not. What holds them to the crown is `a_far_tree_has_the_shape_of_its_kind`.
+const FAR_FORM: [f64; 6] = [0.67, 0.74, 0.67, 0.52, 0.63, 0.69];
 
 /// **A tree's far form has the outline of its kind**: the step from the boxes of the last
 /// ring to the two boxes on the far terrain, each crown by itself.
