@@ -237,6 +237,14 @@ impl WorldGen {
         }))
     }
 
+    /// This generator, keeping the points of its air over `[min, max]`: for many questions
+    /// about a small piece of a far patch.
+    pub(crate) fn keeping_air(&self, min: [i32; 2], max: [i32; 2]) -> WorldGen {
+        let mut own = self.clone();
+        own.skies.air = Some(Arc::new(AirView::over(min, max)));
+        own
+    }
+
     /// The climate along the row `z` of the lattice cell column `(x, z)` lies in, from the
     /// job's view where it covers it.
     fn climate_row(&self, x: i32, z: i32) -> ClimateRow {
@@ -359,6 +367,15 @@ impl WorldGen {
         }
     }
 
+    /// The same of any column of the square `w` blocks a side from `min` on. Only a far
+    /// patch knows its waters as a whole; elsewhere some water may always be there.
+    pub(super) fn may_be_wet_within(&self, min: [i32; 2], w: i32) -> bool {
+        match self.lod {
+            Some(_) => (self.far_soaks()).is_some_and(|soaks| soaks.may_wet_within(min, w)),
+            None => true,
+        }
+    }
+
     /// The same of the water of a lake or a pond.
     pub(super) fn may_be_by_a_lake(&self, x: i32, z: i32) -> bool {
         match self.lod {
@@ -437,6 +454,30 @@ impl WorldGen {
             pool: true,
             ..own
         }
+    }
+
+    /// **Bounds of the air over every column** of the ground `w` blocks a side from the column
+    /// `min` on, both a multiple of the power of two `w`, whatever the bend in it is. `None`
+    /// where the land's own bounds are not known yet ([`Maps::surface_bound_known`]).
+    ///
+    /// The air of a column is mixed out of points no further than `w` from `min`. Between two
+    /// points of its own the climate is a line both ways, so over a cell of those it is least
+    /// and most at a corner; and it gets colder with the land's height alone.
+    ///
+    /// [`Maps::surface_bound_known`]: super::map::maps::Maps::surface_bound_known
+    pub(super) fn air_within(&self, min: [i32; 2], w: i32) -> Option<[Air; 2]> {
+        let (low, high) = self.maps.surface_bound_known(min, min.map(|v| v + w))?;
+        let step = w.min(super::climate::LATTICE);
+        let corners = |k: usize| (0..=w / step).map(move |n| min[k] + n * step);
+        let columns = corners(1).flat_map(|z| corners(0).map(move |x| [x, z]));
+        let airs = columns.flat_map(|[x, z]| {
+            let row = self.climate_row(x, z);
+            [low, high].map(|land| Air::over(row.fine(x), row.lapse, land))
+        });
+        let bounds = airs.fold(None, |all: Option<[Air; 2]>, air| {
+            Some(Air::bounds(all.unwrap_or([air; 2]), air))
+        });
+        bounds.map(Air::whatever_the_bend)
     }
 
     /// The biome of a column, out of what the job remembers where it remembers.

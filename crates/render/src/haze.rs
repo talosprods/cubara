@@ -87,6 +87,12 @@ pub(crate) fn tree_dissolve_wgsl() -> String {
         + include_str!("shaders/tree_dissolve.wgsl")
 }
 
+/// [`TREES_WGSL`] with the haze at every pixel (#365; `trees_tried.wgsl`), for `--bench gate`
+/// to hold beside it.
+pub(crate) fn trees_tried_wgsl() -> String {
+    TREES_WGSL.to_string() + include_str!("shaders/trees_tried.wgsl")
+}
+
 /// What lies on the floor, lit and hazed as the figures are, in the daylight
 /// of the block it lies in (`light.wgsl`).
 pub(crate) const FLOOR_WGSL: &str = concat!(

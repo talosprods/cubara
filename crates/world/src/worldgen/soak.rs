@@ -517,6 +517,15 @@ impl Soaks {
         !self.near(x, z).is_empty()
     }
 
+    /// The same of any column of the square `w` blocks a side from `min` on.
+    pub(super) fn may_wet_within(&self, min: [i32; 2], w: i32) -> bool {
+        let square = [min, min.map(|v| v + w - 1)].map(|v| v.map(f64::from));
+        !self.waters.is_empty() && {
+            let mut touched = self.squares.touched(square);
+            touched.any(|k| !self.lists[k].is_empty())
+        }
+    }
+
     /// Whether that water may be a lake's or a pond's: round those alone stands a grove.
     pub(super) fn may_be_a_lake(&self, x: i32, z: i32) -> bool {
         let lake = |&k: &u32| matches!(self.waters[k as usize].kind, Kind::Lake(..));

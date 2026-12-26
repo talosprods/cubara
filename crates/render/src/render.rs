@@ -213,6 +213,26 @@ pub fn load_tree_models(
     queue: &wgpu::Queue,
     assets: &MeshAssets,
 ) -> crate::trees::TreeModels {
+    tree_models_of(device, queue, assets, false)
+}
+
+/// [`load_tree_models`] with every face of a model handed over, those that look away from
+/// the eye too: for `--bench gate` to hold beside it
+/// ([`TreesDrawn`](crate::trees::TreesDrawn), #365).
+pub fn load_whole_tree_models(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    assets: &MeshAssets,
+) -> crate::trees::TreeModels {
+    tree_models_of(device, queue, assets, true)
+}
+
+fn tree_models_of(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    assets: &MeshAssets,
+    each_its_own: bool,
+) -> crate::trees::TreeModels {
     let layer_of = |name: &str| assets.layers.layer_of(name);
     crate::trees::build_tree_models(
         device,
@@ -220,6 +240,7 @@ pub fn load_tree_models(
         &assets.registry,
         &assets.structures,
         &layer_of,
+        each_its_own,
     )
 }
 
@@ -1294,6 +1315,18 @@ impl Renderer {
         camera: CameraPose,
         arena_capacity: ArenaCapacity,
     ) -> Option<(Self, MeshAssets)> {
+        let palette = materials::Palette::default();
+        Self::offscreen_in(width, height, camera, arena_capacity, &palette)
+    }
+
+    /// [`offscreen`](Self::offscreen) in a world made of `palette`.
+    fn offscreen_in(
+        width: u32,
+        height: u32,
+        camera: CameraPose,
+        arena_capacity: ArenaCapacity,
+        palette: &materials::Palette,
+    ) -> Option<(Self, MeshAssets)> {
         let instance = crate::new_instance();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -1326,7 +1359,7 @@ impl Renderer {
             camera,
             // A measurement's renderer is left exactly as it was.
             false,
-            (arena_capacity, &materials::Palette::default()),
+            (arena_capacity, palette),
         ))
     }
 
@@ -1548,8 +1581,8 @@ impl Renderer {
         self.far.set_tree_tint(&self.queue, tint.as_ref(), px);
     }
 
-    /// Far trees handed to the GPU in the last frame (every one in reach,
-    /// [`crate::far_trees::FarTrees::handed`]), and held.
+    /// Far trees handed to the GPU in the last frame (those in reach on the
+    /// squares in view, [`crate::far_trees::FarTrees::handed`]), and held.
     pub fn far_trees_counts(&self) -> (usize, usize) {
         (self.far_trees.handed(), self.far_trees.len())
     }
@@ -2187,7 +2220,7 @@ impl Renderer {
         work.far_cull = listing_trees - far_culling;
         // The far trees in reach (issue #433 item 1), counted with the other
         // trees' instance lists: worked out and uploaded only when they can
-        // have changed, so a standing eye spends nothing here.
+        // have changed, so a standing eye picks the squares it sees alone.
         // Not while none of the far terrain can be seen (#424): the trees
         // stand on it, and are neither worked out nor drawn (#477).
         let screen_height = self.size().1;
@@ -2195,7 +2228,7 @@ impl Renderer {
             self.far_trees.prepare(
                 &self.device,
                 &self.queue,
-                camera.relative_eye(self.anchor),
+                (&self.frustum, camera.relative_eye(self.anchor)),
                 self.anchor,
                 screen_height,
             );
@@ -3276,38 +3309,41 @@ pub fn build_figure_pipeline(
     })
 }
 
-/// What `trees.wgsl` reads of a tree-model vertex **at rest** (`vs_main`):
-/// everything but [`TreeVertex::upper`](crate::trees::TreeVertex::upper),
+/// What `trees.wgsl` reads of a corner of a tree model **at rest** (`vs_main`):
+/// everything but [`TreeCorner::upper`](crate::trees::TreeCorner::upper),
 /// which only a late node's sweep reads ([`TREE_LATE_VERTEX_ATTRS`]).
-const TREE_VERTEX_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
-    0 => Float32x3, // position
-    1 => Float32x3, // normal
-    2 => Float32x2, // uv
-    3 => Float32,   // layer
-    4 => Float32x3, // color
-    5 => Float32,   // open
+const TREE_VERTEX_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    0 => Float32x3,  // the face that looks the positive way: position
+    1 => Float32x4,  // uv, layer, open
+    2 => Float32x3,  // color
+    3 => Float32x3,  // the face that looks the other way: the same three
+    4 => Float32x4,
+    5 => Float32x3,
+    10 => Float32x2, // the slot's axis, and where along it the eye goes over
 ];
 
 /// [`TREE_VERTEX_ATTRS`] and `upper` behind them, for `vs_late` (issue
 /// #423): the same offsets, one attribute more.
-const TREE_LATE_VERTEX_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
-    0 => Float32x3, // position
-    1 => Float32x3, // normal
-    2 => Float32x2, // uv
-    3 => Float32,   // layer
-    4 => Float32x3, // color
-    5 => Float32,   // open
-    9 => Float32,   // upper: which way the corner sweeps when its node is late
+const TREE_LATE_VERTEX_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+    0 => Float32x3,
+    1 => Float32x4,
+    2 => Float32x3,
+    3 => Float32x3,
+    4 => Float32x4,
+    5 => Float32x3,
+    10 => Float32x2,
+    9 => Float32x2, // upper: which way each corner sweeps when its node is late
 ];
 
-/// One tree-model vertex (`crate::trees::TreeVertex`): local position,
-/// normal, this corner's own tile coordinate, texture layer (or negative for
-/// "use `color`"), a flat colour, and how open the corner is (its baked AO)
+/// One corner of a slot of a tree model (`crate::trees::TreeCorner`): per face of the
+/// slot its local position, its own tile coordinate, texture layer (or negative for
+/// "use `color`") and how open it is (its baked AO), and a flat colour; and
+/// between which places of the eye the one goes over into the other
 /// -- and, with `late`, which way a late node's sweep moves it (`upper`).
-/// One buffer for both: its stride is the whole vertex's either way.
+/// One buffer for both: its stride is the whole corner's either way.
 pub const fn tree_vertex_layout(late: bool) -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
-        array_stride: std::mem::size_of::<crate::trees::TreeVertex>() as wgpu::BufferAddress,
+        array_stride: std::mem::size_of::<crate::trees::TreeCorner>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: if late {
             &TREE_LATE_VERTEX_ATTRS
@@ -3443,6 +3479,30 @@ pub(crate) fn build_tree_dissolve_pipeline(
     tree_pipeline_of(device, format, &shader, &layout, entry, false)
 }
 
+/// The resting trees' pipeline with the haze worked out at every pixel (#365;
+/// `trees_tried.wgsl`), for `--bench gate` to hold beside the game's
+/// ([`TreesDrawn`](crate::trees::TreesDrawn)).
+pub(crate) fn build_tried_tree_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("tree-tried-shader"),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::trees_tried_wgsl().into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tree-tried-layout"),
+        bind_group_layouts: &[
+            Some(&camera_bind_group_layout(device)),
+            Some(&origins_bind_group_layout(device)),
+            Some(&crate::materials::bind_group_layout(device)),
+        ],
+        immediate_size: 0,
+    });
+    let entry = ("vs_pixel", "fs_pixel");
+    tree_pipeline_of(device, format, &shader, &layout, entry, false)
+}
+
 /// One of [`build_tree_pipelines`]' two: the resting one, or with `late`
 /// the one that reads the sweep.
 fn build_tree_pipeline(
@@ -3529,13 +3589,20 @@ pub fn far_trees_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayo
 /// instance a tree (`far_trees::FarTreeInstance`), no vertex buffer of its
 /// own -- each vertex is a corner of a face of a box of the tree's stand-in,
 /// made from the vertex index -- depth-tested like the trees and the far
-/// terrain.
+/// terrain. With `corners`, a corner of a box, which its faces share
+/// (`far_trees::Drawn::corners`).
 pub fn build_far_tree_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     camera_bgl: &wgpu::BindGroupLayout,
     far_trees_bgl: &wgpu::BindGroupLayout,
+    corners: bool,
 ) -> wgpu::RenderPipeline {
+    let (vertex, fragment) = if corners {
+        ("vs_corner", "fs_corner")
+    } else {
+        ("vs_main", "fs_main")
+    };
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("far-trees-shader"),
         source: wgpu::ShaderSource::Wgsl(crate::haze::FAR_TREES_WGSL.into()),
@@ -3556,13 +3623,13 @@ pub fn build_far_tree_pipeline(
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(vertex),
             buffers: &[Some(instances)],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fragment),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(wgpu::BlendState::REPLACE),
@@ -3575,8 +3642,9 @@ pub fn build_far_tree_pipeline(
             front_face: wgpu::FrontFace::Ccw,
             // The faces drawn are the ones facing the eye; a face the eye is
             // behind the plane of (a top seen from below the box's middle)
-            // winds the other way and is dropped here.
-            cull_mode: Some(wgpu::Face::Back),
+            // winds the other way and is dropped here -- or, of a box whose
+            // faces share its corners, lies behind the others.
+            cull_mode: (!corners).then_some(wgpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -4034,7 +4102,7 @@ mod tests {
     /// turns, and again when a patch comes or goes within reach, the voxels'
     /// box moves or the eye moves past the margin -- not for a patch beyond
     /// reach or a box set to what it was. What is handed over is every tree
-    /// in reach, whichever way the camera looks.
+    /// in reach that the camera sees, and none while it looks away.
     #[test]
     fn the_far_trees_are_worked_out_again_only_when_they_can_change() {
         // First, so it drops last -- after the device it protects.
@@ -4068,13 +4136,20 @@ mod tests {
         let (device, queue) = (r.device.clone(), r.queue.clone());
         let trees = &mut r.far_trees;
         let eye = glam::Vec3::new(8.0, 300.0, 8.0);
-        let frame = |trees: &mut crate::far_trees::FarTrees, eye: glam::Vec3| {
-            trees.prepare(&device, &queue, eye, [0; 3], 1080);
+        let looking = |trees: &mut crate::far_trees::FarTrees, eye: glam::Vec3, dir| {
+            let view_proj = CameraUniform::look_view_proj(1.0, eye, dir);
+            let frustum = Frustum::from_view_proj(view_proj);
+            trees.prepare(&device, &queue, (&frustum, eye), [0; 3], 1080);
             (trees.workings_out(), trees.handed())
+        };
+        let frame = |trees: &mut crate::far_trees::FarTrees, eye: glam::Vec3| {
+            looking(trees, eye, glam::Vec3::X)
         };
         trees.insert(1, row(0));
         assert_eq!(frame(trees, eye), (1, 20), "the first frame");
         assert_eq!(frame(trees, eye), (1, 20), "standing: nothing");
+        let away = looking(trees, eye, glam::Vec3::NEG_X);
+        assert_eq!((away, trees.in_reach()), ((1, 0), 20), "looking away");
         assert_eq!(
             frame(trees, eye + glam::Vec3::new(30.0, -20.0, 10.0)),
             (1, 20),
@@ -4222,6 +4297,443 @@ mod tests {
         );
         r.set_trees_shown(true);
         assert!(frame(&mut r) == shown, "shown again, the same frame");
+    }
+
+    /// **However its far trees are drawn, a frame is the same picture** (#365,
+    /// `far_trees::Drawn`): handing over the squares in view leaves out no pixel, and faces that
+    /// share their boxes' corners are the same faces, their light and haze that of one corner
+    /// where it was blended over four.
+    #[test]
+    fn a_frame_is_the_same_however_its_far_trees_are_drawn() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        use crate::far_trees::{Drawn, FarTreePlacement};
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 300.0, 8.0),
+            look_dir: glam::Vec3::new(1.0, -0.2, 0.1).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(900, 1080, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu(
+                "a_frame_is_the_same_however_its_far_trees_are_drawn",
+            );
+            return;
+        };
+        let field = (0..2_000).map(|k| FarTreePlacement {
+            base: [900 + 24 * (k % 50), 40 + k % 7, 40 * (k / 50 - 20)],
+            height: 4 + k % 3,
+            look: Default::default(),
+        });
+        r.far_trees.insert(1, field.collect());
+        let mut drawn = |in_view, corners| {
+            r.far_trees.draw_as(Drawn { in_view, corners });
+            // (The first frame after a start may still be without its own light.)
+            bare_frame(&mut r, pose);
+            bare_frame(&mut r, pose);
+            let frame = r.read_frame().expect("an offscreen frame").pixels;
+            (frame, r.far_trees.handed())
+        };
+        let (old, all_round) = drawn(false, false);
+        let (seen, in_view) = drawn(true, false);
+        assert!(in_view < all_round, "{in_view} of {all_round} handed over");
+        assert!(seen == old, "a tree in view is missing");
+        let (shared, _) = drawn(true, true);
+        let far = |(a, b): (&u8, &u8)| a.abs_diff(*b);
+        let most = shared.iter().zip(&old).map(far).max();
+        assert!(most <= Some(2), "off by {most:?} of 255");
+    }
+
+    /// **However its near trees are drawn, a frame is the same picture** (#365,
+    /// [`TreesDrawn`](crate::trees::TreesDrawn)): handing over only the faces on the eye's side
+    /// changes no pixel -- of trees turned every way, over and under the eye -- and the haze
+    /// worked out at a face's corners is that of every pixel of it, but for rounding.
+    #[test]
+    fn a_frame_is_the_same_however_its_near_trees_are_drawn() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        use crate::trees::{TreeModel, TreePlacement, TreesDrawn};
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 100.0, 8.0),
+            look_dir: glam::Vec3::new(1.0, -0.1, 0.2).normalize(),
+        };
+        let Some((mut r, assets)) = Renderer::offscreen(960, 540, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu(
+                "a_frame_is_the_same_however_its_near_trees_are_drawn",
+            );
+            return;
+        };
+        // From close by to where the haze is thick, on both sides of the view.
+        let field: Vec<TreePlacement> = (0..400)
+            .map(|k: i32| {
+                let away = 20 + 3 * k;
+                TreePlacement {
+                    base: [
+                        8 + away,
+                        100 - away / 4 + k * 7 % 40,
+                        8 + (k * 13 % 17 - 6) * away / 12,
+                    ],
+                    height: 4 + k % 3,
+                    // Some stand up to four blocks above or below where they were meshed.
+                    morph: 2 * (k % 5 - 2),
+                    rise: 0,
+                    drop: 0,
+                    boxes: false,
+                    look: cubara_voxel::TreeLook {
+                        turn: (k % 4) as u8,
+                        ..Default::default()
+                    },
+                }
+            })
+            .collect();
+        let of = |toward_the_eye, haze_at_corners| TreesDrawn {
+            toward_the_eye,
+            haze_at_corners,
+        };
+        // Every tree of level 3 all the way there.
+        r.set_morph(MorphParams {
+            bands: [None, None, None, Some((0.0, 1.0))],
+            ..MorphParams::OFF
+        });
+        for model in [TreeModel::Oak, TreeModel::Silhouette] {
+            r.set_standin_trees(3, model, Vec::new());
+            // (The first frame after a start may still be without its own light.)
+            bare_frame(&mut r, pose);
+            bare_frame(&mut r, pose);
+            let bare = r.read_frame().expect("an offscreen frame").pixels;
+            r.set_standin_trees(3, model, field.clone());
+            let mut drawn = |way: TreesDrawn| {
+                let (device, queue) = (r.device.clone(), r.queue.clone());
+                r.scene.draw_trees_as(&device, way, || {
+                    load_whole_tree_models(&device, &queue, &assets)
+                });
+                bare_frame(&mut r, pose);
+                let frame = r.read_frame().expect("an offscreen frame").pixels;
+                (frame, r.last_work().encoded.tree_triangles)
+            };
+            let (whole, all) = drawn(of(false, true));
+            let (game, handed) = drawn(TreesDrawn::GAME);
+            let trees = whole.chunks(4).zip(bare.chunks(4));
+            let shown = trees.filter(|(a, b)| a != b).count();
+            assert!(shown > 50_000, "{model:?}: only {shown} pixels of trees");
+            assert!(
+                10 * handed <= 6 * all && handed > 0,
+                "{model:?}: {handed} of {all} triangles handed over"
+            );
+            let off = |a: &[u8], b: &[u8]| {
+                let far = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b));
+                (far.clone().filter(|&d| d > 0).count(), far.max())
+            };
+            assert_eq!(
+                off(&game, &whole),
+                (0, Some(0)),
+                "{model:?}: a face is missing"
+            );
+            let (by_pixel, _) = drawn(of(true, false));
+            let (changed, most) = off(&game, &by_pixel);
+            println!(
+                "{model:?}: {shown} pixels of trees, haze off by {most:?} in {changed} numbers"
+            );
+            assert!(
+                most <= Some(1),
+                "{model:?}: the haze is off by {most:?} of 255"
+            );
+            let (old, _) = drawn(of(false, false));
+            assert_eq!(off(&old, &by_pixel), (0, Some(0)), "{model:?}: by pixel");
+            // An oak is the same from all four sides: one that is turned looks as it did, and is
+            // lit as it was. (In flat colours: the leaves' texture does turn with it.)
+            if model == TreeModel::Silhouette {
+                let look = cubara_voxel::TreeLook::default();
+                let straight = field.iter().map(|t| TreePlacement { look, ..*t });
+                r.set_standin_trees(3, model, straight.collect());
+                bare_frame(&mut r, pose);
+                let straight = r.read_frame().expect("an offscreen frame").pixels;
+                // Its faces are cut into other quads, so a pixel with an edge right through its
+                // middle may show the face beside it: at most one in a thousand (chosen, not
+                // derived; 1 of 77,626 measured).
+                let pairs = old.chunks(4).zip(straight.chunks(4));
+                let another =
+                    |(a, b): &(&[u8], &[u8])| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 1);
+                let others = pairs.filter(another).count();
+                println!("turned: {others} pixels of {shown} show another colour");
+                assert!(
+                    1_000 * others <= shown,
+                    "{others} of {shown} pixels: a turned oak is lit as if it were not"
+                );
+            }
+        }
+    }
+
+    /// Where the near trees stand in [`corner_haze_off`]: how far from the eye, and how far out
+    /// land is drawn (the edge fog ends there).
+    struct TreesAt {
+        named: &'static str,
+        away: &'static [i32],
+        reach: f32,
+        /// The bound: of a thousand pixels of trees at most this many are more than 3 of 255
+        /// off, and none is off by more than `at_most`.
+        of_a_thousand: usize,
+        at_most: u8,
+    }
+
+    /// 20 and 100 blocks are nearer than any model stands in the game (level 1 begins at 160):
+    /// there a face is widest, and what its corners cannot know is most.
+    ///
+    /// The bounds are chosen, not derived. The edge fog's is wider: it stands that near only
+    /// while no far land is drawn yet, and there the haze is all of a tree's colour, so a
+    /// face that crosses the horizon at sunset, where the sky's colour bends, shows it. Measured
+    /// there, in the woods: 1.5 of a thousand pixels more than 3 off at 19:30 (the worst 5),
+    /// 1.0 at 20:15, 0.9 at 18:45; every other place and hour had none.
+    const TREES_AT: [TreesAt; 5] = [
+        TreesAt {
+            named: "20 blocks",
+            away: &[20],
+            reach: 262_144.0,
+            of_a_thousand: 1,
+            at_most: u8::MAX,
+        },
+        TreesAt {
+            named: "100 blocks",
+            away: &[100],
+            reach: 262_144.0,
+            of_a_thousand: 1,
+            at_most: u8::MAX,
+        },
+        TreesAt {
+            named: "250 blocks",
+            away: &[250],
+            reach: 262_144.0,
+            of_a_thousand: 1,
+            at_most: u8::MAX,
+        },
+        TreesAt {
+            named: "500 to 1,000 blocks",
+            away: &[500, 700, 1_000],
+            reach: 262_144.0,
+            of_a_thousand: 1,
+            at_most: u8::MAX,
+        },
+        TreesAt {
+            named: "in the edge fog, 576 to 960 blocks",
+            away: &[590, 660, 730, 800, 870, 940],
+            reach: 1_024.0,
+            of_a_thousand: 2,
+            at_most: 6,
+        },
+    ];
+
+    /// What [`corner_haze_off`] finds: the pixels that show a tree, the numbers of theirs that
+    /// are off at all and by more than 1 of 255, the pixels with one off by more than 3, and
+    /// the most one is off.
+    #[derive(Default)]
+    struct HazeOff {
+        shown: usize,
+        off: usize,
+        over_one: usize,
+        over_three: usize,
+        most: u8,
+    }
+
+    /// A tree of every model a world has beyond its first ring: of the lone oak's trunks the oak
+    /// and its silhouette, of a wood's forms the near boxes and the wide.
+    fn every_near_tree(
+        structures: &cubara_voxel::StructureRegistry,
+    ) -> Vec<(crate::trees::TreeModel, Vec<crate::trees::TreePlacement>)> {
+        use crate::trees::{TreeModel, TreePlacement, TreeShapes};
+        let tree = |height, look, boxes| TreePlacement {
+            base: [0; 3],
+            height,
+            morph: 0,
+            rise: 0,
+            drop: 0,
+            boxes,
+            look,
+        };
+        let Some(crowns) = structures.woods() else {
+            let heights = TreeShapes::of(structures).heights;
+            let oaks: Vec<_> = heights
+                .map(|h| tree(h, Default::default(), false))
+                .collect();
+            return vec![
+                (TreeModel::Oak, oaks.clone()),
+                (TreeModel::Silhouette, oaks),
+            ];
+        };
+        let mut forms = std::collections::BTreeMap::new();
+        for crown in 0..=u8::MAX {
+            let look = cubara_voxel::TreeLook {
+                crown,
+                turn: crown % 4,
+                ..Default::default()
+            };
+            forms.entry(crowns.form_of(look)).or_insert(look);
+        }
+        let of = |boxes| {
+            let look = move |&look| tree(crowns.get(look).trunk().1, look, boxes);
+            forms.values().map(look)
+        };
+        vec![(TreeModel::Oak, of(false).chain(of(true)).collect())]
+    }
+
+    /// **How far the haze at the corners of a near tree is from the haze at every pixel of it**
+    /// (`trees_tried.wgsl`), at the share `hour` of a day: every model `assets` has, all round the
+    /// eye, so before the sun, beside it and away from it.
+    fn corner_haze_off(
+        r: &mut Renderer,
+        assets: &MeshAssets,
+        at: &TreesAt,
+        hour: f32,
+        keep: Option<&str>,
+    ) -> HazeOff {
+        use crate::trees::TreesDrawn;
+        let eye = glam::DVec3::new(8.5, 100.0, 8.5);
+        let looks = [
+            glam::Vec3::X,
+            glam::Vec3::Z,
+            glam::Vec3::NEG_X,
+            glam::Vec3::NEG_Z,
+        ];
+        // Side by side, the widest crowns too.
+        let spots: Vec<[i32; 3]> = at
+            .away
+            .iter()
+            .flat_map(|&away| {
+                let round = (std::f32::consts::TAU * away as f32 / 24.0) as i32;
+                (0..round).map(move |k| {
+                    let turned = k as f32 / round as f32 * std::f32::consts::TAU;
+                    let out = |c: f32| 8 + (away as f32 * c).round() as i32;
+                    [out(turned.cos()), 88 + k * 7 % 9, out(turned.sin())]
+                })
+            })
+            .collect();
+        let (device, queue) = (r.device.clone(), r.queue.clone());
+        r.set_hour(hour);
+        let frame = |r: &mut Renderer, look: glam::Vec3, haze_at_corners: bool| {
+            let way = TreesDrawn {
+                haze_at_corners,
+                ..TreesDrawn::GAME
+            };
+            r.scene.draw_trees_as(&device, way, || {
+                load_whole_tree_models(&device, &queue, assets)
+            });
+            bare_frame_to(
+                r,
+                CameraPose {
+                    eye,
+                    look_dir: look,
+                },
+                at.reach,
+            );
+            r.read_frame().expect("an offscreen frame").pixels
+        };
+        let mut found = HazeOff::default();
+        for (model, trees) in every_near_tree(&assets.structures) {
+            r.set_standin_trees(3, model, Vec::new());
+            // (The first after a change of the fog may still be without it.)
+            frame(r, looks[0], true);
+            let bare = looks.map(|look| frame(r, look, true));
+            for set in 0..trees.len().div_ceil(spots.len()) {
+                let one = |(k, &base): (usize, &[i32; 3])| crate::trees::TreePlacement {
+                    base,
+                    ..trees[(set * spots.len() + k) % trees.len()]
+                };
+                r.set_standin_trees(3, model, spots.iter().enumerate().map(one).collect());
+                for (look, bare) in looks.into_iter().zip(&bare) {
+                    let (by_pixel, corners) = (frame(r, look, false), frame(r, look, true));
+                    let trees = by_pixel
+                        .chunks(4)
+                        .zip(corners.chunks(4))
+                        .zip(bare.chunks(4));
+                    for ((a, b), _) in trees.filter(|((a, _), bare)| a != bare) {
+                        found.shown += 1;
+                        let far_off = a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 3);
+                        found.over_three += usize::from(far_off);
+                        for off in a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)) {
+                            found.off += usize::from(off > 0);
+                            found.over_one += usize::from(off > 1);
+                            found.most = found.most.max(off);
+                        }
+                    }
+                    // Toward the evening's sun, which goes down in the west.
+                    let west = look == glam::Vec3::NEG_X && set == 0;
+                    if let Some(name) = keep.filter(|_| west) {
+                        for (which, pixels) in [("old", &by_pixel), ("new", &corners)] {
+                            let mut ppm =
+                                format!("P6 {HAZE_VIEW_W} {HAZE_VIEW_H} 255\n").into_bytes();
+                            ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+                            std::fs::write(format!("{name}-{which}.ppm"), ppm).expect("a picture");
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    const HAZE_VIEW_W: u32 = 640;
+    const HAZE_VIEW_H: u32 = 360;
+
+    /// The lone oaks (`false`) or the woods of all lands: a renderer for [`corner_haze_off`].
+    fn haze_view(wood: bool) -> Option<(Renderer, MeshAssets)> {
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.5, 100.0, 8.5),
+            look_dir: glam::Vec3::X,
+        };
+        let palette = materials::Palette {
+            wood,
+            ..Default::default()
+        };
+        let (w, h) = (HAZE_VIEW_W, HAZE_VIEW_H);
+        Renderer::offscreen_in(w, h, pose, ArenaCapacity::FLOOR, &palette)
+    }
+
+    /// **The haze at a near tree's corners is the haze at its pixels, at every hour and every
+    /// distance** ([`TREES_AT`] has the bounds). Prints the table, and with `HAZE_KEEP=<folder>`
+    /// keeps pictures of it.
+    #[test]
+    fn near_trees_haze_stays_within_its_bound_at_every_hour_and_distance() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let keep = std::env::var("HAZE_KEEP").ok();
+        if let Some(to) = &keep {
+            std::fs::create_dir_all(to).expect("a folder for the pictures");
+        }
+        let hours: [f32; 5] = [12.0, 18.75, 19.5, 20.25, 0.0];
+        let heads = hours.map(|hour| hour.to_string()).join(" | ");
+        println!("| most off (pixels over 3, numbers over 1, numbers off, pixels) | {heads} |");
+        let mut over = Vec::new();
+        for wood in [false, true] {
+            let world = if wood { "woods" } else { "oaks" };
+            let Some((mut r, assets)) = haze_view(wood) else {
+                crate::headless::skip_or_require_gpu(
+                    "near_trees_haze_stays_within_its_bound_at_every_hour_and_distance",
+                );
+                return;
+            };
+            for at in &TREES_AT {
+                let row = hours.map(|hour| {
+                    let kept = keep
+                        .as_ref()
+                        .filter(|_| wood && [12.0, 19.5, 0.0].contains(&hour));
+                    let name = kept.map(|to| format!("{to}/{}-{hour}", at.away[0]));
+                    let f = corner_haze_off(&mut r, &assets, at, hour / 24.0, name.as_deref());
+                    if f.shown == 0
+                        || 1_000 * f.over_three > at.of_a_thousand * f.shown
+                        || f.most > at.at_most
+                    {
+                        over.push(format!(
+                            "{world}, {}, at {hour}: {} of {} pixels more than 3 off, the worst {}",
+                            at.named, f.over_three, f.shown, f.most
+                        ));
+                    }
+                    format!(
+                        "{} ({}, {}, {}, {})",
+                        f.most, f.over_three, f.over_one, f.off, f.shown
+                    )
+                });
+                println!("| {world}, {} | {} |", at.named, row.join(" | "));
+            }
+        }
+        assert!(over.is_empty(), "{over:#?}");
     }
 
     #[test]
@@ -5657,7 +6169,7 @@ mod tests {
             .collect();
         r.far_trees.insert(1, row.clone());
         let (shown, drawn) = frame(&mut r);
-        assert_eq!(drawn, 20, "every tree in reach handed over and drawn");
+        assert_eq!(drawn, 20, "every tree in view handed over and drawn");
         let worked = r.far_trees.workings_out();
         let changed = shown
             .chunks(4)
@@ -6743,6 +7255,11 @@ mod tests {
 
     /// One frame of `r` from `pose`, nothing else on it.
     fn bare_frame(r: &mut Renderer, pose: CameraPose) {
+        bare_frame_to(r, pose, 300_000.0);
+    }
+
+    /// [`bare_frame`] with land drawn out to `reach` blocks: the edge fog ends there.
+    fn bare_frame_to(r: &mut Renderer, pose: CameraPose, reach: f32) {
         r.render(
             pose,
             None,
@@ -6756,7 +7273,7 @@ mod tests {
                 crosshair: false,
                 menu: None,
             },
-            300_000.0,
+            reach,
         );
     }
 

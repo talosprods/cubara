@@ -205,6 +205,9 @@ impl TreeShapes {
 /// `0..=1`: what `trees.wgsl` lights it by, `mix(ao_floor, 1, open)`, as
 /// `mesh.wgsl` lights a block (#433 item 3).
 ///
+/// What a model is built, tested and measured in; the GPU is handed two faces' corners
+/// at a time ([`TreeCorner`]).
+///
 /// Unpacked floats rather than `cubara_voxel::Vertex`'s packed 16 bytes:
 /// a tree model is a few hundred vertices built once at startup, not a
 /// greedy-meshed arena of millions, so there is nothing to amortise a packed
@@ -692,6 +695,143 @@ pub fn tree_model_meshes(
     (oaks, silhouettes)
 }
 
+/// One corner of one face as the GPU reads it: a [`TreeVertex`] without what its
+/// [`TreeCorner`] says of it already.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct TreeFaceCorner {
+    pub position: [f32; 3],
+    pub uv: [f32; 2],
+    pub layer: f32,
+    pub open: f32,
+    pub color: [f32; 3],
+}
+
+impl TreeFaceCorner {
+    fn of(v: &TreeVertex) -> Self {
+        Self {
+            position: v.position,
+            uv: v.uv,
+            layer: v.layer,
+            open: v.open,
+            color: v.color,
+        }
+    }
+}
+
+/// One corner of a slot ([`face_slots`]): what it is on the slot's face that looks along
+/// its axis' positive way, and on the one that looks the other way. `trees.wgsl`'s
+/// `facing` takes the one on the eye's side.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct TreeCorner {
+    pub faces: [TreeFaceCorner; 2],
+    /// The axis the faces lie across (0, 1 or 2), and where along it the eye goes over
+    /// from the one face to the other.
+    pub slot: [f32; 2],
+    /// Each face's [`TreeVertex::upper`].
+    pub upper: [f32; 2],
+}
+
+/// A model as the GPU is handed it ([`face_slots`]): four corners and two triangles a slot.
+#[derive(Clone, Debug, Default)]
+pub struct TreeSlots {
+    pub corners: Vec<TreeCorner>,
+    pub indices: Vec<u32>,
+}
+
+/// **A model as slots of two faces that the eye never sees both** (#365): one looks along
+/// an axis' positive way, the other the opposite way and does not lie past it, so that no
+/// eye is in front of the one and of the other. `trees.wgsl` draws the face on the eye's
+/// side, and a tree is handed over as half its faces: what is left out looks away from the
+/// eye, where it was culled before, and no pixel changes. A face without a partner has a
+/// slot to itself.
+///
+/// The faces of each way keep the model's order: of two boxes of a crown whose faces lie in
+/// one plane, the first drawn is the one that shows.
+///
+/// With `each_its_own` no two share a slot: every face is handed over, as `--bench gate` may
+/// ask to hold it beside this ([`TreesDrawn`]).
+pub fn face_slots(model: &TreeModelMesh, each_its_own: bool) -> TreeSlots {
+    type Face = [TreeVertex; 4];
+    let mut out = TreeSlots::default();
+    let axis_of = |face: &Face| {
+        let n = face[0].normal;
+        (0..3).find(|&a| n[a] != 0.0).expect("a face along an axis")
+    };
+    let mut slot = |plus: &Face, minus: &Face| {
+        let axis = axis_of(plus);
+        let turns_at = (plus[0].position[axis] + minus[0].position[axis]) / 2.0;
+        let first = out.corners.len() as u32;
+        out.corners.extend((0..4).map(|k| TreeCorner {
+            faces: [&plus[k], &minus[k]].map(TreeFaceCorner::of),
+            slot: [axis as f32, turns_at],
+            upper: [plus[k].upper, minus[k].upper],
+        }));
+        out.indices.extend([0, 1, 2, 0, 2, 3].map(|k| first + k));
+    };
+    // Per axis, the faces that look its positive way and those that look the other.
+    let mut ways: [[Vec<Face>; 2]; 3] = Default::default();
+    for six in model.indices.chunks(6) {
+        // Both triangles from the quad's first corner, along the diagonal its shade asked for.
+        let &[a, b, c, again, opposite, d] = six else {
+            panic!("a face is two triangles");
+        };
+        assert_eq!(
+            (a, c),
+            (again, opposite),
+            "two triangles along one diagonal"
+        );
+        let face = [a, b, c, d].map(|i| model.vertices[i as usize]);
+        if each_its_own {
+            slot(&face, &face);
+        } else {
+            let axis = axis_of(&face);
+            ways[axis][usize::from(face[0].normal[axis] < 0.0)].push(face);
+        }
+    }
+    for (axis, [plus, minus]) in ways.iter().enumerate() {
+        let (mut plus, mut minus) = (plus.as_slice(), minus.as_slice());
+        loop {
+            let place = |face: &Face| face[0].position[axis];
+            match (plus.split_first(), minus.split_first()) {
+                (Some((p, ps)), Some((m, ms))) if place(m) <= place(p) => {
+                    slot(p, m);
+                    (plus, minus) = (ps, ms);
+                }
+                (Some((p, ps)), _) => {
+                    slot(p, p);
+                    plus = ps;
+                }
+                (None, Some((m, ms))) => {
+                    slot(m, m);
+                    minus = ms;
+                }
+                (None, None) => break,
+            }
+        }
+    }
+    out
+}
+
+/// **How the trees beyond the first ring are drawn** (#365): the game's way is
+/// [`GAME`](Self::GAME), and `--bench gate` may ask for another to hold beside it
+/// ([`crate::SceneRenderer::draw_trees_as`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TreesDrawn {
+    /// Of a model the faces on the eye's side alone are handed over ([`face_slots`]).
+    pub toward_the_eye: bool,
+    /// The haze is worked out at the corners of a face, not at every pixel of it.
+    pub haze_at_corners: bool,
+}
+
+impl TreesDrawn {
+    pub const GAME: TreesDrawn = TreesDrawn {
+        toward_the_eye: true,
+        haze_at_corners: true,
+    };
+}
+
 /// One model's GPU buffers, uploaded once and never rewritten.
 pub struct TreeModelGpu {
     pub vertex_buffer: wgpu::Buffer,
@@ -699,15 +839,15 @@ pub struct TreeModelGpu {
     pub index_count: u32,
 }
 
-fn upload_model(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &TreeModelMesh) -> TreeModelGpu {
+fn upload_model(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &TreeSlots) -> TreeModelGpu {
     let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("tree-model-vertices"),
-        size: (mesh.vertices.len().max(1) * std::mem::size_of::<TreeVertex>()) as u64,
+        size: (mesh.corners.len().max(1) * std::mem::size_of::<TreeCorner>()) as u64,
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    if !mesh.vertices.is_empty() {
-        queue.write_buffer(&vertex_buffer, 0, bytemuck::cast_slice(&mesh.vertices));
+    if !mesh.corners.is_empty() {
+        queue.write_buffer(&vertex_buffer, 0, bytemuck::cast_slice(&mesh.corners));
     }
     let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("tree-model-indices"),
@@ -752,17 +892,20 @@ impl TreeModels {
 /// `cubara_server::assets::load_structure_registry` loads for the live
 /// streaming glue, since `cubara-render` cannot depend on either that crate
 /// or `cubara-world` (Rule 3) to share the already-loaded one.
+///
+/// `each_its_own`: with every face in a slot to itself ([`face_slots`]).
 pub fn build_tree_models(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     registry: &BlockRegistry,
     structures: &StructureRegistry,
     layer_of: &dyn Fn(&str) -> u32,
+    each_its_own: bool,
 ) -> TreeModels {
     let (oaks, silhouettes) = tree_model_meshes(registry, structures, layer_of);
     let upload = |models: &[TreeModelMesh]| {
-        let models = models.iter();
-        models.map(|m| upload_model(device, queue, m)).collect()
+        let models = models.iter().map(|m| face_slots(m, each_its_own));
+        models.map(|m| upload_model(device, queue, &m)).collect()
     };
     TreeModels {
         oak: upload(&oaks),
@@ -1676,9 +1819,106 @@ mod tests {
         }
     }
 
+    /// **The eye is handed every face that looks at it, and half of a model** (#365,
+    /// [`face_slots`]): of the lone oak's models and of every crown's of a wood, from eyes all
+    /// round, over and under a tree and between the planes of its own faces, the faces
+    /// `trees.wgsl` takes that look at the eye are the model's own that do -- with their
+    /// texture and their shade, and each way's in the model's order. The shader's one line
+    /// that takes them is read off its text; that it finds the eye right on a turned tree is
+    /// `a_frame_is_the_same_however_its_near_trees_are_drawn`'s.
+    #[test]
+    fn the_eye_is_handed_every_face_it_sees() {
+        let wgsl = include_str!("shaders/trees.wgsl");
+        assert!(wgsl.contains("let plus = dot(eye, axis) > in.slot.y;"));
+        type Face = [TreeFaceCorner; 4];
+        // Which way a face looks, and whether at `eye`: by the way it winds.
+        let looks = |face: &Face, eye: glam::Vec3| {
+            let at = |k: usize| glam::Vec3::from(face[k].position);
+            let out = (at(1) - at(0)).cross(at(2) - at(0)).normalize();
+            let way = out.to_array().map(|n| n.round() as i32);
+            (way, (eye - at(0)).dot(out) > 0.0)
+        };
+        let seen = |faces: &[Face], eye: glam::Vec3| {
+            let mut out: BTreeMap<[i32; 3], Vec<Face>> = BTreeMap::new();
+            for face in faces {
+                if let (way, true) = looks(face, eye) {
+                    out.entry(way).or_default().push(*face);
+                }
+            }
+            out
+        };
+        let registry = crate::render::load_registry();
+        let of = |structures: &StructureRegistry| {
+            let (near, wide) = tree_model_meshes(&registry, structures, &|_| 0);
+            [near, wide].concat()
+        };
+        let mut models = of(&crate::render::load_structures());
+        let alone = models.len();
+        models.extend(of(&crate::render::load_structures().in_a_wood()));
+        assert!(alone >= 2 && models.len() > alone + 40, "{}", models.len());
+        let level = [-60.0, -2.5, 0.25, 0.5, 1.0, 3.5, 60.0];
+        for (m, model) in models.iter().enumerate() {
+            let faces: Vec<Face> = model
+                .indices
+                .chunks(6)
+                .map(|six| {
+                    [six[0], six[1], six[2], six[5]]
+                        .map(|i| TreeFaceCorner::of(&model.vertices[i as usize]))
+                })
+                .collect();
+            let slots = face_slots(model, false);
+            assert_eq!(slots.indices.len() / 6, slots.corners.len() / 4);
+            assert!(
+                10 * slots.corners.len() / 4 <= 7 * faces.len(),
+                "model {m}: {} slots for {} faces",
+                slots.corners.len() / 4,
+                faces.len()
+            );
+            for x in level {
+                for y in [-30.0, 0.5, 4.0, 6.5, 12.25, 30.5, 90.0] {
+                    for z in level {
+                        let eye = glam::Vec3::new(x, y, z);
+                        let taken: Vec<Face> = slots
+                            .corners
+                            .chunks(4)
+                            .map(|slot| {
+                                let [axis, at] = slot[0].slot;
+                                let side = usize::from(eye[axis as usize] <= at);
+                                std::array::from_fn(|k| slot[k].faces[side])
+                            })
+                            .collect();
+                        assert_eq!(seen(&taken, eye), seen(&faces, eye), "model {m} from {eye}");
+                    }
+                }
+            }
+            // And with a slot each, every face, whichever side the eye is on.
+            let whole = face_slots(model, true);
+            assert_eq!(whole.corners.len(), 4 * faces.len());
+            assert!(whole.corners.iter().all(|c| c.faces[0] == c.faces[1]));
+        }
+    }
+
+    /// Two walls that look at each other over a gap are both seen from between them, so
+    /// they share no slot; the two sides of one block do.
+    #[test]
+    fn faces_an_eye_sees_together_share_no_slot() {
+        let slots = |plus_at: f32, minus_at: f32| {
+            let mut mesh = TreeModelMesh::default();
+            for (x, way) in [(plus_at, 1.0), (minus_at, -1.0)] {
+                let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+                let corners = corners.map(|[y, z]| [x, y, z]);
+                push_quad(&mut mesh, corners, [way, 0.0, 0.0], [1.0; 3], 1.0);
+            }
+            face_slots(&mesh, false).corners.len() / 4
+        };
+        assert_eq!(slots(1.0, 0.0), 1, "a block's two sides");
+        assert_eq!(slots(1.0, 1.0), 1, "in one plane");
+        assert_eq!(slots(1.0, 5.0), 2, "two walls over a gap");
+    }
+
     /// **At rest a tree vertex reads nothing of lateness** (issue #423; the
     /// review of 2026-12-09, point 4): `trees.wgsl`'s `vs_main`, which draws
-    /// every frame in which no node stands late, and the two functions it
+    /// every frame in which no node stands late, and the functions it
     /// calls mention neither `node_late` nor the two attributes only the
     /// sweep reads -- so the resting frame costs a tree vertex what it did
     /// before the cover pass. `vs_late` reads all three. Read off the
@@ -1704,7 +1944,7 @@ mod tests {
                 .join("\n")
         };
         let late_only = ["node_late", "sweep", "upper"];
-        for name in ["vs_main", "stands", "placed"] {
+        for name in ["vs_main", "stands", "facing", "placed"] {
             let code = body(name);
             for word in late_only {
                 assert!(
@@ -1714,7 +1954,9 @@ mod tests {
             }
         }
         let main = body("vs_main");
-        assert!(main.contains("stands(in)") && main.contains("placed(in,"));
+        for call in ["stands(in)", "facing(in, s)", "placed(c,"] {
+            assert!(main.contains(call), "`vs_main` no longer has {call}");
+        }
         let late = body("vs_late");
         for word in late_only {
             assert!(

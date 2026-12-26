@@ -15,6 +15,8 @@ use super::places::is_desert_air;
 use super::wears::SOAKED_QUAD;
 use super::wood::{Wood, SQUARE};
 use super::{places, ChunkCells, TerrainBlocks, WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
+use crate::far::{PatchKey, PATCH_QUADS};
+use crate::far_trees::{patch_trees, FarTree, TOPS_SIDE};
 use crate::node::NodeKey;
 
 fn assets() -> PathBuf {
@@ -895,7 +897,8 @@ fn a_draw_weighed_under_the_dry_air_loses_no_tree() {
         let tile = tile.remembering();
         for square in squares_round(at, 96) {
             let [weighed, asked] = [true, false].map(|weighed| {
-                let drawn = tile.drawn(square, weighed);
+                let most = gen.wood().expect("woods").room();
+                let drawn = tile.drawn(square, most, weighed);
                 drawn.map(|tree| format!("{tree:?}"))
             });
             assert_eq!(weighed, asked, "{square:?} in land {}", of.0);
@@ -910,4 +913,50 @@ fn a_draw_weighed_under_the_dry_air_loses_no_tree() {
     let dry = ["cubara:desert", "cubara:savanna", "cubara:steppe"];
     let all_dry = dry.iter().all(|name| lands.contains(&named(gen, name).0));
     assert!(squares >= 15_000 && trees >= 500 && lands.len() >= 6 && all_dry);
+}
+
+/// **A far patch keeps the trees along a dry land's river**: what it knows of a whole quad
+/// without asking its squares (`WorldGen::room_over`) holds for wetted ground too, where
+/// the dry air alone has room for none.
+#[test]
+fn a_far_patch_keeps_the_trees_by_the_water() {
+    let world = grown(crate::DEFAULT_SEED);
+    let gen = &world.gen;
+    let most = gen.wood().expect("woods").room();
+    let mut trees = 0;
+    for reach in rivers_in_the_desert(gen, wet_state::WET, 3) {
+        let [x, z] = reach.at;
+        let key = PatchKey::containing(4, x.into(), z.into());
+        let (q, min) = (key.quad() as i32, key.origin().map(|v| v as i32));
+        let max = min.map(|v| v + PATCH_QUADS as i32 * q);
+        assert!(q <= SOAKED_QUAD, "quads of {q} show no wet ground");
+        gen.prepare(min, max, q);
+        let gen = gen.lod(q, min.map(|v| v - 200), max.map(|v| v + 200));
+        let tops = vec![0; TOPS_SIDE * TOPS_SIDE];
+        let quick = patch_trees(&gen, key, &tops, world.blocks, |_| false);
+        let mut slow = Vec::new();
+        for k in 0..(PATCH_QUADS * PATCH_QUADS) as i32 {
+            let quad = [k % PATCH_QUADS as i32, k / PATCH_QUADS as i32];
+            let first = [0, 1].map(|a| (min[a] + quad[a] * q) / SQUARE);
+            gen.trees_of_squares(
+                first,
+                q / SQUARE,
+                most,
+                |_, _| true,
+                |tree| {
+                    slow.push(FarTree {
+                        x: tree.x,
+                        z: tree.z,
+                        base: 0,
+                        height: tree.height,
+                        look: tree.look,
+                    });
+                },
+            );
+        }
+        println!("round {:?}: {} trees", reach.at, slow.len());
+        assert_eq!(quick, slow, "quads of {q} at {min:?}");
+        trees += slow.len();
+    }
+    assert!(trees > 100, "{trees} trees");
 }
