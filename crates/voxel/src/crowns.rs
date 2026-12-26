@@ -1099,6 +1099,28 @@ mod tests {
         }])
     }
 
+    #[test]
+    fn probe_spruce_boxes() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/structures");
+        let structures = StructureRegistry::load(&dir).expect("assets/structures").in_a_wood();
+        for kind in structures.kinds() {
+            let crowns = Crowns::of(&[kind.species()]).expect("its crowns");
+            for (k, crown) in crowns.forms().enumerate().filter(|(_, c)| c.skirts) {
+                let show = |name: String, boxes: Vec<CrownBox>| {
+                    let (off, all) = crown.outline_off(&boxes);
+                    let seen = boxes.iter().flat_map(|b| b.seen).filter(|&s| s).count();
+                    let each: Vec<_> = boxes.iter().map(|b| (b.lo[1], b.hi[1], b.hi[0] - b.lo[0], b.hi[2] - b.lo[2])).collect();
+                    println!("PROBE {} {k} {name}: faces {seen} off {}% rows {:?} {each:?}", kind.name, 100 * off / all, crown.rows);
+                };
+                show("near".into(), crown.boxes_within(NEAR_BY));
+                show("wide".into(), crown.boxes_within(WIDE_BY));
+                for n in 3..8 {
+                    show(format!("sides{n}"), crown.boxes(n));
+                }
+            }
+        }
+    }
+
     /// Every crown of the file, and the leaves it is grown of.
     fn shipped_crowns() -> Vec<(Crown, BTreeSet<[i32; 3]>)> {
         let crowns = oaks(&shipped()).expect("crowns");
