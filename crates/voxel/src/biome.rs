@@ -408,6 +408,33 @@ mod tests {
         assert!(names.windows(2).all(|w| w[0] < w[1]), "{names:?}");
     }
 
+    /// **A ground for every land** (`docs/BIOMES.md` §7.4): no two wear the same top. But
+    /// the swamp wears the grassland's, and has its mud.
+    #[test]
+    fn no_two_lands_wear_the_same_ground() {
+        let (blocks, trees) = registries();
+        let biomes = BiomeRegistry::load(&assets().join("biomes"), &blocks, &trees).unwrap();
+        let clean = biomes.all().iter().filter(|b| b.name != "cubara:swamp");
+        let tops: std::collections::BTreeSet<_> = clean.map(|b| b.top.0).collect();
+        assert_eq!(tops.len(), 9, "two lands share a ground");
+    }
+
+    /// **A sapling goes on every land's turf**: a land whose top is another block than what
+    /// lies under it, and the oak's `grows_on` names that top.
+    #[test]
+    fn the_oak_grows_on_every_lands_turf() {
+        let (blocks, trees) = registries();
+        let biomes = BiomeRegistry::load(&assets().join("biomes"), &blocks, &trees).unwrap();
+        let oak = trees.get("cubara:oak").expect("the oak");
+        for land in biomes.all().iter().filter(|b| b.top != b.sub) {
+            let top = blocks.name_of(land.top).expect("a block");
+            assert!(oak.grows_on.iter().any(|g| g == top), "{}", land.name);
+        }
+        for name in &oak.grows_on {
+            assert!(blocks.id_of(name).is_some(), "no block {name}");
+        }
+    }
+
     #[test]
     fn a_file_that_says_nonsense_is_refused_by_name() {
         assert!(load("cubara:x", "cubara:x").is_ok());

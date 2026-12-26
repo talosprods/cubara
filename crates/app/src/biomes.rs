@@ -117,6 +117,42 @@ mod tests {
         );
     }
 
+    /// **The ten lands are told apart at a glance** (`docs/BIOMES.md` §7.4), by the colour
+    /// the far terrain draws each in: no two closer than 0.035 in OKLab, where 0.02 is what
+    /// an eye just sees. Chosen, not derived: the closest are the moss of the giant forest
+    /// and the swamp from afar, its grass and its mud in one colour.
+    #[test]
+    fn no_two_lands_have_nearly_the_same_colour() {
+        const APART: f32 = 0.035;
+        let gen = world(World::new(), true).worldgen().clone();
+        let table = gen.surfaces().expect("grounds").clone();
+        let materials = far_materials(&gen, &Palette::default());
+        // A linear colour as the eye weighs it.
+        let seen = |c: Vec3| {
+            let cones = Vec3::new(
+                c.dot(Vec3::new(0.412_221_5, 0.536_332_5, 0.051_446)),
+                c.dot(Vec3::new(0.211_903_5, 0.680_699_5, 0.107_397)),
+                c.dot(Vec3::new(0.088_302_5, 0.281_718_8, 0.629_978_7)),
+            )
+            .map(f32::cbrt);
+            Vec3::new(
+                cones.dot(Vec3::new(0.210_454_3, 0.793_617_8, -0.004_072)),
+                cones.dot(Vec3::new(1.977_998_5, -2.428_592_2, 0.450_593_7)),
+                cones.dot(Vec3::new(0.025_904, 0.782_771_8, -0.808_675_8)),
+            )
+        };
+        let lands: Vec<Vec3> = (0..10)
+            .map(|k| table.from_afar(cubara_world::biome::BiomeId(k)))
+            .map(|id| seen(cubara_render::far::ground_of(&materials, id.0).top))
+            .collect();
+        for (a, one) in lands.iter().enumerate() {
+            for (b, other) in lands.iter().enumerate().skip(a + 1) {
+                let apart = one.distance(*other);
+                assert!(apart > APART, "lands {a} and {b}: {apart:.3} apart");
+            }
+        }
+    }
+
     /// **The client's copy of its server's world wears that world's ground**: from the
     /// start, after New World and after a load. Each time it is made anew, and made
     /// over the maps alone it had grass where the server has sand.

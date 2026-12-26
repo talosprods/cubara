@@ -279,6 +279,16 @@ mod tests {
     }
 
     #[test]
+    fn a_tree_names_one_to_twelve_grounds() {
+        for (count, loads) in [(0, false), (1, true), (12, true), (13, false)] {
+            let mut oak = def("cubara:oak", 12, (4, 6));
+            oak.1.grows_on = vec!["cubara:grass".to_string(); count];
+            let got = StructureRegistry::from_defs(vec![oak]);
+            assert_eq!(got.is_ok(), loads, "{count} grounds");
+        }
+    }
+
+    #[test]
     fn impossible_heights_are_rejected() {
         for height in [(0, 4), (-1, 3), (6, 4)] {
             let r = StructureRegistry::from_defs(vec![def("cubara:oak", 12, height)]);
