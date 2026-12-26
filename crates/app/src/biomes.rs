@@ -147,20 +147,23 @@ mod tests {
         let table = on.worldgen().surfaces().expect("grounds");
         let materials = far_materials(on.worldgen(), &Palette::default());
         let registry = cubara_render::load_registry();
-        let mean = |block| {
-            let texture = registry.texture_for_face(block, Face::PosY);
+        let mean = |block, face| {
+            let texture = registry.texture_for_face(block, face);
             let mean = cubara_render::materials::mean_color(texture.expect("a texture"));
             Vec3::from(mean.expect("its picture"))
         };
         let (mut seen, mut mixed) = (0, 0);
         for (id, ground) in table.own().filter(|(_, ground)| !ground.rock) {
-            // A land with patches is, from afar, the mean of both.
-            let own = mean(ground.top);
-            let want = ground.mixed.map_or(own, |(patch, share)| {
-                own.lerp(mean(patch), share as f32 / 1000.0)
-            });
-            let drawn = cubara_render::far::ground_of(&materials, id.0).top;
-            assert_eq!(drawn, want, "{id:?}");
+            // A land with patches is, from afar, the mean of both: on its top and on
+            // the sides of its steps.
+            let drawn = cubara_render::far::ground_of(&materials, id.0);
+            for (face, drawn) in [(Face::PosY, drawn.top), (Face::PosX, drawn.side)] {
+                let own = mean(ground.top, face);
+                let want = ground.mixed.map_or(own, |(patch, share)| {
+                    own.lerp(mean(patch, face), share as f32 / 1000.0)
+                });
+                assert_eq!(drawn, want, "{id:?} {face:?}");
+            }
             seen += 1;
             mixed += usize::from(ground.mixed.is_some());
         }
