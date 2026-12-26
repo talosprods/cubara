@@ -106,7 +106,10 @@ fn round([x, z]: [i32; 2], half: i32, step: usize) -> impl Iterator<Item = [i32;
 fn the_strip_stops_where_the_land_rises() {
     let gen = world(crate::DEFAULT_SEED);
     let desert = named(&gen, "cubara:desert");
-    let grass = gen.surfaces().unwrap().all()[0].top;
+    let blocks = BlockRegistry::load(&assets().join("blocks")).expect("assets/blocks");
+    // (Not the dry turfs of a steppe and a savanna: those come between the green and the sand.)
+    let green_ones = ["cubara:grass", "cubara:jungle_grass", "cubara:forest_moss"]
+        .map(|name| blocks.id_of(name).expect("a turf"));
     let (mut green, mut low, mut sand, mut high) = (0, 0, 0, 0);
     for reach in rivers_in_the_desert(&gen, wet_state::WET, 24) {
         let half = 96;
@@ -124,8 +127,9 @@ fn the_strip_stops_where_the_land_rises() {
             let land = tile.biome_at(x, z).unwrap();
             if up < 1.0 && (0.0..12.0).contains(&off) {
                 low += 1;
-                let top = gen.surfaces().unwrap();
-                green += u32::from(top.get(top.of_biome(land)).top == grass);
+                let grounds = gen.surfaces().unwrap();
+                let top = grounds.get(grounds.of_biome(land)).top;
+                green += u32::from(green_ones.contains(&top));
             }
             // (A block of slack: the level is that of the line's next point.)
             if up > 12.0 && off < 64.0 {
