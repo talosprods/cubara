@@ -406,7 +406,7 @@ fn the_air_is_mixed_from_its_four_points() {
             patch,
         ]
     };
-    let (mut under_way, mut high, mut lifted) = (0, 0, 0);
+    let (mut under_way, mut high, mut lifted, mut finer) = (0, 0, 0, 0);
     for k in 0..4_000i32 {
         let [x, z] = [k * 397 % 60_000 - 30_000, k * 1_013 % 60_000 - 30_000];
         let [i, j] = [x, z].map(|v| v.div_euclid(NODE));
@@ -431,9 +431,14 @@ fn the_air_is_mixed_from_its_four_points() {
         under_way += i32::from(u > 0.0 && v > 0.0);
         high += i32::from(air.t_sl - air.t > FINE * 100);
         lifted += i32::from(maps.canyon_lift(x, z) > 0);
+        // The points are made of sixteenths of the climate's units: in whole units a border
+        // would run along their steps.
+        let climate = maps.climate_square(x, z).row(x, z).fine(x);
+        finer += i32::from(climate.iter().any(|v| v % 16 != 0));
     }
     eprintln!("{under_way} between points, {high} high, {lifted} on a canyon's land");
     assert!(under_way > 2_000 && high > 100 && lifted > 20);
+    assert!(finer > 2_000, "the climate comes in whole units: {finer}");
 }
 
 /// A patch of a land lies over the share of it its file says (§7.1), whatever the share.
