@@ -94,7 +94,7 @@ fn far_trees_census() {
                 if p.key.level > 8 {
                     continue;
                 }
-                let t = patch_trees(&gen, p.key, &p.tops, blocks);
+                let t = patch_trees(&gen, p.key, &p.tops, blocks, |_| false);
                 e.1 += t.len();
                 trees.extend(t.into_iter().filter(|t| !in_hole(&hole, t)));
             }

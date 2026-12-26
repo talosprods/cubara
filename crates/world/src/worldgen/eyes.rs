@@ -33,6 +33,13 @@ pub const SECOND_PEAK_MIN: i32 = 2_048;
 pub const FLIGHT_MIN: i32 = 3_000;
 /// How far over the highest sample the flight eye stands, in blocks.
 pub const FLIGHT_CLEARANCE: i32 = 1_500;
+/// The wood eye stands this far over the ground of the wood under it
+/// (`docs/BIOMES.md` §11), in blocks...
+pub const WOOD_CLEARANCE: i32 = 40;
+/// ...within this Chebyshev distance of the origin, where the wood within
+/// [`WOOD_SIGHT`] -- as far as its trees are drawn one by one -- is thickest.
+pub const WOOD_REACH: i32 = 2_048;
+pub const WOOD_SIGHT: i32 = 1_024;
 
 /// A column and the `y` of its surface block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +155,34 @@ pub fn ground_eye(spot: Spot, eye_height: f32) -> [f32; 3] {
         (spot.surface + 1) as f32 + eye_height,
         spot.z as f32 + 0.5,
     ]
+}
+
+/// **The wood eye** (`docs/BIOMES.md` §11): over a forest that fills the view, and so
+/// where a wood costs a frame the most. The first of equals, `x` then `z`; `None` in a
+/// world without woods.
+pub fn wood_eye(gen: &WorldGen) -> Option<[f32; 3]> {
+    gen.wood()?;
+    let side = (2 * (WOOD_REACH + WOOD_SIGHT) / STEP) as usize + 1;
+    let at = |i: usize| i as i32 * STEP - WOOD_REACH - WOOD_SIGHT;
+    let wooded: Vec<bool> = (0..side * side)
+        .map(|k| gen.is_wooded(at(k / side), at(k % side)))
+        .collect();
+    let sight = (WOOD_SIGHT / STEP) as usize;
+    let mut best: Option<(usize, i32, i32)> = None;
+    for i in sight..side - sight {
+        for j in sight..side - sight {
+            let row = |a: usize| &wooded[a * side + j - sight..=a * side + j + sight];
+            let count = (i - sight..=i + sight)
+                .map(|a| row(a).iter().filter(|&&w| w).count())
+                .sum();
+            if wooded[i * side + j] && best.is_none_or(|(most, ..)| count > most) {
+                best = Some((count, at(i), at(j)));
+            }
+        }
+    }
+    let (_, x, z) = best?;
+    let y = gen.surface_height(x, z) + 1 + WOOD_CLEARANCE;
+    Some([x as f32 + 0.5, y as f32, z as f32 + 0.5])
 }
 
 /// The flight eye of a resolved landscape.

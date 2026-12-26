@@ -28,9 +28,8 @@
 use std::time::{Duration, Instant};
 
 use cubara_render::{
-    gpu_driven_features, load_mesh_assets, load_structures, load_tree_models, CameraPose,
-    CameraUniform, ChunkArena, Frustum, GpuSample, GpuTimer, SceneFrame, SceneRenderer, TreeArena,
-    TreeDraw,
+    gpu_driven_features, load_tree_models, CameraPose, CameraUniform, ChunkArena, Frustum,
+    GpuSample, GpuTimer, SceneFrame, SceneRenderer, TreeArena, TreeDraw,
 };
 use cubara_voxel::ChunkCoord;
 use cubara_world::mesh::mesh_nodes_at_rest;
@@ -102,6 +101,8 @@ pub struct View {
     /// Whether the far terrain draws the world's trees (issue #433 item 1):
     /// yes, unless `--far-trees off` asks for the same commit's bare ground.
     pub far_trees: bool,
+    /// `--biomes wood`: the land under one giant forest (`biomes.rs`).
+    pub wood: bool,
     /// The voxel rings the region is selected by: the game's, or
     /// `--ring-schedule`'s (issue #492), cut off at the radius measured
     /// (`cubara_world::node::schedule_within`).
@@ -176,6 +177,8 @@ pub enum Target {
     /// has ever had edited, with a mesh job's snapshot held across every
     /// tick (`crate::tick_cost`, issue #387). No GPU.
     Edits,
+    /// `--bench wood`: what a wood costs a frame ([`wood_runs`]).
+    Wood,
     /// `--bench <radius>`: one scene of this chunk radius -- 12, a
     /// realistically heavy world, when none is given.
     Radius(i32),
@@ -191,6 +194,7 @@ pub fn parse_target(word: Option<&str>) -> Target {
         Some("walk") => Target::Walk,
         Some("edits") => Target::Edits,
         Some("worldgen") => Target::Worldgen,
+        Some("wood") => Target::Wood,
         other => Target::Radius(other.and_then(|w| w.parse().ok()).unwrap_or(12)),
     }
 }
@@ -339,8 +343,13 @@ pub fn run(
     // Meshing happens through `cubara_world::mesh` (this crate is the one place
     // allowed to depend on both `cubara-render` and `cubara-world`,
     // `ARCHITECTURE.md` §1) and hands the renderer already-built geometry.
-    let world = cubara_world::World::new();
-    let (mesh_assets, tex_view, tex_sampler) = load_mesh_assets(&device, &queue);
+    let world = crate::biomes::world_of_the_bench(view.wood);
+    let palette = cubara_render::materials::Palette {
+        wood: view.wood,
+        ..Default::default()
+    };
+    let (mesh_assets, tex_view, tex_sampler) =
+        cubara_render::load_mesh_assets_in(&device, &queue, &palette);
     let layer_of = |name: &str| mesh_assets.layers.layer_of(name);
     let schedule = schedule_within(view.rings.schedule(), radius);
     let center = match view.eye {
@@ -356,10 +365,7 @@ pub fn run(
     };
     let meshing = Instant::now();
     let blocks = cubara_world::TerrainBlocks::from_registry(&mesh_assets.registry)
-        .with_oak(
-            &crate::game::load_structure_registry(),
-            &mesh_assets.registry,
-        )
+        .with_oak(&mesh_assets.structures, &mesh_assets.registry)
         .with_ores(&crate::game::load_ore_registry(), &mesh_assets.registry);
     let land = view
         .light
@@ -461,7 +467,10 @@ pub fn run(
             .filter_map(|n| n.water.as_ref().map(|w| (n.id, n.origin, w))),
     );
     let mut arena = ChunkArena::from_meshed(&device, &queue, multi_draw, anchor, visible_meshed);
-    let mut trees = TreeArena::new(cubara_render::TreeShapes::of(&load_structures()), anchor);
+    let mut trees = TreeArena::new(
+        cubara_render::TreeShapes::of(&mesh_assets.structures),
+        anchor,
+    );
     for node in tree_data {
         node.insert_into(&mut trees, &arena);
     }
@@ -506,10 +515,7 @@ pub fn run(
         (Some(hole), Some(view)) => {
             let building = Instant::now();
             let tree_blocks = cubara_world::TerrainBlocks::from_registry(&mesh_assets.registry)
-                .with_oak(
-                    &crate::game::load_structure_registry(),
-                    &mesh_assets.registry,
-                );
+                .with_oak(&mesh_assets.structures, &mesh_assets.registry);
             let with_trees =
                 crate::far_trees::with_trees(tree_blocks, &view, height).filter(|_| far_trees_on);
             let patches = cubara_world::far::build_with(world.worldgen(), &view, with_trees);
@@ -536,8 +542,8 @@ pub fn run(
                 patches.len(),
                 "the far terrain did not fit -- the bench would measure a view with parts missing"
             );
-            let params =
-                crate::far_streaming::to_far_params(hole, crate::far_streaming::far_materials());
+            let materials = crate::biomes::far_materials(world.worldgen(), &palette);
+            let params = crate::far_streaming::to_far_params(hole, materials);
             terrain.set_params(&queue, params);
             let mut on_it = cubara_render::load_far_trees(&device, &queue, &mesh_assets, anchor);
             for (id, p) in patches.iter().enumerate() {
@@ -546,7 +552,7 @@ pub fn run(
             on_it.set_hole(params.hole);
             let tint = far_trees_on.then(|| {
                 cubara_render::FarTreeTint::new(
-                    &cubara_world::far_trees::density(tree_blocks),
+                    &cubara_world::far_trees::density_in(world.worldgen(), tree_blocks),
                     on_it.stand_ins(),
                 )
             });
@@ -1029,7 +1035,8 @@ pub fn tree_work_line(work: cubara_render::TreeWork, rebuilt: u32, frames: u32) 
 /// each at every gate eye -- stopping at the first that holds it everywhere.
 /// What `--bench gate` (at 1,000) and `--bench tune` (at the monitor's
 /// refresh rate) both run, at the far quad scale given (the game's unless
-/// `--far-quad-scale` asked for another). With `held`, that quality alone.
+/// `--far-quad-scale` asked for another). With `held`, that quality alone; with `wood`,
+/// under the woods of `--biomes wood`.
 #[allow(clippy::too_many_arguments)]
 pub fn try_qualities(
     target_fps: f64,
@@ -1037,7 +1044,7 @@ pub fn try_qualities(
     overlay: bool,
     gpu_timing: GpuTimingMode,
     fog: bool,
-    (far_quad_scale, far_trees, light): (f64, bool, bool),
+    (far_quad_scale, far_trees, light, wood): (f64, bool, bool, bool),
     asked: Option<crate::ring_schedule::Rings>,
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
@@ -1067,6 +1074,7 @@ pub fn try_qualities(
                     far: Some(quality),
                     far_quad_scale,
                     far_trees,
+                    wood,
                     rings,
                     hour,
                     // The gate and the tuning judge the game.
@@ -1087,6 +1095,49 @@ pub fn try_qualities(
         }
     }
     tries
+}
+
+/// The wood eye's floor, in frames a second at [`WOOD_QUALITY`] on the M3
+/// (`docs/BIOMES.md` §11: chosen, not derived).
+pub const WOOD_FLOOR: f64 = 750.0;
+/// The quality a wood is measured at, unless `--far-quality` asks for another.
+pub const WOOD_QUALITY: crate::far_streaming::FarQuality = crate::far_streaming::FarQuality::Medium;
+
+/// The wood eye (`cubara_world::eyes::wood_eye`): over a forest that fills the view.
+pub fn wood_eye() -> GateEye {
+    let world = crate::biomes::world_of_the_bench(true);
+    GateEye {
+        name: "wood",
+        eye: cubara_world::eyes::wood_eye(world.worldgen()).expect("a wood"),
+        must_see: true,
+    }
+}
+
+/// **What a wood costs a frame** (`docs/BIOMES.md` §11): the frames a second at the wood
+/// eye without the wood and with it, one after the other. By turns, since a machine is
+/// not as fast at noon as at one.
+pub fn wood_runs(turns: usize, frames: impl Fn(bool) -> Outcome) -> Vec<[Outcome; 2]> {
+    (0..turns).map(|_| [false, true].map(&frames)).collect()
+}
+
+/// [`wood_runs`] as the rows of `BENCHMARKS.md` record it: every run as it came out.
+pub fn wood_line(eye: &GateEye, runs: &[[Outcome; 2]]) -> String {
+    let side = |k: usize| {
+        let each: Vec<String> = runs
+            .iter()
+            .map(|run| match run[k] {
+                Outcome::Measured { fps } => format!("{fps:.0}"),
+                Outcome::NothingInView => "nothing in view".to_string(),
+            })
+            .collect();
+        each.join(" / ")
+    };
+    format!(
+        "WOOD: without {} FPS, with {} FPS | the floor on the M3 is {WOOD_FLOOR:.0} | {}",
+        side(0),
+        side(1),
+        eyes_line(std::slice::from_ref(eye))
+    )
 }
 
 /// The gate's line over [`try_qualities`]' results: met at the best-looking
@@ -1467,6 +1518,7 @@ mod tests {
                 far,
                 far_quad_scale: 1.0,
                 far_trees: true,
+                wood: false,
                 rings: crate::ring_schedule::Rings::GAME,
                 hour: Some(crate::day::Moment {
                     days: 0.5,
@@ -1662,11 +1714,31 @@ mod tests {
         );
     }
 
+    /// The wood is measured by turns, off first, and every run is written down.
+    #[test]
+    fn a_wood_is_measured_by_turns() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let runs = wood_runs(3, |wood| {
+            asked.borrow_mut().push(wood);
+            at(if wood { 800.0 } else { 1200.0 } + asked.borrow().len() as f64)
+        });
+        assert_eq!(*asked.borrow(), [false, true, false, true, false, true]);
+        let eye = GateEye {
+            name: "wood",
+            eye: [1.0, 2.0, 3.0],
+            must_see: true,
+        };
+        let line = wood_line(&eye, &runs);
+        assert!(line.starts_with("WOOD: without 1201 / 1203 / 1205 FPS, with 802 / 804 / 806 FPS"));
+        assert!(line.ends_with("eyes wood [1, 2, 3]"), "{line}");
+    }
+
     /// The flight eye is the one the far terrain (block F3) exists for. When
     /// that lands, this test is the reminder to hold it to the gate.
     #[test]
     fn bench_gate_is_the_gate_and_anything_else_is_a_radius() {
         assert_eq!(parse_target(Some("gate")), Target::Gate);
+        assert_eq!(parse_target(Some("wood")), Target::Wood);
         assert_eq!(parse_target(Some("tune")), Target::Tune);
         assert_eq!(parse_target(Some("flight")), Target::Flight);
         assert_eq!(parse_target(Some("reload")), Target::Reload);

@@ -1,0 +1,206 @@
+//! **A tree of a wood ends as its next form** (`docs/BIOMES.md` §8.3): what the two sides
+//! of a ring draw of it, where the dissolve shows some pixels of one and some of the
+//! other. At 288 blocks the crown's boxes become fewer, at 512 they become a square of
+//! the ground that stands up.
+
+use cubara_render::crowns::models;
+use cubara_voxel::{NEAR_BY, WIDE_BY};
+use cubara_world::light::FactsCache;
+use cubara_world::mesh::{mesh_node_lit, node_trees};
+use cubara_world::node::NodeKey;
+use cubara_world::wood::SQUARE;
+use cubara_world::{TreeSite, WorldSnapshot};
+use glam::Vec3;
+
+use super::harness::{colour_delta, Setup};
+use super::trees::{
+    compare_trees, mesh_quads, model_tree, node_under, DrawnTree, TreeQuad, MIN_TREE_AREA,
+};
+
+/// Trees with each form of crown.
+const EACH: usize = 4;
+
+/// How far a tree's outline may differ at 288 blocks in its worst view, as a share of it:
+/// a little over what is measured, which is what the two sets of boxes may be off.
+const OUTLINE: f64 = 0.25;
+/// How far its colour may differ per direction at 288 and at 512 blocks (/255), a little
+/// over what is measured (1.88 and 6.26). The boxes are as dim as the crown's own faces are
+/// in the mean, their tops a step more open; a square stands in the open light.
+const COLOUR: [f64; 2] = [2.0, 6.5];
+
+/// `EACH` trees of a wood with every form of crown, around the origin.
+fn sample(setup: &Setup) -> Vec<TreeSite> {
+    let crowns = setup.structures.woods().expect("a wood");
+    let blocks = setup.tree_blocks();
+    let mut out: Vec<TreeSite> = Vec::new();
+    for (cx, cz) in (0..64 * 64).map(|k| (k % 64 - 32, k / 64 - 32)) {
+        let gen = &setup.gen;
+        gen.trees_of_column(
+            [cx, cz],
+            blocks,
+            |x, z| gen.is_wooded(x, z),
+            |site| {
+                let same = |t: &&TreeSite| crowns.form_of(t.look) == crowns.form_of(site.look);
+                if out.iter().filter(same).count() < EACH {
+                    out.push(site);
+                }
+            },
+        );
+    }
+    out
+}
+
+/// `site` as the game draws it with the model whose outline is off `by` so much, its foot
+/// at `foot`: turned, in its green and as far in the ground as its trunk is shorter than
+/// the model's; with its `trunk` or without.
+fn boxes(setup: &Setup, site: TreeSite, by: u32, foot: i32, trunk: bool) -> DrawnTree {
+    let layer_of = |name: &str| setup.layer_of(name);
+    let shapes = cubara_render::TreeShapes::of(&setup.structures);
+    let mut models = models(&setup.registry, &setup.structures, &layer_of, by);
+    let mut model = models.swap_remove(shapes.shape(site.height, site.look));
+    if !trunk {
+        // Its last four faces.
+        model.indices.truncate(model.indices.len() - 4 * 6);
+    }
+    for v in &mut model.vertices {
+        let turned = |[x, z]: [f32; 2]| (0..site.look.turn).fold([x, z], |[x, z], _| [-z, x]);
+        let ([x, y, z], [nx, ny, nz]) = (v.position, v.normal);
+        let [x, z] = turned([x - 0.5, z - 0.5]).map(|v| v + 0.5);
+        v.position = [x, y, z];
+        let [nx, nz] = turned([nx, nz]);
+        v.normal = [nx, ny, nz];
+        v.layer += v.color[0] * f32::from(site.look.shade);
+    }
+    let foot = foot - shapes.sunk(site.height, site.look);
+    let at = Vec3::new(site.x as f32, foot as f32, site.z as f32);
+    model_tree(setup, &model, at)
+}
+
+/// The faces of leaves of level 3's own mesh over the square `site` stands in.
+fn square(setup: &Setup, snapshot: &WorldSnapshot, land: &FactsCache, site: TreeSite) -> DrawnTree {
+    let green = match site.look.shade {
+        0 => "oak_leaves".to_string(),
+        k => format!("oak_leaves~{k}"),
+    };
+    let worn = setup.layer_of(&green);
+    let layer_of = |name: &str| setup.layer_of(name);
+    let lo = [site.x, site.z].map(|v| (v.div_euclid(SQUARE) * SQUARE) as f32);
+    let hi = lo.map(|v| v + SQUARE as f32);
+    let [nx, nz] = [site.x, site.z].map(|v| v.div_euclid(128));
+    let mut quads = Vec::new();
+    for ny in (site.base - 16).div_euclid(128)..=(site.base + 16).div_euclid(128) {
+        let node = NodeKey::new(3, [nx, ny, nz]);
+        let blocks = setup.tree_blocks();
+        let Some(built) = mesh_node_lit(
+            snapshot,
+            &setup.registry,
+            &layer_of,
+            node,
+            blocks,
+            Some(land),
+        ) else {
+            continue;
+        };
+        let origin = Vec3::from(built.origin.map(|c| c as f32));
+        for (layer, quad) in mesh_quads(setup, &built.mesh, origin) {
+            // A wall is of the square behind it.
+            let behind = quad.corners[0] - quad.normal() * 0.5;
+            let of_the_square = |axis: usize, k: usize| {
+                quad.normal()[axis] == 0.0 || (lo[k]..hi[k]).contains(&behind[axis])
+            };
+            let cut = TreeQuad {
+                corners: quad
+                    .corners
+                    .map(|c| Vec3::new(c.x.clamp(lo[0], hi[0]), c.y, c.z.clamp(lo[1], hi[1]))),
+                ..quad
+            };
+            if layer == worn && of_the_square(0, 0) && of_the_square(2, 1) && cut.area() > 0.0 {
+                quads.push(cut);
+            }
+        }
+    }
+    DrawnTree { quads }
+}
+
+/// Per direction that both show enough of: how far their lit colours are apart, /255.
+fn colours_apart(a: &DrawnTree, b: &DrawnTree) -> [f64; 6] {
+    let ((area_a, lit_a), (area_b, lit_b)) = (a.faces(), b.faces());
+    let mean = |lit: [f64; 3], area: f64| lit.map(|c| c / area);
+    std::array::from_fn(|d| {
+        if area_a[d].min(area_b[d]) < MIN_TREE_AREA {
+            return 0.0;
+        }
+        colour_delta(mean(lit_a[d], area_a[d]), mean(lit_b[d], area_b[d]))
+    })
+}
+
+/// **A tree ends as its next form**: at a ring both forms stand on the ground each side
+/// draws under it, as high as the tree is and in its green, so that no pixel the dissolve
+/// hands over shows a jump.
+#[test]
+fn a_tree_ends_as_its_next_form() {
+    let setup = Setup::in_a_wood();
+    let snapshot = setup.world.snapshot();
+    let crowns = setup.structures.woods().expect("a wood").clone();
+    let land = FactsCache::new(setup.tree_blocks(), &setup.registry);
+    let trees = sample(&setup);
+    assert_eq!(
+        trees.len(),
+        crowns.forms().count() * EACH,
+        "trees of each form"
+    );
+    let (mut worst, mut far) = ([0f64; 2], [0f64; 6]);
+    for site in trees {
+        let ground = |w: i32| {
+            let [x, z] = [site.x, site.z].map(|v| v.div_euclid(w) * w);
+            setup.gen.cell_top(x, z, w) + 1
+        };
+        // What the game stands there at the two levels, each on its own level's ground; and
+        // the nearer one has gone up or down with it to the next one's by the time it is
+        // handed over (#433).
+        for (level, fewer) in [(1, false), (2, true)] {
+            let node = node_under(&setup, level, site);
+            let placed = node_trees(&snapshot, node, setup.tree_blocks(), None, None)
+                .into_iter()
+                .find(|t| (t.site.x, t.site.z) == (site.x, site.z))
+                .unwrap_or_else(|| panic!("level {level} stands no tree at {site:?}"));
+            assert_eq!(placed.boxes, fewer, "{site:?} at level {level}");
+            assert_eq!(
+                (placed.site.look, placed.site.height),
+                (site.look, site.height)
+            );
+            assert_eq!(placed.site.base, ground(1 << level));
+            if level == 1 {
+                assert_eq!(placed.site.base + placed.morph, ground(4), "{site:?}");
+            }
+        }
+
+        // 288 blocks.
+        let near = boxes(&setup, site, NEAR_BY, ground(4), true);
+        let wide = boxes(&setup, site, WIDE_BY, ground(4), true);
+        let c = compare_trees(site, &near, &wide);
+        assert_eq!(c.foot, 0.0, "{site:?} stands on another ground");
+        assert!(c.top.abs() <= 1.0, "{site:?} is not its own height");
+        for view in &c.views {
+            worst[0] = worst[0].max(view.xor / view.area);
+        }
+        worst[1] = worst[1].max(c.worst_t3());
+
+        // 512 blocks: the square is as high as the crown is in its mean, in its green.
+        let square = square(&setup, &snapshot, &land, site);
+        let crown = crowns.get(site.look);
+        let mean_top = (site.base + site.height + crown.mean_top()) as f32;
+        assert_eq!(square.top(), mean_top, "{site:?}: the square's top");
+        let leaves = boxes(&setup, site, WIDE_BY, ground(4), false);
+        let apart = colours_apart(&leaves, &square);
+        far = std::array::from_fn(|d| far[d].max(apart[d]));
+    }
+    println!(
+        "at 288: outline {:.3}, colour {:.2}/255; at 512, per direction: {far:.2?}/255",
+        worst[0], worst[1]
+    );
+    assert!(worst[0] <= OUTLINE, "the outline at 288: {:.3}", worst[0]);
+    assert!(worst[1] <= COLOUR[0], "the colour at 288: {:.2}", worst[1]);
+    let far = far.into_iter().fold(0.0, f64::max);
+    assert!(far <= COLOUR[1], "the colour at 512: {far:.2}");
+}

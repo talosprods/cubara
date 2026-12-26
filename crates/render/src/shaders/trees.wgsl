@@ -51,7 +51,9 @@ struct VsIn {
     // origin stands relative to its node's origin, and one word laid out
     // as `mesh.wgsl`'s word 2 lays out the same things: the node's slot in
     // `node_origins` (bits 0-15), the morph's level (20-21) and the lift at
-    // full morph, signed, in quarter blocks (22-31).
+    // full morph, signed, in quarter blocks (22-31). And between them how a tree
+    // of a wood looks: its quarter turns (16-17) and its leaves' shade (18-19),
+    // both zero for the lone oak.
     @location(6) instance_pos: vec3<f32>,
     @location(7) packed: u32,
 };
@@ -93,6 +95,25 @@ fn stands(in: VsIn) -> Stands {
     return Stands(foot, lift, node_index);
 }
 
+// The model's vertex as its tree looks (`docs/BIOMES.md` §7.5): turned about the
+// middle of its trunk, a leaf (`color.x` 1) in the texture of the tree's shade of
+// green, which lie one after the other.
+fn as_it_looks(in: VsIn) -> VsIn {
+    let turn = (in.packed >> 16u) & 3u;
+    let shade = f32((in.packed >> 18u) & 3u);
+    let way = 1.0 - f32(turn & 2u);
+    let along = way * f32(1u - (turn & 1u));
+    let across = way * f32(turn & 1u);
+    let p = in.position.xz - 0.5;
+    let n = in.normal.xz;
+    var out = in;
+    out.position = vec3<f32>(p.x * along - p.y * across, in.position.y, p.x * across + p.y * along)
+        + vec3<f32>(0.5, 0.0, 0.5);
+    out.normal = vec3<f32>(n.x * along - n.y * across, in.normal.y, n.x * across + n.y * along);
+    out.layer = in.layer + trunc(in.color.x * shade);
+    return out;
+}
+
 // The vertex at `world_pos`, lit as every tree vertex is.
 fn placed(in: VsIn, world_pos: vec3<f32>) -> VsOut {
     var out: VsOut;
@@ -108,7 +129,8 @@ fn placed(in: VsIn, world_pos: vec3<f32>) -> VsOut {
 
 // **At rest**: every frame in which no node stands late.
 @vertex
-fn vs_main(in: VsIn) -> VsOut {
+fn vs_main(vertex: VsIn) -> VsOut {
+    let in = as_it_looks(vertex);
     let s = stands(in);
     return placed(in, s.foot + vec3<f32>(0.0, s.lift, 0.0) + in.position);
 }
@@ -124,12 +146,13 @@ fn vs_main(in: VsIn) -> VsOut {
 // of a node at rest reads 0 there and is placed as `vs_main` places it.
 @vertex
 fn vs_late(
-    in: VsIn,
+    vertex: VsIn,
     // `trees.rs::TreeInstance::sweep`: how far up, how far down, in blocks.
     @location(8) sweep: vec2<f32>,
     // `trees.rs::TreeVertex::upper`: 1 on a corner that goes up, else 0.
     @location(9) upper: f32,
 ) -> VsOut {
+    let in = as_it_looks(vertex);
     let s = stands(in);
     let late = node_late[s.node_index] * (upper * sweep.x - (1.0 - upper) * sweep.y);
     return placed(in, s.foot + vec3<f32>(0.0, s.lift + late, 0.0) + in.position);
@@ -147,7 +170,9 @@ fn tree_colour(in: VsOut) -> vec4<f32> {
     // which branch is actually used -- never an out-of-range read.
     let safe_layer = u32(max(in.layer, 0));
     let sampled = textureSample(tree_textures, tree_sampler, in.uv, safe_layer).rgb;
-    let base = select(in.color, sampled, in.layer >= 0);
+    // (Of a texture `color.y` is the share of the daylight it stands in: 1, but in the
+    // shade of a wood's crowns.)
+    let base = select(in.color, sampled * in.color.y, in.layer >= 0);
 
     let lit = base * in.light * in.shade;
 

@@ -393,6 +393,14 @@ impl World {
         self
     }
 
+    /// This world **under woods** ([`WorldGen::with_wood`]), asked where a world is
+    /// made too.
+    pub fn with_wood(mut self, wood: crate::worldgen::wood::Wood) -> Self {
+        debug_assert_eq!(self.edit_count(), 0, "a world with edits keeps its trees");
+        self.terrain.worldgen = self.terrain.worldgen.with_wood(wood);
+        self
+    }
+
     fn with_worldgen(worldgen: WorldGen) -> Self {
         Self {
             terrain: WorldSnapshot {
@@ -1230,19 +1238,17 @@ impl WorldSnapshot {
 
     fn chunk_with(&self, coord: ChunkCoord, blocks: TerrainBlocks, overlay_edits: bool) -> Chunk {
         let size = Chunk::SIZE as i32;
+        // In a wood one tile for the job, wide enough for the trees that reach in.
+        let gen = &*self.worldgen.for_a_chunk_of_trees([coord.x, coord.z]);
         // Resolved once for the whole chunk. Which trees can reach a voxel
         // depends only on its chunk column, so this is the hoist the structure
         // pass was designed around -- doing it per voxel instead costs nine
         // hashes 8,192 times over and takes radius-64 from ~3,500 FPS to ~500.
-        let trees = blocks
-            .oak
-            .map(|_| self.worldgen.trees_near(coord.x, coord.z, blocks));
+        let trees = gen.trees_of_chunk([coord.x, coord.z], blocks);
 
         // The terrain of the whole chunk at once: one tile, one river query for
         // its 16 x 16 columns (issue #354), not one per block.
-        let terrain =
-            self.worldgen
-                .generate([coord.x * size, coord.y * size, coord.z * size], 1, blocks);
+        let terrain = gen.generate([coord.x * size, coord.y * size, coord.z * size], 1, blocks);
         let edits = if overlay_edits {
             self.edits.chunk(coord)
         } else {
@@ -1258,8 +1264,8 @@ impl WorldSnapshot {
                     return edits[at].1;
                 }
             }
-            if let (Some(trees), Some(oak)) = (trees.as_ref(), blocks.oak) {
-                if let Some(block) = self.worldgen.tree_block_at(trees, wx, wy, wz, oak) {
+            if let Some(oak) = blocks.oak {
+                if let Some(block) = gen.tree_block_at(&trees, wx, wy, wz, oak) {
                     return block;
                 }
             }

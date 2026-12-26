@@ -1,7 +1,9 @@
-//! The columns one job asks for, each worked out once.
+//! The columns one job asks for, and the trees over them, each worked out once.
 
-use super::Column;
+use super::trees::{Oak, TreeSet};
+use super::{Chunk, Column};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 /// **The columns of an area, worked out when they are first asked for**
 /// ([`WorldGen::remembering`](super::WorldGen::remembering)).
@@ -16,22 +18,57 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// pure function of the seed and its place, so what is remembered is what
 /// would be worked out again, and two threads asking for one at once write the
 /// same word.
+///
+/// **The trees too**, a chunk column at a time: the blocks past a node's border are
+/// asked for one by one, some hundreds of them, and each has to know what stands there.
 pub(super) struct Columns {
     min: [i32; 2],
     side: [usize; 2],
     /// [`Column::packed`], row by row (`z` outer); 0 for one not asked yet.
     words: Vec<AtomicU64>,
+    /// The first chunk column the area touches, how many stand along `x`, and per chunk
+    /// column the trees that reach it, of which oak.
+    first_chunk: [i32; 2],
+    chunks: usize,
+    trees: Vec<OnceLock<Box<(Oak, TreeSet)>>>,
+}
+
+/// The chunk column a column stands in.
+pub(super) fn chunk_of(column: [i32; 2]) -> [i32; 2] {
+    column.map(|v| v.div_euclid(Chunk::SIZE as i32))
 }
 
 impl Columns {
     /// Nothing yet, for the columns of `[min, max]` (blocks, inclusive).
     pub(super) fn over(min: [i32; 2], max: [i32; 2]) -> Self {
         let side = [0, 1].map(|k| (max[k] - min[k] + 1) as usize);
+        let (first_chunk, last) = (chunk_of(min), chunk_of(max));
+        let chunks = [0, 1].map(|k| (last[k] - first_chunk[k] + 1) as usize);
         Self {
             min,
             side,
             words: (0..side[0] * side[1]).map(|_| AtomicU64::new(0)).collect(),
+            first_chunk,
+            chunks: chunks[0],
+            trees: (0..chunks[0] * chunks[1])
+                .map(|_| OnceLock::new())
+                .collect(),
         }
+    }
+
+    /// The trees that reach the chunk column, from `work_out` the first time they are
+    /// asked for; `None` for one outside the area, or of another oak than the first time.
+    pub(super) fn trees(
+        &self,
+        chunk: [i32; 2],
+        oak: Oak,
+        work_out: impl FnOnce() -> TreeSet,
+    ) -> Option<&TreeSet> {
+        let [i, j] = [0, 1].map(|k| usize::try_from(chunk[k] - self.first_chunk[k]).ok());
+        let i = i.filter(|&i| i < self.chunks)?;
+        let slot = self.trees.get(j? * self.chunks + i)?;
+        let (of, trees) = &**slot.get_or_init(|| Box::new((oak, work_out())));
+        (*of == oak).then_some(trees)
     }
 
     /// The column at `(x, z)`, from `work_out` the first time it is asked for;
@@ -61,6 +98,12 @@ impl Columns {
             .iter()
             .filter(|w| w.load(Ordering::Relaxed) != 0)
             .count()
+    }
+
+    /// Of how many chunk columns the trees were.
+    #[cfg(test)]
+    pub(super) fn trees_worked_out(&self) -> usize {
+        self.trees.iter().filter(|t| t.get().is_some()).count()
     }
 }
 

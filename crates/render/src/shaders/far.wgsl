@@ -35,8 +35,8 @@ struct Params {
     water_color: vec4<f32>,
     // What the stone of a face of coloured rock shows, by colour
     // (`cubara_voxel::rock::ROCKS`): the means of the textures the voxels'
-    // rock wears.
-    rock_color: array<vec4<f32>, 11>,
+    // rock wears. After them a wood's colours (`far.rs`'s `WOODS`).
+    rock_color: array<vec4<f32>, 16>,
     // The mean of all rock, of which a face of rock has its share.
     rock_mean: vec4<f32>,
     // What a top shows of the trees not drawn one by one (issue #433 item 1,
@@ -110,6 +110,7 @@ const DIR_POS_Z: u32 = 3u;
 // A face's kind (`FarFace::pack`).
 const KIND_WATER: u32 = 1u;
 const KIND_ROCK: u32 = 2u;
+const KIND_WOOD: u32 = 13u;
 // Which of a block's faces each direction is, in `face.wgsl`'s order.
 const BLOCK_FACE = array<u32, 5>(2u, 0u, 1u, 4u, 5u);
 
@@ -146,7 +147,7 @@ fn vs_main(
     // that, and shows the water's colour.
     // What the face is made of (`FarFace::pack`): 0 ground whose stone is
     // plain stone, 1 water, 2 to 12 ground whose stone is the rock of
-    // colour `kind - 2`.
+    // colour `kind - 2`, 13 a wood's.
     let kind = word0 >> 28u;
     let water = kind == KIND_WATER;
     let wall = dir != DIR_TOP;
@@ -463,7 +464,10 @@ fn face_colour(dir: u32, wears: u32, word2: u32, kind: u32, mean: f32) -> vec3<f
     // The stone under it: plain, or the rock of its layer in that rock's
     // colour (`FarFace::rock`) with its share of the `mean` of all rock.
     var stone = params.stone_color.rgb;
-    if kind >= KIND_ROCK {
+    if kind == KIND_WOOD {
+        // A wood's: which of its greens stands where the share of the mean does.
+        stone = params.rock_color[min(KIND_WOOD - KIND_ROCK + u32(mean * 31.0 + 0.5), 15u)].rgb;
+    } else if kind >= KIND_ROCK {
         stone = mix(params.rock_color[min(kind - KIND_ROCK, 10u)].rgb, params.rock_mean.rgb, mean);
     }
     return shown * surface + params.ground_soil[wears].rgb * soil + stone * (1.0 - surface - soil);

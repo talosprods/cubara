@@ -29,8 +29,10 @@
 
 use crate::far_rock::{Beds, Rock};
 use crate::far_trees::FarTree;
+use crate::far_wood::Wooded;
 use crate::worldgen::biome::SurfaceId;
 use crate::worldgen::map::maps::lod_level;
+use crate::worldgen::wood::{Stand, SQUARE};
 use crate::worldgen::GROUND_DIRECTIONS;
 use crate::{TerrainBlocks, WorldGen};
 
@@ -469,6 +471,10 @@ pub struct PatchHeights {
     /// by one (issue #433 item 1). Empty unless the patch was generated
     /// with trees ([`generate_with`]) at a level that draws them.
     pub trees: Vec<FarTree>,
+    /// The quads that stand up as a wood (`docs/BIOMES.md` §8.3), laid out as
+    /// [`tops`](Self::tops), which holds the top of what stands: per quad that and its
+    /// ground's. Empty in a world without woods.
+    pub stands: Vec<Option<Wooded>>,
 }
 
 /// Quads along one side of [`PatchHeights::tops`]: the patch's own and one
@@ -562,12 +568,18 @@ pub const WATER_SURFACE_16THS: u32 = 16 - cubara_voxel::WATER_SURFACE_DROP_16THS
 /// among its columns), so the finest far quad and the voxels' coarsest cell
 /// over the same 64 columns hold the same water.
 pub fn quad_water(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> (i32, i32) {
+    let (top, water, _) = quad_drawn(gen, key, i, j);
+    (top, water)
+}
+
+/// [`quad_water`], and what the quad draws of the wood on it
+/// ([`WorldGen::cell_sampled`]): its ground is then drawn under that alone.
+fn quad_drawn(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> (i32, i32, Option<Stand>) {
     let q = key.quad();
     let [ox, oz] = key.origin();
     let (x0, z0) = (ox + i as i64 * q, oz + j as i64 * q);
-    let (top, water) =
-        gen.cell_top_and_water_sampled(x0 as i32, z0 as i32, q as i32, top_samples(key));
-    (top + 1, water.unwrap_or(DRY))
+    let (top, water, stand) = gen.cell_sampled(x0 as i32, z0 as i32, q as i32, top_samples(key));
+    (top + 1, water.unwrap_or(DRY), stand)
 }
 
 /// **Where a quad stands, and whether as water** (issue #342): a quad whose
@@ -624,7 +636,14 @@ fn envelope_samples(key: PatchKey) -> i32 {
 /// the next finer far level -- the one that replaces it -- and not against
 /// a level two or more finer, which reads columns this does not.
 pub fn quad_envelope(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> i32 {
-    highest_sample(gen, key, i, j).max(quad_top(gen, key, i, j))
+    let top = if gen.wood().is_some() {
+        let (top, _, stand) = quad_drawn(gen, key, i, j);
+        stand.map_or(top, |stand| stand.top + 1)
+    } else {
+        // Without its water, which is not asked here and costs a pass over the columns.
+        quad_top(gen, key, i, j)
+    };
+    highest_sample(gen, key, i, j).max(top)
 }
 
 /// **The envelope of every quad of the patch `key`** ([`quad_envelope`]),
@@ -916,11 +935,24 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
     }
     let mut tops = Vec::with_capacity(TOPS_SIDE * TOPS_SIDE);
     let mut water = Vec::with_capacity(TOPS_SIDE * TOPS_SIDE);
+    let mut stands = Vec::new();
     for j in -1..=PATCH_QUADS as i32 {
         for i in -1..=PATCH_QUADS as i32 {
-            let (top, wet) = quad_water(gen, key, i, j);
+            let (top, wet, stand) = quad_drawn(gen, key, i, j);
             tops.push(top);
             water.push(wet);
+            // Without trees asked for, the bare ground.
+            if gen.wood().is_some() && trees.is_some() {
+                let square = [(ox, i), (oz, j)].map(|(o, k)| ((o + k as i64 * q) / q) as i32);
+                stands.push(stand.map(|stand| Wooded {
+                    stand,
+                    ground: top,
+                    shade: match q == i64::from(SQUARE) {
+                        true => gen.shade_in(square),
+                        false => 0,
+                    },
+                }));
+            }
         }
     }
     let mut ground = Vec::with_capacity(PATCH_QUADS * PATCH_QUADS);
@@ -951,6 +983,12 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
         }
     };
     let beds = Beds::of(gen, key, &tops, &water, &ground);
+    // The ground is worked out: from here on the tops are those of what stands on it.
+    for (top, stand) in tops.iter_mut().zip(&stands) {
+        if let Some(wooded) = stand {
+            *top = wooded.stand.top + 1;
+        }
+    }
     let tilts = match beds {
         Some(_) => Vec::new(),
         None => quad_tilts(gen, key),
@@ -971,10 +1009,12 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
         rock: gen.rock().cloned(),
         tilts,
         beds,
+        stands,
     };
     patch.faces = patch.mesh_of(&patch.tops);
     if let Some(t) = trees.filter(|t| key.level <= t.up_to_level) {
-        patch.trees = crate::far_trees::patch_trees(gen, key, &patch.tops, t.blocks);
+        let stands = |at: usize| patch.stands.get(at).copied().flatten().is_some();
+        patch.trees = crate::far_trees::patch_trees(gen, key, &patch.tops, t.blocks, stands);
     }
     patch
 }
@@ -1727,7 +1767,11 @@ impl PatchHeights {
                 tilts: &self.tilts,
             }),
         };
-        mesh_rock(self.key, tops, &self.water, &self.ground, rock)
+        let faces = mesh_rock(self.key, tops, &self.water, &self.ground, rock);
+        if self.stands.is_empty() {
+            return faces;
+        }
+        crate::far_wood::clad(self.key, faces, tops, &self.stands)
     }
 
     /// [`skirt`](Self::skirt) in whole blocks, rounded up: how far a wall on

@@ -146,15 +146,19 @@ pub fn run(
     menu: Option<String>,
     paths: &crate::paths::SavePaths,
     hours: &[crate::day::Moment],
-    biomes: bool,
+    biomes: crate::biomes::Biomes,
 ) {
     let floors = view.map_or(Floors::Drawn, |v| v.floors);
     let world = crate::biomes::world(world_with(floors), biomes);
-    let registry = load_registry();
+    let woods = biomes.has_woods();
+    let mut registry = load_registry();
+    if woods {
+        registry = registry.with_leaf_shades(cubara_render::WOOD_LEAVES);
+    }
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
     let blocks = cubara_world::TerrainBlocks::from_registry(&registry)
-        .with_oak(&crate::game::load_structure_registry(), &registry)
+        .with_oak(&crate::biomes::structures(woods), &registry)
         .with_ores(&crate::game::load_ore_registry(), &registry);
     // This PC's quality, as the game would draw it: the far terrain's, and
     // whether the sky has clouds.
@@ -167,7 +171,10 @@ pub fn run(
     let mut far = Vec::new();
     let mut far_params = None;
     let mut far_trees = false;
-    let mut palette = cubara_render::materials::Palette::default();
+    let mut palette = cubara_render::materials::Palette {
+        wood: woods,
+        ..Default::default()
+    };
     let mut water_look = cubara_voxel::WaterLook::GAME;
     let (shot, built) = match view {
         None => {
@@ -306,7 +313,7 @@ pub fn run(
     let density = if far.is_empty() || !far_trees {
         Vec::new()
     } else {
-        cubara_world::far_trees::density(blocks)
+        cubara_world::far_trees::density_in(world.worldgen(), blocks)
     };
     // `palette` recolours the voxels and the far ground alike (the far
     // colours above are replaced by the palette's inside).

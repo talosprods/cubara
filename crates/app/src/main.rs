@@ -76,9 +76,7 @@ use std::sync::Arc;
 use cubara_render::{grab_cursor, HotbarView, Hud, PanelView, Profiler, Renderer};
 
 use crate::capture::CaptureEvent;
-use crate::game::{
-    load_item_registry, load_ore_registry, load_recipe_book, load_structure_registry, Game,
-};
+use crate::game::{load_item_registry, load_ore_registry, load_recipe_book, Game};
 use crate::streaming::NodeStreaming;
 
 use winit::application::ApplicationHandler;
@@ -137,6 +135,8 @@ struct App {
     far: Option<far_streaming::FarStreaming>,
     /// Where the world and the settings live (`--world`, else the standard).
     paths: paths::SavePaths,
+    /// `--biomes`: which land the world hosted here has (`biomes.rs`).
+    biomes: biomes::Biomes,
     /// This PC's settings (`settings.rs`), read when the window opens.
     settings: settings::Settings,
     /// The options screen is open, over the pause menu.
@@ -742,6 +742,10 @@ impl ApplicationHandler for App {
             // out of scope).
             window_use == present::WindowUse::Play,
             arena_capacity::capacity_for(rings.schedule(), streaming::VERTICAL_LOD_SQUASH),
+            &cubara_render::materials::Palette {
+                wood: self.biomes.has_woods(),
+                ..Default::default()
+            },
         );
         if let Some(m) = wanted.filter(|m| Some(*m) != renderer.present_mode()) {
             log::warn!("--present {m:?} is not offered here");
@@ -793,7 +797,7 @@ impl ApplicationHandler for App {
                 self.game.load();
             }
         }
-        let structures = load_structure_registry();
+        let structures = biomes::structures(self.biomes.has_woods());
         let ores = load_ore_registry();
         // Every background pool's size, decided once (issue #454).
         let threads = threads::ThreadBudget::of_this_machine();
@@ -1433,12 +1437,12 @@ fn main() {
             std::process::exit(2);
         }
     };
-    // `--biomes on` (`biomes.rs`).
+    // `--biomes off|wood|on` (`biomes.rs`).
     let biomes = biomes::asked_for(&args).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);
     });
-    if biomes && args.iter().any(|a| a == "--bench") {
+    if biomes == biomes::Biomes::On && args.iter().any(|a| a == "--bench") {
         eprintln!("--biomes on goes with --screenshot and with a window, not with --bench");
         std::process::exit(2);
     }
@@ -1776,7 +1780,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees, light),
+                    (far_quad_scale, far_trees, light, false),
                     rings,
                     &eyes,
                     hour,
@@ -1784,6 +1788,35 @@ fn main() {
                 );
                 let (_, line) = bench::gate_line(&tries, 1000.0);
                 log::info!("{line} | {}", bench::eyes_line(&eyes));
+                return;
+            }
+            // `--bench wood [--turns N]`: what a wood costs the workers and then a frame,
+            // the wood off and on by turns, three times each (`docs/BIOMES.md` §11). With
+            // 0 turns the workers alone, and no GPU is asked for.
+            bench::Target::Wood => {
+                let turns = flag("--turns").and_then(|t| t.parse().ok()).unwrap_or(3);
+                let eye = bench::wood_eye();
+                log::info!("{}", worldgen_cost::wood_run(eye.eye).line());
+                if turns == 0 {
+                    return;
+                }
+                let quality = far_quality_of(&args).unwrap_or(bench::WOOD_QUALITY);
+                let runs = bench::wood_runs(turns, |wood| {
+                    let tries = bench::try_qualities(
+                        bench::WOOD_FLOOR,
+                        size,
+                        overlay,
+                        gpu_timing,
+                        fog,
+                        (far_quad_scale, far_trees, light, wood),
+                        rings,
+                        &[eye],
+                        hour,
+                        Some(quality),
+                    );
+                    tries[0].1[0].1
+                });
+                log::info!("{} | {}", bench::wood_line(&eye, &runs), quality.name());
                 return;
             }
             // `--bench tune [--target FPS]`: the best far-terrain quality that
@@ -2017,7 +2050,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees, light),
+                    (far_quad_scale, far_trees, light, false),
                     // What is written to the settings is for each quality's own
                     // rings, whatever `--ring-schedule` says.
                     None,
@@ -2075,6 +2108,7 @@ fn main() {
                     .then_some(far_streaming::FarQuality::High)),
                 far_quad_scale,
                 far_trees,
+                wood: biomes.has_woods(),
                 // Without `--far` too: the near ground the game draws.
                 rings: ring_schedule::Rings::at(far_streaming::FarQuality::High, rings),
                 hour,
@@ -2162,6 +2196,7 @@ fn main() {
                         std::process::exit(2);
                     })
             }),
+            wood: biomes.has_woods(),
         };
         if palette.soil.is_some() && eye.is_none() {
             eprintln!("--dirt-color needs an eye: give --eye X,Y,Z or --stand X,Z");
@@ -2194,12 +2229,6 @@ fn main() {
         return;
     }
 
-    // The window keeps what it plays: never in the owner's own world.
-    if biomes && present::refuse_owners_world(&paths).is_err() {
-        eprintln!("--biomes on in a window needs --world <dir>: a test's own world");
-        std::process::exit(2);
-    }
-
     let event_loop = EventLoop::new().expect("create event loop");
     // Poll continuously rather than waiting for OS events — we want max FPS.
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -2216,6 +2245,14 @@ fn main() {
             }
         });
 
+    // The window keeps what it plays: a land that is only being tried never in the
+    // owner's own world, and a world joined is its server's.
+    let its_own = connect_to.is_none() && present::refuse_owners_world(&paths).is_ok();
+    if biomes != biomes::Biomes::Off && !its_own {
+        eprintln!("--biomes in a window needs --world <dir>: a test's own world");
+        std::process::exit(2);
+    }
+
     let mut app = App {
         _profiler: Profiler::init(),
         connect_to,
@@ -2224,6 +2261,7 @@ fn main() {
             cubara_server::Server::over(biomes::world(cubara_world::World::new(), biomes)),
         ),
         paths,
+        biomes,
         bench,
         no_tune,
         far_quad_scale,

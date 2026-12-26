@@ -156,12 +156,13 @@ pub enum TintArea {
 
 /// One tree on the far terrain, as this crate needs it: its trunk's base
 /// block, in world blocks -- the first trunk block, standing on the far
-/// quad's top (`cubara_world::far_trees::FarTree`, field for field) -- and
-/// its trunk's height.
+/// quad's top (`cubara_world::far_trees::FarTree`, field for field) --,
+/// its trunk's height and which of a wood's trees it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FarTreePlacement {
     pub base: [i32; 3],
     pub height: i32,
+    pub look: cubara_voxel::TreeLook,
 }
 
 /// One face of a stand-in box: its flat colour (linear, before light) and
@@ -189,9 +190,11 @@ pub struct StandInBox {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StandIn {
     pub boxes: Vec<StandInBox>,
-    /// The tree's height in blocks, its foot to the top of its canopy: what
-    /// its size on screen is measured by ([`tree_scale`]).
+    /// The tree's height in blocks, its foot to the top of its canopy.
     pub tall: f32,
+    /// The height its size on screen is measured by ([`tree_scale`]): its own, but in
+    /// a world of woods one for all of them ([`crate::crowns::SEEN_AS`]).
+    pub seen: f32,
 }
 
 /// The six face directions in `Face` order (+X -X +Y -Y +Z -Z): the order
@@ -486,12 +489,13 @@ pub fn build_stand_in(
     Some(StandIn {
         boxes: vec![arm(2), arm(0), trunk],
         tall: max[1] as f32 + 1.0,
+        seen: max[1] as f32 + 1.0,
     })
 }
 
 /// Every stand-in, one per trunk height in [`TreeShapes::heights`] order,
-/// from the oak models ([`crate::tree_model_meshes`]). Empty without the
-/// oak's data.
+/// from the oak models ([`crate::tree_model_meshes`]); in a world of woods one per
+/// crown. Empty without the oak's data.
 pub fn stand_ins(
     registry: &BlockRegistry,
     structures: &StructureRegistry,
@@ -505,6 +509,9 @@ pub fn stand_ins(
             .and_then(|name| crate::materials::mean_color(name))
             .unwrap_or([0.5, 0.5, 0.5])
     };
+    if structures.woods().is_some() {
+        return crate::crowns::stand_ins(registry, structures, layer_of, &colour_of);
+    }
     let (oaks, _) = crate::trees::tree_model_meshes(registry, structures, layer_of);
     let shapes = TreeShapes::of(structures);
     shapes
@@ -599,10 +606,10 @@ impl TintGpu {
         out.view[1] = tint
             .heights
             .iter()
-            .map(|(_, stand_in)| stand_in.tall * px_per_block / tint.fade.full_px)
+            .map(|(_, stand_in)| stand_in.seen * px_per_block / tint.fade.full_px)
             .fold(f32::INFINITY, f32::min);
         for (k, (density, stand_in)) in tint.heights.iter().enumerate() {
-            out.height[k] = [*density, stand_in.tall, 0.0, 0.0];
+            out.height[k] = [*density, stand_in.seen, 0.0, 0.0];
             let dirs = match tint.area {
                 TintArea::FacesSummed => stand_in.by_direction(),
                 TintArea::Seen => stand_in.seen_by_direction(),
@@ -658,14 +665,14 @@ struct PatchTrees {
 /// canopies `r` blocks round their trunks.
 fn bounds_of(
     trees: &[FarTreePlacement],
-    tall: &dyn Fn(i32) -> f32,
+    tall: &dyn Fn(&FarTreePlacement) -> f32,
     r: i64,
 ) -> ([i64; 3], [i64; 3]) {
     let mut min = [i64::MAX; 3];
     let mut max = [i64::MIN; 3];
     for t in trees {
         let [x, y, z] = t.base.map(i64::from);
-        let top = y + tall(t.height).ceil() as i64;
+        let top = y + tall(t).ceil() as i64;
         min = [min[0].min(x - r), min[1].min(y), min[2].min(z - r)];
         max = [
             max[0].max(x + r + 1),
@@ -696,7 +703,10 @@ pub struct FarTreeSet {
     /// Per trunk height (in [`TreeShapes::heights`] order): the stand-in's
     /// height in blocks.
     talls: Vec<f32>,
-    first_height: i32,
+    /// And what its size on screen is measured by ([`StandIn::seen`]).
+    seen: Vec<f32>,
+    /// Which stand-in a tree is, and how far it stands sunk.
+    shapes: TreeShapes,
     canopy_radius: i64,
     /// The voxels' box, in world blocks: a tree whose ground is in it is
     /// the voxels' to draw (`FarParams::hole`).
@@ -709,23 +719,20 @@ impl FarTreeSet {
         Self {
             by_patch: BTreeMap::new(),
             talls: stand_ins.iter().map(|s| s.tall).collect(),
-            first_height: *shapes.heights.start(),
+            seen: stand_ins.iter().map(|s| s.seen).collect(),
+            shapes: shapes.clone(),
             canopy_radius: shapes.canopy_radius as i64,
             hole: None,
         }
     }
 
-    fn height_index(&self, height: i32) -> usize {
-        let k = (height - self.first_height).max(0) as usize;
-        debug_assert!(k < self.talls.len(), "a far tree of trunk height {height}");
+    fn shape(&self, tree: &FarTreePlacement) -> usize {
+        let k = self.shapes.shape(tree.height, tree.look);
         k.min(self.talls.len().saturating_sub(1))
     }
 
-    fn tall(&self, height: i32) -> f32 {
-        self.talls
-            .get(self.height_index(height))
-            .copied()
-            .unwrap_or(0.0)
+    fn tall(&self, tree: &FarTreePlacement) -> f32 {
+        self.talls.get(self.shape(tree)).copied().unwrap_or(0.0)
     }
 
     /// Record (or replace) the trees of the patch `id` -- the caller's key
@@ -743,7 +750,7 @@ impl FarTreeSet {
             )
         };
         trees.sort_by_key(|t| (tile(t), t.base[2], t.base[0]));
-        let tall = |h: i32| self.tall(h);
+        let tall = |t: &FarTreePlacement| self.tall(t);
         let r = self.canopy_radius;
         let mut tiles = Vec::new();
         let mut start = 0;
@@ -813,7 +820,7 @@ impl FarTreeSet {
 
     /// The farthest any tree is drawn at all ([`reach`] of the tallest).
     pub fn farthest(&self, px_per_block: f32, fade: Fade) -> f32 {
-        self.talls
+        self.seen
             .iter()
             .map(|&t| reach(t, px_per_block, fade))
             .fold(0.0, f32::max)
@@ -843,8 +850,10 @@ impl FarTreeSet {
                     continue;
                 }
                 for t in &patch.trees[tile.trees.clone()] {
-                    let k = self.height_index(t.height);
-                    let foot = anchor::offset(t.base, anchor) + Vec3::new(0.5, 0.0, 0.5);
+                    let k = self.shape(t);
+                    let [x, y, z] = t.base;
+                    let foot = [x, y - self.shapes.sunk(t.height, t.look), z];
+                    let foot = anchor::offset(foot, anchor) + Vec3::new(0.5, 0.0, 0.5);
                     let middle = foot + Vec3::Y * (self.talls[k] / 2.0);
                     if !keep(k, foot, middle) || self.in_hole(t) {
                         continue;
@@ -876,9 +885,7 @@ impl FarTreeSet {
         self.instances(
             (eye, anchor),
             farthest,
-            |k, _, middle| {
-                middle.distance(eye) <= reach(self.talls[k], px_per_block, fade) + margin
-            },
+            |k, _, middle| middle.distance(eye) <= reach(self.seen[k], px_per_block, fade) + margin,
             out,
         );
     }
@@ -904,7 +911,7 @@ impl FarTreeSet {
             self.farthest(px_per_block, fade),
             |k, foot, middle| {
                 let tall = self.talls[k];
-                tree_scale(tall, middle.distance(eye), px_per_block, fade) > 0.0
+                tree_scale(self.seen[k], middle.distance(eye), px_per_block, fade) > 0.0
                     && frustum.intersects_aabb(&Aabb::new(
                         foot - Vec3::new(r, 0.0, r),
                         foot + Vec3::new(r, tall, r),
@@ -960,7 +967,7 @@ impl ParamsGpu {
             out.slots[k] = [b as u32, axis as u32, 0, 0];
         }
         for (k, s) in stand_ins.iter().take(MAX_HEIGHTS).enumerate() {
-            out.tall[k] = [s.tall, s.radius(), 0.0, 0.0];
+            out.tall[k] = [s.tall, s.radius(), s.seen, 0.0];
             for (slot, b) in s.boxes.iter().take(MAX_BOXES).enumerate() {
                 out.boxes[k][slot] = BoxGpu {
                     min: [b.min[0], b.min[1], b.min[2], 0.0],
@@ -1473,6 +1480,7 @@ mod tests {
             .map(|k| FarTreePlacement {
                 base: [eye.x as i32 + 64 * k, 40, eye.z as i32],
                 height: 5,
+                look: Default::default(),
             })
             .collect();
         set.insert(7, trees.clone());
@@ -1765,6 +1773,7 @@ mod tests {
                 trees.push(FarTreePlacement {
                     base: [i * 48 + (j % 7) * 5, 40 + (i + j).rem_euclid(9), j * 48],
                     height: 4 + (i * 7 + j).rem_euclid(3),
+                    look: Default::default(),
                 });
             }
         }
