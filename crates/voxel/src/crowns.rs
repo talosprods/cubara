@@ -784,7 +784,15 @@ impl Crown {
 
     /// The fewest boxes as tall as the crown to a block, whose outline is off by no more
     /// than so many hundredths of its own ([`outline_off`](Self::outline_off)).
+    ///
+    /// **A crown of skirts is a stack**, as far away ([`boxes`](Self::boxes)): sought box by
+    /// box its skirts are plates a block thick round a post, the plates are lost to sight
+    /// and a spruce stands as a square tower. It takes a number of boxes for the ring and
+    /// is as near its outline as that brings it.
     pub fn boxes_within(&self, hundredths: u32) -> Vec<CrownBox> {
+        if self.skirts {
+            return self.boxes(STACK[usize::from(hundredths >= WIDE_BY)]);
+        }
         self.fitted(|boxes| {
             let (off, all) = self.outline_off(boxes);
             let as_tall = boxes.iter().any(|b| b.hi[1] >= self.rows.1);
@@ -923,6 +931,10 @@ impl Crown {
         CrownBox { lo, hi, seen }
     }
 }
+
+/// How many boxes the stack of a crown of skirts is, where it takes the place of its blocks
+/// and further out ([`Crown::boxes_within`]). PROVISIONAL.
+const STACK: [usize; 2] = [6, 4];
 
 /// The rows of a box, from the first to before the last, and its `x` and `z`.
 type Slab = (usize, usize, (i32, i32), (i32, i32));
@@ -1097,28 +1109,6 @@ mod tests {
             width: 1,
             crowns: defs,
         }])
-    }
-
-    #[test]
-    fn probe_spruce_boxes() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/structures");
-        let structures = StructureRegistry::load(&dir).expect("assets/structures").in_a_wood();
-        for kind in structures.kinds() {
-            let crowns = Crowns::of(&[kind.species()]).expect("its crowns");
-            for (k, crown) in crowns.forms().enumerate().filter(|(_, c)| c.skirts) {
-                let show = |name: String, boxes: Vec<CrownBox>| {
-                    let (off, all) = crown.outline_off(&boxes);
-                    let seen = boxes.iter().flat_map(|b| b.seen).filter(|&s| s).count();
-                    let each: Vec<_> = boxes.iter().map(|b| (b.lo[1], b.hi[1], b.hi[0] - b.lo[0], b.hi[2] - b.lo[2])).collect();
-                    println!("PROBE {} {k} {name}: faces {seen} off {}% rows {:?} {each:?}", kind.name, 100 * off / all, crown.rows);
-                };
-                show("near".into(), crown.boxes_within(NEAR_BY));
-                show("wide".into(), crown.boxes_within(WIDE_BY));
-                for n in 3..8 {
-                    show(format!("sides{n}"), crown.boxes(n));
-                }
-            }
-        }
     }
 
     /// Every crown of the file, and the leaves it is grown of.
@@ -1420,13 +1410,20 @@ mod tests {
             let crowns = Crowns::of(&[kind.species()]).expect("its crowns");
             for (k, crown) in crowns.forms().enumerate() {
                 let near = match kind.name.as_str() {
-                    "cubara:spruce" | "cubara:jungle" => 23,
+                    "cubara:jungle" => 23,
                     "cubara:giant" => 17,
+                    // A stack is further off its skirts' notches than the plates were.
+                    "cubara:spruce" => 36,
                     _ => NEAR_BY,
                 };
-                for off_by in [near, WIDE_BY] {
+                let far = if kind.name == "cubara:spruce" {
+                    43
+                } else {
+                    WIDE_BY
+                };
+                for off_by in [near, far] {
                     // The boxes are those of the ring, whatever this kind is held to.
-                    let ring = if off_by == WIDE_BY { WIDE_BY } else { NEAR_BY };
+                    let ring = if off_by == far { WIDE_BY } else { NEAR_BY };
                     let boxes = crown.boxes_within(ring);
                     let (off, all) = crown.outline_off(&boxes);
                     let n = boxes.len();
@@ -1442,6 +1439,39 @@ mod tests {
             }
         }
         assert!(far_off.is_empty(), "off its outline: {far_off:?}");
+    }
+
+    /// **A spruce is pointed at every ring**: its boxes are stacked without a step out above
+    /// the widest of them, the highest is at most half as wide as that one, and they reach
+    /// the crown's top row. Sought box by box they were a post with plates round it.
+    #[test]
+    fn a_spruce_narrows_to_its_tip_at_every_ring() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/structures");
+        let structures = StructureRegistry::load(&dir).expect("assets/structures");
+        let structures = structures.in_a_wood();
+        let mut skirted = 0;
+        for kind in structures.kinds() {
+            let crowns = Crowns::of(&[kind.species()]).expect("its crowns");
+            for (k, crown) in crowns.forms().enumerate().filter(|(_, c)| c.skirts) {
+                skirted += 1;
+                for ring in [NEAR_BY, WIDE_BY] {
+                    let mut boxes = crown.boxes_within(ring);
+                    boxes.sort_by_key(|b| b.lo[1]);
+                    let at = format!("{} {k} at {ring}", kind.name);
+                    let wide = |b: &CrownBox| (b.hi[0] - b.lo[0]).max(b.hi[2] - b.lo[2]);
+                    let widest = boxes.iter().map(wide).max().expect("boxes");
+                    let from = boxes.iter().position(|b| wide(b) == widest).expect("it");
+                    for pair in boxes[from..].windows(2) {
+                        assert!(pair[0].hi[1] <= pair[1].lo[1], "{at}: a plate round a post");
+                        assert!(wide(&pair[1]) <= wide(&pair[0]), "{at}: wider higher up");
+                    }
+                    let top = boxes.last().expect("boxes");
+                    assert!(2 * wide(top) <= widest, "{at}: {} of {widest}", wide(top));
+                    assert!(top.hi[1] > crown.rows().1, "{at}: no tip");
+                }
+            }
+        }
+        assert!(skirted >= 3, "{skirted} crowns of skirts");
     }
 
     /// Every crown is drawn about as often as its file says where the wood is thick,
