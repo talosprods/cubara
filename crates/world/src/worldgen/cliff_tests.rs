@@ -130,8 +130,11 @@ fn a_far_wall_down_a_cliff_is_rock() {
             let height = |x: i32| if x < edge { 60 } else { 12 };
             for (drop, turf) in far_walls(q, &height, true) {
                 held += 1;
+                // Where every column is sampled, the cliff itself is among
+                // them: one row of turf in its 48.
+                let rows = if q <= 4 { 48 } else { drop };
                 assert!(
-                    turf <= 1.0 / drop as f32 + 1e-6,
+                    turf <= 1.0 / rows as f32 + 1e-6,
                     "q {q}, edge {edge}: {turf} of the {drop} rows are turf"
                 );
             }
