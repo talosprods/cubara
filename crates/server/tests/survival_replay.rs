@@ -223,7 +223,13 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // Updated for #357 (the mountains, `WORLDGEN_VERSION` 18; `0xDB5A_521C_BEA8_A657` before
 // it): every column moved, a world starts elsewhere, and the script walks as far as it
 // takes to reach three trees and back.
-const KNOWN_SURVIVAL_HASH: u64 = 0x1C9B_2F91_0D13_F2D2;
+//
+// Updated for #365 (the ten grounds of the lands; `0x1C9B_2F91_0D13_F2D2` before it): **ids
+// only, again.** The grounds of the lands are eight blocks and items more (dry grass, podzol,
+// mud and a turf of its own for five lands), and none of them is in a world without biomes.
+// Without their sixteen files this test gives the old value, with every line of code as it
+// is now (run so, 2026-12).
+const KNOWN_SURVIVAL_HASH: u64 = 0x70EE_87D0_1324_D718;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

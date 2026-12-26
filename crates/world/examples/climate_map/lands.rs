@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use cubara_voxel::biome::BiomeRegistry;
 use cubara_voxel::{BlockRegistry, StructureRegistry};
-use cubara_world::biome::{bend_at, Biomes, Surfaces};
+use cubara_world::biome::{bend_at, Air, Biomes, Surfaces};
 use cubara_world::climate::{Climate, ClimateRules, ClimateView};
 use cubara_world::hydro::{Hydro, Near};
 use cubara_world::map::maps::{Maps, View};
@@ -137,7 +137,8 @@ fn columns(
 /// The land of a column (its id) and whether it is white all summer.
 fn land_of(biomes: &Biomes, seed: u64, x: i32, z: i32, c: &Column) -> (usize, bool) {
     let y = SEA_LEVEL + c.g.max(0.0) as i32;
-    let id = biomes.pick(&c.climate, y, bend_at(seed, x, z)).0 as usize;
+    let air = Air::at_height(&c.climate, y).bent(bend_at(seed, x, z));
+    let id = biomes.pick(&air).0 as usize;
     (id, c.climate.t_at(y) + c.climate.amp < SNOW)
 }
 

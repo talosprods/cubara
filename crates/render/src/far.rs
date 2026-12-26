@@ -12,6 +12,7 @@ use crate::anchor::{self, Anchor};
 use crate::arena::SlabAllocator;
 use crate::culling::{Aabb, Frustum};
 use crate::render::far_bind_group_layout;
+use cubara_voxel::{BlockId, BlockRegistry, Face};
 use glam::Vec3;
 
 /// Quads along one side of a patch. Must match `far.wgsl`'s `QUADS` and
@@ -249,25 +250,53 @@ pub fn ground_of(materials: &Materials, surface: u8) -> FarGround {
     }
 }
 
-/// `materials` with the grounds of a world's biomes: of each, the number a face names
-/// it by and the textures of its surface block from above, of that block's side and of
-/// the blocks under it, as the voxels wear them under `palette`. A texture that is
-/// missing shows the land's own colour.
-pub fn with_grounds<'a>(
+/// A ground of a world's biomes, by its blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroundBlocks {
+    pub top: BlockId,
+    /// What lies under it.
+    pub sub: BlockId,
+    /// Of a land seen from too far to tell its patches apart: the block they are made of,
+    /// all the way down, and the share of the land they lie over, per-mille.
+    pub patches: Option<(BlockId, u32)>,
+}
+
+/// `materials` with the grounds of a world's biomes: of each the number a face names it
+/// by and its blocks, in the colours the voxels wear them in under `palette`: the mean of
+/// the texture on that face of the block, and of a land with patches the mean of both by
+/// their shares. A texture that is missing shows the land's own colour.
+pub fn with_grounds(
     mut materials: Materials,
-    grounds: impl IntoIterator<Item = (u8, [&'a str; 3])>,
+    grounds: impl IntoIterator<Item = (u8, GroundBlocks)>,
+    registry: &BlockRegistry,
     palette: &crate::materials::Palette,
 ) -> Materials {
-    let mean = |name: &str, fallback: Vec3| {
-        crate::materials::mean_color_in(name, palette).map_or(fallback, Vec3::from)
+    let mean = |block, face, fallback: Vec3| {
+        let name = registry.texture_for_face(block, face);
+        name.and_then(|name| crate::materials::mean_color_in(name, palette))
+            .map_or(fallback, Vec3::from)
     };
     let own = ground_of(&materials, 0);
-    for (surface, [top, side, soil]) in grounds {
+    for (surface, ground) in grounds {
         debug_assert!(surface > LUSH, "every world has ground {surface}");
+        let colours = |[top, sub]: [BlockId; 2]| {
+            [
+                mean(top, Face::PosY, own.top),
+                mean(top, Face::PosX, own.side),
+                mean(sub, Face::PosX, own.soil),
+            ]
+        };
+        let mut shown = colours([ground.top, ground.sub]);
+        if let Some((block, share)) = ground.patches {
+            for (own, patch) in shown.iter_mut().zip(colours([block; 2])) {
+                *own = own.lerp(patch, share as f32 / 1000.0);
+            }
+        }
+        let [top, side, soil] = shown;
         materials.grounds.0[usize::from(surface)] = FarGround {
-            top: mean(top, own.top),
-            side: mean(side, own.side),
-            soil: mean(soil, own.soil),
+            top,
+            side,
+            soil,
             trees: 1.0,
         };
     }
@@ -3019,8 +3048,14 @@ mod tests {
     #[test]
     fn a_new_palette_keeps_the_biomes_grounds() {
         let plain = ground_materials(3.0);
-        let grounds = [(LUSH + 1, ["sand", "gravel", "soil"])];
-        let with = with_grounds(plain, grounds, &Default::default());
+        let registry = crate::load_registry();
+        let desert = GroundBlocks {
+            top: registry.id_of("cubara:sand").expect("sand"),
+            sub: registry.id_of("cubara:gravel").expect("gravel"),
+            patches: None,
+        };
+        let grounds = [(LUSH + 1, desert)];
+        let with = with_grounds(plain, grounds, &registry, &Default::default());
         let row = usize::from(LUSH + 1);
         assert_ne!(with.grounds.0[row], plain.grounds.0[row]);
         let again = in_palette(with, &Default::default());
@@ -3031,8 +3066,9 @@ mod tests {
     /// **The grounds every world has** (`docs/PHASE3_ARCHITECTURE.md` §12.21.13): what
     /// lies loose on a canyon's floor in the colour of its texture, on every side, the
     /// soil beside it the land's own; and lush grass, which is grass with more trees
-    /// on it. A biome's grounds come after them and change none. The shader reads the
-    /// trees from the same table.
+    /// on it. A biome's grounds come after them and change none, each in the colours of
+    /// its blocks' faces, a land with patches in the mean of both by their shares. The
+    /// shader reads the trees from the same table.
     #[test]
     fn every_world_has_the_canyons_grounds() {
         let m = ground_materials(3.0);
@@ -3057,16 +3093,37 @@ mod tests {
             "a wood stands as thick there as anywhere"
         );
 
-        let palette = crate::materials::Palette::default();
-        let sand = ["sand", "gravel", "soil"];
-        let with = with_grounds(m, [(LUSH + 1, sand)], &palette);
+        let registry = crate::load_registry();
+        let id = |name: &str| registry.id_of(name).expect("a block");
+        let meadow = GroundBlocks {
+            top: id("cubara:grass"),
+            sub: id("cubara:soil"),
+            patches: None,
+        };
+        let patched = GroundBlocks {
+            patches: Some((id("cubara:sand"), 250)),
+            ..meadow
+        };
+        let own = [(LUSH + 1, meadow), (LUSH + 2, patched)];
+        let with = with_grounds(m, own, &registry, &Default::default());
         assert_eq!(
             with.grounds.0[..=usize::from(LUSH)],
             m.grounds.0[..=usize::from(LUSH)]
         );
-        let g = ground_of(&with, LUSH + 1);
-        let colour = |name| crate::materials::mean_color(name).map(Vec3::from);
-        assert_eq!([g.top, g.side, g.soil].map(Some), sand.map(colour));
+        let colour = |name| Vec3::from(crate::materials::mean_color(name).expect("a texture"));
+        let faces = ["grass_top", "grass_side", "soil"].map(colour);
+        let shown = |surface| {
+            let g = ground_of(&with, surface);
+            [g.top, g.side, g.soil]
+        };
+        assert_eq!(shown(LUSH + 1), faces);
+        for (seen, own) in shown(LUSH + 2).into_iter().zip(faces) {
+            let mixed = own * 0.75 + colour("sand") * 0.25;
+            assert!(
+                (seen - mixed).abs().max_element() < 1e-6,
+                "{seen} for {mixed}"
+            );
+        }
 
         let shader = include_str!("shaders/far.wgsl");
         let line = "let wooded = f32(word2 >> 24u) / 255.0 * params.ground_top[wears].w;";

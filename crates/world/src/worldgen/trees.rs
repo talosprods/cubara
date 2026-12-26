@@ -1,5 +1,7 @@
 //! Trees: the oak and its placement (`docs/PHASE1_ARCHITECTURE.md` §8.4).
 
+use cubara_voxel::MOST_GROUNDS;
+
 use super::*;
 use cubara_voxel::TreeLook;
 use std::borrow::Cow;
@@ -14,8 +16,8 @@ use std::borrow::Cow;
 pub struct Oak {
     pub log: BlockId,
     pub leaves: BlockId,
-    /// Only grows on this block, which keeps trees off stone and out of caves.
-    pub grows_on: BlockId,
+    /// Only grows on these blocks, which keeps trees off stone and out of caves.
+    pub grows_on: GrowsOn,
     /// Inclusive trunk height range.
     pub height: (i32, i32),
     /// How far the canopy reaches from the trunk, in blocks.
@@ -25,6 +27,31 @@ pub struct Oak {
     pub density: u32,
     /// How many leaves from a trunk a leaf still holds (`SEASONS.md` §8.4).
     pub leaf_reach: u32,
+}
+
+/// **The blocks a kind of tree grows on.** By value: an [`Oak`] goes into every job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrowsOn([BlockId; MOST_GROUNDS]);
+
+impl GrowsOn {
+    /// `blocks`, no more than [`MOST_GROUNDS`]: a file with more does not load.
+    pub fn of(blocks: impl IntoIterator<Item = BlockId>) -> Self {
+        let mut all = [BlockId::AIR; MOST_GROUNDS];
+        for (slot, block) in all.iter_mut().zip(blocks) {
+            *slot = block;
+        }
+        Self(all)
+    }
+
+    pub fn holds(&self, block: BlockId) -> bool {
+        block != BlockId::AIR && self.0.contains(&block)
+    }
+}
+
+impl From<BlockId> for GrowsOn {
+    fn from(block: BlockId) -> Self {
+        Self::of([block])
+    }
 }
 
 /// How many times as many trees stand on the lush floor of a canyon
@@ -176,7 +203,10 @@ impl TerrainBlocks {
         let (Some(log), Some(leaves), Some(grows_on)) = (
             registry.id_of(&def.trunk.block),
             registry.id_of(&def.canopy.block),
-            registry.id_of(&def.grows_on),
+            def.grows_on
+                .iter()
+                .map(|name| registry.id_of(name))
+                .collect::<Option<Vec<_>>>(),
         ) else {
             // No logging: this crate has no logger dependency, and a
             // missing block is caught by the registry tests long before here.
@@ -185,7 +215,7 @@ impl TerrainBlocks {
         self.oak = Some(Oak {
             log,
             leaves,
-            grows_on,
+            grows_on: GrowsOn::of(grows_on),
             height: def.trunk.height,
             canopy_radius: def.canopy.radius,
             density: def.density,
@@ -489,18 +519,18 @@ impl WorldGen {
             }
             let wears = wears(own);
             // With biomes the trees stand where their biome says and on no
-            // beach or rock; without, on the block the oak grows on.
+            // beach or rock; without, on the blocks the oak grows on.
             if let Some(surfaces) = self.surfaces() {
                 return own.water.is_none() && surfaces.get(wears).grows;
             }
-            self.material_of(
+            oak.grows_on.holds(self.material_of(
                 [x, surface, z],
                 surface,
                 own.cover,
                 own.water.is_some(),
                 wears,
                 &Rocks::unnamed(self, blocks),
-            ) == oak.grows_on
+            ))
         })
     }
 }

@@ -390,7 +390,7 @@ pub struct ClimateRow {
     by: [i64; 5],
     /// The columns of a cell, as a power of two.
     shift: u32,
-    lapse: i32,
+    pub(super) lapse: i32,
 }
 
 impl ClimateRow {
@@ -408,6 +408,19 @@ impl ClimateRow {
             inland: f(4),
             lapse: self.lapse,
         }
+    }
+
+    /// The annual mean at sea level, its half-swing and the humidity at column `x` **in
+    /// sixteenths** of the units [`at`](Self::at) has them in. From one lattice point to the
+    /// next a climate changes by a few whole units: `at` is a stair there, and this a line.
+    #[inline]
+    pub fn fine(&self, x: i32) -> [i32; 3] {
+        let dx = i64::from(x - self.x0);
+        debug_assert!((0..1 << (self.shift / 2)).contains(&dx), "{x} in this row");
+        // `from` holds the half of a whole unit it is rounded by.
+        let half = 1i64 << (self.shift - 1);
+        let from = |k: usize| self.from[k] - half + (half >> 4);
+        std::array::from_fn(|k| ((from(k) + dx * self.by[k]) >> (self.shift - 4)) as i32)
     }
 }
 

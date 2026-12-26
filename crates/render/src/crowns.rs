@@ -152,8 +152,9 @@ fn shown(
 /// The blocks an oak is made of: its log, its leaves and what it stands on.
 fn blocks_of(registry: &BlockRegistry, structures: &StructureRegistry) -> Option<[BlockId; 3]> {
     let oak = structures.get("cubara:oak")?;
+    let ground = oak.grows_on.first()?;
     let [log, leaves, ground] =
-        [&oak.trunk.block, &oak.canopy.block, &oak.grows_on].map(|name| registry.id_of(name));
+        [&oak.trunk.block, &oak.canopy.block, ground].map(|name| registry.id_of(name));
     Some([log?, leaves?, ground?])
 }
 

@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 
+use super::biome::BiomeId;
 use super::cracks::{apart2, Piece, BLOCK, WHOLE};
 use super::hydro::{Hydro, Near};
 use super::map::lakes::{Lake, LAKE_REACH};
@@ -816,63 +817,68 @@ pub fn beach(gen: &WorldGen) -> Option<(Eye, Eye)> {
     None
 }
 
-/// **The border of two lands that look different**, from a height on one side:
-/// the nearest, walking out along the four axes, where the ground of the biome
-/// changes its top block on dry land.
-pub fn biome_border(gen: &WorldGen) -> Option<Eye> {
+/// Where the ground of the biome changes its top block on dry land, and the way the walk
+/// went that came upon it: the nearest, walking out along the four axes.
+pub fn border_of_two_lands(gen: &WorldGen) -> Option<([i32; 2], [i32; 2])> {
     let surfaces = gen.surfaces()?;
-    let top = |x: i32, z: i32| {
+    let top = |[x, z]: [i32; 2]| {
         let biome = gen.biome_at(x, z).expect("a world with biomes");
         (gen.surface_height(x, z) > SEA_LEVEL + 4)
             .then(|| surfaces.get(surfaces.of_biome(biome)).top)
     };
-    let axes = [(1, 0), (-1, 0), (0, 1), (0, -1)];
     for k in 1..2_000 {
-        for (dx, dz) in axes {
-            let at = |d: i32| (dx * d, dz * d);
-            let (a, b) = (at((k - 1) * 256), at(k * 256));
-            let (ta, tb) = (top(a.0, a.1), top(b.0, b.1));
-            if ta.is_none() || tb.is_none() || ta == tb {
+        for way in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+            let at = |d: i32| way.map(|w: i32| w * d);
+            let (mut lo, mut hi) = ((k - 1) * 256, k * 256);
+            let [first, last] = [top(at(lo)), top(at(hi))];
+            if first.is_none() || last.is_none() || first == last {
                 continue;
             }
-            let (mut lo, mut hi) = ((k - 1) * 256, k * 256);
             while hi - lo > 4 {
                 let mid = (lo + hi) / 2;
-                let p = at(mid);
-                if top(p.0, p.1) == ta {
+                if top(at(mid)) == first {
                     lo = mid;
                 } else {
                     hi = mid;
                 }
             }
             // Dry on both sides for a way, or it is a shore and no border.
-            let dry = (-8..=8).all(|s| {
-                let p = at(lo + s * 32);
-                gen.surface_height(p.0, p.1) > SEA_LEVEL
-            });
-            if !dry {
-                continue;
+            let dry = |d: i32| gen.surface_height(at(d)[0], at(d)[1]) > SEA_LEVEL;
+            if (-8..=8).all(|s| dry(lo + s * 32)) {
+                return Some((at(lo), way));
             }
-            let border = at(lo);
-            // The highest ground 200 to 300 blocks to this side of it.
-            let stand = (-10..=10)
-                .flat_map(|s| (7..=10).map(move |d| (d * 32, s * 32)))
-                .map(|(back, side)| {
-                    (
-                        border.0 - dx * back + dz * side,
-                        border.1 - dz * back + dx * side,
-                    )
-                })
-                .max_by_key(|&(x, z)| gen.surface_height(x, z))?;
-            let to = [
-                f64::from(border.0),
-                f64::from(gen.surface_height(border.0, border.1)),
-                f64::from(border.1),
-            ];
-            return Some(Eye::over(gen, stand, 45.0, to));
         }
     }
     None
+}
+
+/// The dry ground nearest to the origin, on a grid of 512 blocks, that lies in a land that
+/// is `wanted`, and with it the corners of the square of 256 round it. `None` in a world
+/// without biomes, and where none lies within 100 km.
+pub fn in_land(gen: &WorldGen, wanted: impl Fn(BiomeId) -> bool) -> Option<[i32; 2]> {
+    let is = |x: i32, z: i32| {
+        height(gen, x, z) > SEA_LEVEL + 4 && gen.biome_at(x, z).is_some_and(&wanted)
+    };
+    gen.surfaces()?;
+    rings(512, 200)
+        .find(|&(x, z)| {
+            let round = [(0, 0), (-128, -128), (128, -128), (-128, 128), (128, 128)];
+            round.iter().all(|(dx, dz)| is(x + dx, z + dz))
+        })
+        .map(|(x, z)| [x, z])
+}
+
+/// **The border of two lands that look different**, from a height on one side
+/// ([`border_of_two_lands`]).
+pub fn biome_border(gen: &WorldGen) -> Option<Eye> {
+    let ([x, z], [dx, dz]) = border_of_two_lands(gen)?;
+    // The highest ground 200 to 300 blocks to this side of it.
+    let stand = (-10..=10)
+        .flat_map(|s| (7..=10).map(move |d| (d * 32, s * 32)))
+        .map(|(back, side)| (x - dx * back + dz * side, z - dz * back + dx * side))
+        .max_by_key(|&(x, z)| gen.surface_height(x, z))?;
+    let to = [x, gen.surface_height(x, z), z].map(f64::from);
+    Some(Eye::over(gen, stand, 45.0, to))
 }
 
 /// **A mountainside of bare rock over green**: of the summits near the origin,

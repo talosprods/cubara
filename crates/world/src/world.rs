@@ -1985,7 +1985,7 @@ mod tests {
             oak: Some(crate::worldgen::Oak {
                 log: LOG,
                 leaves: LEAVES,
-                grows_on,
+                grows_on: grows_on.into(),
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 1,
@@ -2339,7 +2339,7 @@ mod tests {
             oak: Some(crate::worldgen::Oak {
                 log: BlockId(10),
                 leaves: BlockId(11),
-                grows_on: BlockId(1),
+                grows_on: BlockId(1).into(),
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 4,

@@ -1,0 +1,8 @@
+// The lichen of the tundra, grey olive with rusty flecks.
+//
+// Digging it gives soil; the item is the block itself, as grass has one.
+ItemDef(
+    name:       "cubara:tundra_lichen",
+    max_stack:  64,
+    durability: None,
+)

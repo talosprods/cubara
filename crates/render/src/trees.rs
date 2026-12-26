@@ -385,7 +385,7 @@ fn push_quad(
 /// **With level 0's shade** (#433 item 3): the mesher bakes AO by the corner
 /// rule a level-0 tree's faces get (`cubara_voxel::face_ao_of`), and every
 /// vertex keeps it as its openness ([`cubara_voxel::Vertex::openness`]).
-/// The tree is meshed standing on a layer of the block it grows on, so the
+/// The tree is meshed standing on a layer of the first block it grows on, so the
 /// foot of its trunk is shaded as level 0 shades it on level ground; that
 /// layer's own faces (everything at or under the tree's foot) are left out.
 pub fn build_oak_mesh(
@@ -397,7 +397,7 @@ pub fn build_oak_mesh(
     let def = structures.get("cubara:oak")?;
     let log = registry.id_of(&def.trunk.block)?;
     let leaves = registry.id_of(&def.canopy.block)?;
-    let ground = registry.id_of(&def.grows_on)?;
+    let ground = registry.id_of(def.grows_on.first()?)?;
     let r = def.canopy.radius;
     let bounds = cubara_voxel::tree_bounds(height, r);
     let part =

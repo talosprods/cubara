@@ -103,7 +103,7 @@ impl Blocks {
             oak: Some(Oak {
                 log: id("cubara:oak_log"),
                 leaves: id("cubara:oak_leaves"),
-                grows_on: id("cubara:grass"),
+                grows_on: id("cubara:grass").into(),
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 4,

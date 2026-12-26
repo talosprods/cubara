@@ -2,7 +2,7 @@
 Biome(
     name:   "cubara:alpine_meadow",
     at:     AboveTheTrees,
-    ground: (top: "cubara:grass", sub: "cubara:soil", sub_depth: 1),
+    ground: (top: "cubara:alpine_grass", sub: "cubara:soil", sub_depth: 1),
     patch:  None,
     bed:    "cubara:gravel",
     trees:  (share: 0, mix: []),

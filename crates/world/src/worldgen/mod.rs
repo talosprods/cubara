@@ -1508,14 +1508,20 @@ impl WorldGen {
         if self.test_land {
             return test_land::surface_height(self.seed, x, z);
         }
-        let plane = match self.lod {
-            Some(_) => self.maps.ground(x, z),
-            None => self.plane_at(x, z).0,
-        };
         // Not from the job's patch of the canyons: that keeps the first ground a
         // column is asked with, which must be the one the rivers have cut.
+        let plane = self.plane_before_rivers(x, z);
         let ground = self.maps.canyon_ground(plane, x, z);
         SEA_LEVEL + ground.div_euclid(256)
+    }
+
+    /// The maps' plane at a column, 1/256 block above the sea: the land no river has cut
+    /// and no canyon lifted, the same from every generator of the world.
+    fn plane_before_rivers(&self, x: i32, z: i32) -> i32 {
+        match self.lod {
+            Some(_) => self.maps.ground(x, z),
+            None => self.plane_at(x, z).0,
+        }
     }
 
     /// How many fits this generator's tile holds, `None` without a tile: what
@@ -2501,7 +2507,7 @@ impl WorldGen {
         let mut columns: Vec<(Column, i32, i32)> = Self::sample_columns(x0, z0, w, n)
             .map(|(x, z)| (self.column(x, z), z, x))
             .collect();
-        let sky = self.sky_of_quad([x0, z0], w, top);
+        let sky = self.sky_of_quad([x0, z0], w);
         let wears = |x: i32, z: i32, at: biome::Place| match &sky {
             Some(sky) => sky.wears(at),
             None => self.wears([x, z], at, || self.surfaces_beside(x, z)),
@@ -3637,7 +3643,7 @@ impl WorldGen {
                 };
                 let wears = if beside(&near).into_iter().any(|below| below < h) {
                     let at = biome::Place::from(&own);
-                    let sky = sky.get_or_init(|| self.sky_of_quad([x0, z0], w, own.surface));
+                    let sky = sky.get_or_init(|| self.sky_of_quad([x0, z0], w));
                     match sky {
                         Some(sky) => sky.wears(at),
                         None => self.wears([x, z], at, || beside(&surfaces)),
@@ -4707,7 +4713,7 @@ pub(crate) mod tests {
             oak: Some(Oak {
                 log: BlockId(10),
                 leaves: BlockId(11),
-                grows_on: BlockId(1),
+                grows_on: BlockId(1).into(),
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 4,
@@ -4802,7 +4808,7 @@ pub(crate) mod tests {
         let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let mut blocks = tree_blocks();
         blocks.oak = Some(Oak {
-            grows_on: BlockId(99),
+            grows_on: BlockId(99).into(),
             ..blocks.oak.unwrap()
         });
         for cz in -3..3 {
@@ -5771,8 +5777,8 @@ pub(crate) mod tests {
                     !tile.tree_may_grow(x, z, g.surface, false, blocks),
                     "{name}: ({x}, {z})"
                 );
-                would += (tile.material_at(x, g.surface, z, g.surface, g.cover, false, blocks)
-                    == oak.grows_on) as u32;
+                let top = tile.material_at(x, g.surface, z, g.surface, g.cover, false, blocks);
+                would += oak.grows_on.holds(top) as u32;
             }
             assert!(would > 0, "{name}: no river column that could bear a tree");
         }
