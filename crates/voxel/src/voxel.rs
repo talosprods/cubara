@@ -733,6 +733,17 @@ struct Cells {
     step: [usize; 3],
     /// Each cell's block, and whether that is solid.
     cells: Vec<(BlockId, bool)>,
+    /// For each axis `d` a sweep goes along, the solid cells once more: a bit for each cell
+    /// along the first of the slice's axes, row by row along the second, slice by slice.
+    /// Most pairs of cells are the same on both sides, and so are passed by the row.
+    solid: [Vec<u128>; 3],
+    /// Whether anything else than air is not solid: water, or a torch.
+    has_open_blocks: bool,
+}
+
+/// The two axes of the slices across `d`.
+fn across(d: usize) -> (usize, usize) {
+    ((d + 1) % 3, (d + 2) % 3)
 }
 
 impl Cells {
@@ -746,17 +757,43 @@ impl Cells {
             dims,
             step: [1, round[0] * round[2], round[0]],
             cells: vec![(BlockId::AIR, false); round.iter().product()],
+            solid: [0, 1, 2].map(|d| vec![0; (dims[d] * dims[across(d).1]) as usize]),
+            has_open_blocks: false,
         };
+        debug_assert!(dims.iter().all(|&n| n <= 128), "a row is one number");
+        let ([nx, _, nz], mut last) = (dims, (BlockId::AIR, registry.is_solid(BlockId::AIR)));
         for y in 0..dims[1] {
             for z in 0..dims[2] {
                 let row = read.place([0, y, z]);
                 for (x, cell) in (0..dims[0]).zip(&mut read.cells[row..]) {
                     let block = block_at(x, y, z);
-                    *cell = (block, registry.is_solid(block));
+                    // Neighbours in a row are mostly the same block.
+                    if block != last.0 {
+                        last = (block, registry.is_solid(block));
+                    }
+                    *cell = last;
+                    if last.1 {
+                        read.solid[0][(x * nz + z) as usize] |= 1 << y;
+                        read.solid[1][(y * nx + x) as usize] |= 1 << z;
+                        read.solid[2][(z * dims[1] + y) as usize] |= 1 << x;
+                    } else {
+                        read.has_open_blocks |= block != BlockId::AIR;
+                    }
                 }
             }
         }
         read
+    }
+
+    /// Which of the pairs of cells across the slice boundary after `at` along `d` have one
+    /// solid cell, in the slice's row `v`: a bit for each. Outside the lattice all is air.
+    fn unlike(&self, d: usize, at: i32, v: i32) -> u128 {
+        let rows = self.dims[across(d).1];
+        let of = |slice: i32| match (0..self.dims[d]).contains(&slice) {
+            true => self.solid[d][(slice * rows + v) as usize],
+            false => 0,
+        };
+        of(at) ^ of(at + 1)
     }
 
     /// Where a cell is kept: one of the lattice, or a step outside it.
@@ -899,8 +936,7 @@ pub(crate) fn greedy_mesh_morph(
     };
 
     for d in 0..3usize {
-        let u = (d + 1) % 3;
-        let v = (d + 2) % 3;
+        let (u, v) = across(d);
         // `nd` bounds the sweep axis itself (and is the node-edge plane a
         // skirt checks against); `nu`/`nv` are this slice's own two axes, and
         // the mask below is sized and strided by them -- not by `nd`.
@@ -911,16 +947,16 @@ pub(crate) fn greedy_mesh_morph(
 
         // `mask[vv * nu + uu]`: the face at each slice cell.
         let mut mask = vec![NO_CELL; (nu * nv) as usize];
-        // The same grid, captured before the merge loop consumes `mask`: does
-        // this cell own a real face? A skirt must never cover a cell that does
-        // -- see `push_skirt`.
+        // The same grid, kept after the merge loop consumes `mask`: does this
+        // cell own a real face, or was one dropped as covered? A skirt must
+        // never cover a cell that does -- see `push_skirt`.
         let mut has_own_face = vec![false; (nu * nv) as usize];
-        // Which cells of the current slice had a face dropped as covered.
-        let mut covered_cell = vec![false; (nu * nv) as usize];
         // The slice's water faces, and whether it has any: most slices of
         // most nodes have none, and are not looked through for them.
         let mut water_mask = vec![NO_WATER_FACE; (nu * nv) as usize];
         let mut any_water;
+        // Which cells of a slice have a face, row by row.
+        let mut faces = vec![0u128; nv as usize];
 
         // Sweep the slice boundaries from -1 to nd-1; the face plane is at pos[d]+1.
         // Past nd there is nothing to read: a step outside the lattice every block is
@@ -928,13 +964,24 @@ pub(crate) fn greedy_mesh_morph(
         pos[d] = -1;
         while pos[d] < nd {
             // Build the mask for this slice boundary.
-            let mut idx = 0usize;
             any_water = false;
+            has_own_face.fill(false);
             for vv in 0..nv {
                 pos[v] = vv;
                 pos[u] = 0;
                 let row = cells.place(pos);
-                for uu in 0..nu {
+                let unlike = cells.unlike(d, pos[d], vv);
+                faces[vv as usize] = unlike;
+                // Only where something stands that is neither solid nor air can the rest have
+                // a face too, the water's.
+                let mut left = match cells.has_open_blocks {
+                    true => u128::MAX >> (128 - nu),
+                    false => unlike,
+                };
+                while left != 0 {
+                    let uu = left.trailing_zeros() as i32;
+                    left &= left - 1;
+                    let idx = (vv * nu + uu) as usize;
                     pos[u] = uu;
                     let here = row + uu as usize * cells.step[u];
                     let (a_id, a) = cells.cells[here];
@@ -995,6 +1042,7 @@ pub(crate) fn greedy_mesh_morph(
                         || (sign == -1 && pos[d] == -1 && occluded(pos[0], pos[1], pos[2]));
                     if covered {
                         sign = 0;
+                        faces[vv as usize] &= !(1 << uu);
                     }
                     mask[idx] = if sign == 0 {
                         NO_CELL
@@ -1058,8 +1106,7 @@ pub(crate) fn greedy_mesh_morph(
                             parent: None,
                         }
                     };
-                    covered_cell[idx] = covered;
-                    idx += 1;
+                    has_own_face[idx] = sign != 0 || covered;
                 }
             }
 
@@ -1080,69 +1127,62 @@ pub(crate) fn greedy_mesh_morph(
                 None => Vec::new(),
             };
 
-            for ((owns, cell), covered) in has_own_face
-                .iter_mut()
-                .zip(mask.iter())
-                .zip(covered_cell.iter())
-            {
-                *owns = cell.sign != 0 || *covered;
-            }
-
             // Greedily merge the mask into quads.
-            merge_mask(
-                &mut mask,
-                (nu, nv),
-                NO_CELL,
-                |m| m.sign == 0,
-                |i, j, w, h, m| {
-                    push_quad(
-                        &mut mesh,
-                        d,
-                        u,
-                        v,
-                        pos[d],
-                        i,
-                        j,
-                        w,
-                        h,
-                        m.sign,
-                        (m.ao, m.ao_width, m.light),
-                        m.block,
-                        ctx,
-                        scale,
-                        (m.morph, morph_level),
-                        m.parent.zip(morph.and_then(|c| c.parent.as_ref())),
-                    );
-                    push_skirt(
-                        &mut mesh,
-                        d,
-                        u,
-                        v,
-                        pos[d],
-                        i,
-                        j,
-                        w,
-                        h,
-                        nd,
-                        nu,
-                        m,
-                        ctx,
-                        scale,
-                        &has_own_face,
-                        &may_be_solid,
-                        morph_level,
-                    );
-                },
-            );
+            merge_mask(&mut mask, &mut faces, nu, NO_CELL, |i, j, w, h, m| {
+                push_quad(
+                    &mut mesh,
+                    d,
+                    u,
+                    v,
+                    pos[d],
+                    i,
+                    j,
+                    w,
+                    h,
+                    m.sign,
+                    (m.ao, m.ao_width, m.light),
+                    m.block,
+                    ctx,
+                    scale,
+                    (m.morph, morph_level),
+                    m.parent.zip(morph.and_then(|c| c.parent.as_ref())),
+                );
+                push_skirt(
+                    &mut mesh,
+                    d,
+                    u,
+                    v,
+                    pos[d],
+                    i,
+                    j,
+                    w,
+                    h,
+                    nd,
+                    nu,
+                    m,
+                    ctx,
+                    scale,
+                    &has_own_face,
+                    &may_be_solid,
+                    morph_level,
+                );
+            });
             // And the water's, the same way; the merge leaves the mask
             // empty for the next slice.
             if any_water {
                 meet_higher_water(&mut water_mask, (d, u, v), (nu, nv), pos[d], stands);
+                let rows = water_mask.chunks_exact(nu as usize);
+                let mut faces: Vec<u128> = rows
+                    .map(|row| {
+                        let faces = row.iter().zip(0..).filter(|(cell, _)| cell.sign != 0);
+                        faces.fold(0, |all, (_, u)| all | 1 << u)
+                    })
+                    .collect();
                 merge_mask(
                     &mut water_mask,
-                    (nu, nv),
+                    &mut faces,
+                    nu,
                     NO_WATER_FACE,
-                    |m| m.sign == 0,
                     |i, j, w, h, m| {
                         push_water_quad(&mut water, (d, u, v), pos[d], (i, j, w, h), m, scale);
                     },
@@ -1180,25 +1220,21 @@ pub(crate) fn greedy_mesh_morph(
 /// Greedily merge a slice's `mask` (`mask[j * nu + i]`) into the largest
 /// rectangles of **equal** cells, widest first along `u` and then as tall as
 /// that width allows along `v`, and hand each to `emit(i, j, w, h, cell)`.
-/// Cells `is_none` says hold no face are skipped; merged cells are set to
-/// `none`, so the mask comes back empty. The one merge, for the opaque mask
-/// and the water mask alike.
+/// `faces` says which cells hold a face, a bit for each row by row; merged
+/// cells are set to `none`, so both come back empty. The one merge, for the
+/// opaque mask and the water mask alike.
 fn merge_mask<C: Copy + PartialEq>(
     mask: &mut [C],
-    (nu, nv): (i32, i32),
+    faces: &mut [u128],
+    nu: i32,
     none: C,
-    is_none: impl Fn(&C) -> bool,
     mut emit: impl FnMut(i32, i32, i32, i32, C),
 ) {
-    let mut j = 0i32;
-    while j < nv {
-        let mut i = 0i32;
-        while i < nu {
+    let nv = faces.len() as i32;
+    for j in 0..nv {
+        while faces[j as usize] != 0 {
+            let i = faces[j as usize].trailing_zeros() as i32;
             let m = mask[(j * nu + i) as usize];
-            if is_none(&m) {
-                i += 1;
-                continue;
-            }
 
             // Grow the quad width along u, then height along v — only over
             // cells with an identical face (same orientation, AO *and* block).
@@ -1219,14 +1255,13 @@ fn merge_mask<C: Copy + PartialEq>(
             emit(i, j, w, h, m);
 
             // Consume the merged cells.
+            let merged = (u128::MAX >> (128 - w)) << i;
             for l in 0..h {
-                for k in 0..w {
-                    mask[((j + l) * nu + i + k) as usize] = none;
-                }
+                faces[(j + l) as usize] &= !merged;
+                let from = ((j + l) * nu + i) as usize;
+                mask[from..from + w as usize].fill(none);
             }
-            i += w;
         }
-        j += 1;
     }
 }
 
