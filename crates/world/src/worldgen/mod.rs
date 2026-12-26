@@ -2356,7 +2356,7 @@ impl WorldGen {
         let row = y + v - 1;
         if row > foot {
             // Deeper under every side its own columns show than their own steps
-            // account for, a cell's width of the tallest of them: a cliff's edge,
+            // account for, half a cell's width of the tallest of them: a cliff's edge,
             // where the drop begins in the cell beside. What level 0 shows at
             // these rows stands there, and where it shows nothing, the lowest
             // column's own ground at this depth. On a slope the steps account for
@@ -2367,7 +2367,7 @@ impl WorldGen {
             let (tallest, lowest) = steps.fold((0, i32::MAX), |(tall, low), (step, n)| {
                 (tall.max(step), low.min(n))
             });
-            if row <= lowest - tallest * ground.step {
+            if row <= lowest - tallest * ground.step / 2 {
                 let beside = self.face_beside([x, y, z], ground, rocks, v, hash);
                 return Some(
                     beside

@@ -2,7 +2,7 @@
 //! than the cell's own columns wears what level 0 shows at those rows, not the
 //! turf of the meadow behind it.
 
-use super::{Column, NodeGround, TerrainBlocks, WorldGen};
+use super::{Column, NodeGround, WorldGen};
 use crate::node::NodeKey;
 use cubara_voxel::BlockId;
 
