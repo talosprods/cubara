@@ -1289,6 +1289,12 @@ fn a_wood_that_stands_up_is_no_black_wall() {
         .map(|by| NodeKey::new(3, [0, 1, 2].map(|k| mid.pos[k] + by[k])))
         .collect();
     let w = mid.extent_chunks();
+    // Each cell's top once: 64 columns, and eight corners ask for it.
+    let known = std::cell::RefCell::new(HashMap::new());
+    let top_at = |x: i32, z: i32, w: i32| -> CellTop {
+        let of = || CellTop::from(&snapshot.cell_ground(x, z, w));
+        *known.borrow_mut().entry([x, z, w]).or_insert_with(of)
+    };
     let (mut deep_in_the_wood, mut in_the_land, mut beside_it) = (0, [0; 16], 0);
     for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
         let Some(geometry) = &built.geometry else {
@@ -1311,7 +1317,7 @@ fn a_wood_that_stands_up_is_no_black_wall() {
                 let along = 2 - d;
                 front[along] -= if p[along] > low[along] { w } else { 0 };
                 front[1] -= i32::from(p[1] > low[1]);
-                let top_of = |[x, _, z]: [i32; 3]| CellTop::from(&snapshot.cell_ground(x, z, w));
+                let top_of = |[x, _, z]: [i32; 3]| top_at(x, z, w);
                 let top = top_of(front);
                 let mut own = front;
                 own[d] += if out == 0 { -w } else { w };
@@ -1345,7 +1351,7 @@ fn a_wood_that_stands_up_is_no_black_wall() {
                 // one above, or the finer cells that touch the face.
                 let drawn = |[x, _, z]: [i32; 3], w: i32| {
                     let [x, z] = [x, z].map(|v| v.div_euclid(w) * w);
-                    let cell = CellTop::from(&snapshot.cell_ground(x, z, w));
+                    let cell = top_at(x, z, w);
                     cell.water.map_or(cell.land, |water| water.max(cell.land))
                 };
                 let finer = [0, w / 2].map(|a| {
