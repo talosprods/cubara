@@ -515,11 +515,23 @@ fn far_quads_show_wet_ground_where_it_is() {
         .map(|r| (r.at, false))
         .collect();
     middles.extend(places::heart_of_a_swamp(&gen, 100).map(|(at, _)| (at, true)));
+    let mut middles: Vec<([i32; 2], usize)> = (middles.into_iter())
+        .map(|(at, in_swamp)| (at, usize::from(in_swamp)))
+        .collect();
+    // And the rivers through the desert whose banks are steepest: there a wide quad's land,
+    // which no river has cut, stands high over the water.
+    let mut steep: Vec<[i32; 2]> = rivers_in_the_desert(&gen, wet_state::WET, 24)
+        .iter()
+        .map(|r| r.at)
+        .collect();
+    steep.sort_by_key(|&[x, z]| std::cmp::Reverse(places::relief(&gen, x, z)));
+    middles.extend(steep.into_iter().take(3).map(|at| (at, 2)));
     for w in [32, 64, 128] {
         // Of the desert's rivers and of the swamp: quads, those of the right land, the wet
         // ones, those of them that are shown, and all that are shown as wet.
-        let mut counts = [[0u32; 5]; 2];
-        for &(at, in_swamp) in &middles {
+        let mut counts = [[0u32; 5]; 3];
+        for &(at, of) in &middles {
+            let in_swamp = of == 1;
             let min = at.map(|v| (v - WIDE / 2).div_euclid(w) * w);
             let max = min.map(|v| v + WIDE - 1);
             let far = gen.lod(w, min, max);
@@ -537,7 +549,7 @@ fn far_quads_show_wet_ground_where_it_is() {
                         land != desert
                     }
                 };
-                let count = &mut counts[usize::from(in_swamp)];
+                let count = &mut counts[of];
                 count[0] += 1;
                 count[1] += u32::from(wet(ours) == wet(theirs));
                 count[2] += u32::from(wet(ours));
@@ -545,7 +557,8 @@ fn far_quads_show_wet_ground_where_it_is() {
                 count[4] += u32::from(wet(theirs));
             }
         }
-        for (what, [all, same, wet, shown, as_wet]) in ["deserts", "a swamp"].iter().zip(counts) {
+        let names = ["deserts", "a swamp", "steep banks"];
+        for (what, [all, same, wet, shown, as_wet]) in names.iter().zip(counts) {
             println!(
                 "{w} wide, {what}: {same} of {all} the same, {shown} of {wet} wet ones shown, \
                  {as_wet} shown as wet"

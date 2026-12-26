@@ -740,6 +740,48 @@ mod tests {
         );
     }
 
+    /// A stream by a great lake soaks its banks less than the lake does from farther off,
+    /// so no column asks it for its soak. It still lies beside them: a pool keeps its shore.
+    #[test]
+    fn the_waters_left_out_still_lie_beside_a_column() {
+        let lake = Lake {
+            x: 0.0,
+            z: 0.0,
+            r: 40.0,
+            ux: 1.0,
+            uz: 0.0,
+            h: 0,
+            id: 1,
+            level: 2,
+            dry: false,
+        };
+        let stream = Stretch {
+            at: [70.0, -100.0],
+            way: [0.0, 1.0],
+            len: 200.0,
+            level: 2.0,
+            fall: 0.0,
+            half: 1.0,
+            slow: 9.0,
+        };
+        let waters = vec![
+            Water {
+                kind: Kind::Lake(lake, 2.0),
+                reach: REACH_MOST,
+            },
+            Water {
+                kind: Kind::River(stream),
+                reach: 14.0,
+            },
+        ];
+        let soaks = Soaks::of(waters, [0, -32], [127, 31], 1);
+        let at = [65, 0];
+        let (_, lies) = soaks.winner(at, || 0.0, 0, || None).expect("wet");
+        assert!(lies.lake, "the lake soaks it most: {lies:?}");
+        assert_eq!(soaks.asks(at[0], at[1]), [1, 2], "the stream is left out");
+        assert!(soaks.is_within(at, 8.0), "and still lies beside");
+    }
+
     #[test]
     fn soaked_ground_is_a_woods_and_in_the_wettest_air_a_swamps() {
         const UNIT: i32 = 1024;
