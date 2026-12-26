@@ -61,8 +61,9 @@ pub struct RecipeOutputDef {
 #[derive(Debug, Clone)]
 pub struct Recipe {
     pub name: String,
-    /// Row-major, `width` per row. `None` is an empty cell.
-    cells: Vec<Option<ItemId>>,
+    /// Row-major, `width` per row: what a cell takes, one item or every item of a group
+    /// ([`ItemRegistry::takes`]). `None` is an empty cell.
+    cells: Vec<Option<Vec<ItemId>>>,
     width: usize,
     height: usize,
     pub output: RecipeOutput,
@@ -77,9 +78,29 @@ impl Recipe {
         self.height
     }
 
-    /// What the grid must hold, one entry for every cell that is not empty.
-    pub fn inputs(&self) -> impl Iterator<Item = ItemId> + '_ {
-        self.cells.iter().flatten().copied()
+    /// What the grid must hold, one entry for every cell that is not empty: any one of
+    /// these items.
+    pub fn inputs(&self) -> impl Iterator<Item = &[ItemId]> + '_ {
+        self.cells.iter().flatten().map(Vec::as_slice)
+    }
+
+    /// Whether a grid could be both this recipe's and `other`'s.
+    fn meets(&self, other: &Self) -> bool {
+        let both = |cells: (&Option<Vec<ItemId>>, &Option<Vec<ItemId>>)| match cells {
+            (Some(a), Some(b)) => a.iter().any(|item| b.contains(item)),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        (self.width, self.height) == (other.width, other.height)
+            && self.cells.iter().zip(&other.cells).all(both)
+    }
+
+    /// Whether the trimmed cells are this recipe.
+    fn is_made_of(&self, cells: &[Option<ItemId>]) -> bool {
+        let taken = |(own, cell): (&Option<Vec<ItemId>>, &Option<ItemId>)| match (own, cell) {
+            (Some(own), Some(item)) => own.contains(item),
+            (own, cell) => own.is_none() && cell.is_none(),
+        };
+        self.cells.len() == cells.len() && self.cells.iter().zip(cells).all(taken)
     }
 }
 
@@ -206,9 +227,6 @@ impl fmt::Display for RecipeError {
 
 impl std::error::Error for RecipeError {}
 
-/// Width, height and cells of a trimmed pattern: what `find` compares.
-type TrimmedShape = (usize, usize, Vec<Option<ItemId>>);
-
 /// Every recipe that exists.
 #[derive(Debug, Default, Clone)]
 pub struct RecipeBook {
@@ -263,7 +281,8 @@ impl RecipeBook {
         items: &ItemRegistry,
     ) -> Result<Self, RecipeError> {
         let mut seen: HashMap<String, PathBuf> = HashMap::new();
-        let mut shapes: HashMap<TrimmedShape, (String, PathBuf)> = HashMap::new();
+        // Per recipe, its file.
+        let mut files: Vec<PathBuf> = Vec::new();
         let mut recipes = Vec::with_capacity(defs.len());
 
         for (file, def) in defs {
@@ -276,18 +295,19 @@ impl RecipeBook {
             }
             seen.insert(def.name.clone(), file.clone());
             let recipe = Self::resolve(def, &file, items)?;
-            // The trimmed shape is what `find` compares, so it is what must be
-            // unique: "PP" and "PP " would be two files and one grid.
-            let key = (recipe.width, recipe.height, recipe.cells.clone());
-            if let Some((first, first_file)) = shapes.get(&key) {
+            // The trimmed shape is what `find` compares, so no grid may be two of them: "PP"
+            // and "PP " would be two files and one grid, and so would a plank and any plank.
+            let met = recipes.iter().position(|first| recipe.meets(first));
+            if let Some(first) = met {
+                let (first, first_file) = (&recipes[first], &files[first]);
                 return Err(RecipeError::DuplicateShape {
-                    first: first.clone(),
+                    first: first.name.clone(),
                     first_file: first_file.clone(),
                     second: recipe.name,
                     second_file: file,
                 });
             }
-            shapes.insert(key, (recipe.name.clone(), file));
+            files.push(file);
             recipes.push(recipe);
         }
         Ok(Self { recipes })
@@ -332,12 +352,15 @@ impl RecipeBook {
                         character: ch,
                         file: file.to_path_buf(),
                     })?;
-                let id = items.id_of(name).ok_or_else(|| RecipeError::UnknownItem {
-                    recipe: def.name.clone(),
-                    item: name.clone(),
-                    file: file.to_path_buf(),
-                })?;
-                cells.push(Some(id));
+                let takes = items.takes(name);
+                if takes.is_empty() {
+                    return Err(RecipeError::UnknownItem {
+                        recipe: def.name.clone(),
+                        item: name.clone(),
+                        file: file.to_path_buf(),
+                    });
+                }
+                cells.push(Some(takes));
             }
         }
         if cells.iter().all(|c| c.is_none()) {
@@ -387,7 +410,7 @@ impl RecipeBook {
         }
         self.recipes
             .iter()
-            .find(|r| r.width == w && r.height == h && r.cells == cells)
+            .find(|r| r.width == w && r.height == h && r.is_made_of(&cells))
     }
 
     pub fn len(&self) -> usize {
@@ -408,11 +431,11 @@ impl RecipeBook {
 ///
 /// This is the whole of "position does not matter": two grids that differ only
 /// by where the ingredients sit trim to the same thing.
-fn trim(
-    cells: &[Option<ItemId>],
+fn trim<T: Clone>(
+    cells: &[Option<T>],
     width: usize,
     height: usize,
-) -> (Vec<Option<ItemId>>, usize, usize) {
+) -> (Vec<Option<T>>, usize, usize) {
     let occupied = |x: usize, y: usize| cells[y * width + x].is_some();
 
     let first_row = (0..height).find(|&y| (0..width).any(|x| occupied(x, y)));
@@ -433,7 +456,7 @@ fn trim(
     let mut out = Vec::with_capacity(w * h);
     for y in top..=bottom {
         for x in left..=right {
-            out.push(cells[y * width + x]);
+            out.push(cells[y * width + x].clone());
         }
     }
     (out, w, h)
@@ -458,6 +481,7 @@ mod tests {
                     burn_ticks: None,
                     rarity: Rarity::Common,
                     places: None,
+                    group: None,
                 },
             )
         };
@@ -873,5 +897,46 @@ mod tests {
             matches!(err, RecipeError::UnknownItem { ref item, .. } if item == "cubara:does_not_exist"),
             "wrong error: {err}"
         );
+    }
+
+    /// **Any plank will do, and a mix of them too** (`docs/BIOMES.md` §7.4): the shipped
+    /// bench, sticks and wooden pick from each kind and from two kinds at once; and any log
+    /// makes charcoal, but a log makes only its own planks.
+    #[test]
+    fn a_recipe_takes_any_plank() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let items = ItemRegistry::load(&assets.join("items")).expect("assets/items");
+        let book = RecipeBook::load(&assets.join("recipes"), &items).expect("assets/recipes");
+        let id = |n: &str| items.id_of(n).unwrap_or_else(|| panic!("no item {n}"));
+        let planks = items.takes("cubara:planks");
+        let logs = items.takes("cubara:logs");
+        assert_eq!((planks.len(), logs.len()), (6, 6), "six kinds of tree");
+        let makes = |grid: &[Option<ItemId>], width| {
+            let made = book.find(grid, width).map(|r| r.output.item);
+            made.and_then(|item| items.name_of(item))
+        };
+        let stick = Some(id("cubara:stick"));
+        for (k, &a) in planks.iter().enumerate() {
+            let (a, b) = (Some(a), Some(planks[(k + 1) % planks.len()]));
+            for other in [a, b] {
+                assert_eq!(
+                    makes(&[a, other, other, a], 2),
+                    Some("cubara:crafting_bench")
+                );
+                assert_eq!(makes(&[a, None, other, None], 2), Some("cubara:stick"));
+                let pick = [a, other, a, None, stick, None, None, stick, None];
+                assert_eq!(makes(&pick, 3), Some("cubara:wooden_pick"));
+            }
+        }
+        let smelting = crate::SmeltBook::load(&assets.join("smelting"), &items).expect("smelting");
+        for &log in &logs {
+            let own = items.name_of(log).expect("a log").replace("_log", "_plank");
+            let own = own.replace("oak_plank", "plank");
+            assert_eq!(makes(&[Some(log)], 1), Some(own.as_str()));
+            let burnt = smelting.for_input(crate::Station::Furnace, log);
+            assert_eq!(burnt.map(|r| r.output), Some(id("cubara:charcoal")));
+        }
+        let ingot = Some(id("cubara:iron_ingot"));
+        assert_ne!(makes(&[ingot; 4], 2), Some("cubara:crafting_bench"));
     }
 }

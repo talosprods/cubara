@@ -6854,6 +6854,7 @@ mod connect_tests {
                 burn_ticks: None,
                 rarity: cubara_voxel::Rarity::Common,
                 places: None,
+                group: None,
             },
         )])
         .expect("valid");

@@ -322,35 +322,39 @@ soil (104, 68, 44), stone (126, 129, 136) [M].
 
 Each has an item of the same name (`PHASE2_ARCHITECTURE.md` §4.2). The five new trees add a log, leaves and planks each. A log makes four planks
 in the colour of its own cut face and burns like oak: five recipes, five plank blocks that dig like the oak's. A recipe that asks for planks takes
-every kind, mixed too: an item file may name a `group` ("cubara:planks"), and a recipe's key may name a group where it names an item now. So the bench,
+every kind, mixed too: an item file may name a `group` ("cubara:planks", "cubara:logs"), and a recipe's key may name a group where it names an item now, as may what a
+furnace takes (any log makes charcoal). So the bench,
 the sticks and the wooden pick need no recipe of their own for each tree.
 
 ### 7.5 The six trees
 
 ```ron
-Structure(
-    name:      "cubara:spruce",
-    trunk:     (block: "cubara:spruce_log", heights: (10, 13, 16), width: 1),
-    canopy:    (block: "cubara:spruce_leaves", radius: 3, from: 15, shape: Cone),   // from: per cent of the trunk that is bare
-    grows_on:  ["cubara:podzol", "cubara:grass", "cubara:dry_grass"],
-    deciduous: false,
-)
+// assets/structures/acacia.ron, one of its three forms
+(
+    share: 40, trunk: (6, 7), ragged: 350, grains: [31, 77, 250],
+    bunches: [((5, 8, 2), (12, 2, 11)), ((4, 10, 2), (7, 1, 6)), ((-8, 4, -3), (8, 2, 7))],
+    boughs:  [((0, 0, 0), (3, 3, 1)), ((0, -1, 0), (-3, 1, -1))],
+),
 ```
 
-| Tree | Trunk | Crown | Colours (trunk; leaves) | In winter |
-|---|---|---|---|---|
-| **Oak** | 5, 6 or 7 high | radius 3 from halfway up: round, wide, low (`Blob`, today's rule) | as today; (54, 102, 44) | bare |
-| **Birch** | 8, 9 or 10, slim | radius 2 from halfway: a tall narrow column, rounded on top (`Tall`) | white (214, 210, 198) with short dark dashes; light yellow green (118, 156, 70) | bare |
-| **Spruce** | 10, 13 or 16 | radius 3 from low on: a cone of tiers, each narrower than the one below, a tip of one block (`Cone`) | dark brown (72, 52, 38); blue green (40, 76, 62) | green |
-| **Acacia** | 5, 6 or 7 | radius 4, only at the top: a flat plate two blocks thick (`Flat`) | grey brown (112, 98, 84), cut face orange; olive (128, 138, 60) | green |
-| **Jungle tree** | 12, 15 or 18, bare | radius 4 in the upper third (`Blob`) | green brown (98, 84, 54); deep full green (36, 118, 40) | green |
-| **Giant tree** | 22, 26 or 30, **2 x 2** | radius 5 in the upper two fifths (`Blob`) | red brown (124, 70, 48) with deep upright grooves; dark warm green (62, 94, 44) | green |
+| Tree | Tall, in blocks | Crown | Colours (bark; leaves) |
+|---|---|---|---|
+| **Oak** | 9 to 23 | round and wide (below) | as today; (54, 102, 44) |
+| **Birch** | 14 to 26 | slim, with a tip, and twigs of leaves that hang two to six blocks down | white (224, 220, 210) with short dark dashes; light yellow green (126, 160, 70) |
+| **Spruce** | 13 to 35 | skirts of needles from low on, each wider than the one over it; a tip of single blocks | dark brown scales (78, 56, 42); blue green (40, 80, 66) |
+| **Acacia** | 11 to 18 | two or three flat plates, up to 19 wide, each on its own bough of a trunk that forks | grey brown with furrows (118, 104, 89), cut face orange; olive (124, 138, 58) |
+| **Jungle tree** | 18 to 36 | a wide roof on boughs over a long bare trunk on roots; strands of leaves hang from it | green brown with moss (112, 98, 66); deep full green (40, 122, 42) |
+| **Giant** | 32 to 51, on **2 x 2** logs | clouds of leaves one over the other, the lower ones on boughs; wide roots | red brown with deep upright grooves (128, 73, 50); dark warm green (66, 100, 44) |
 
-- `TreeShape` gets `Tall`, `Cone` and `Flat` in `tree_shape.rs`, the one shape rule for blocks and models. The shape is integer and symmetric.
-  A trunk of 2 x 2 counts distances from its middle, in half blocks.
-- **Three heights a kind**, not a range: every height is a model, and a model is a draw.
+- A tree is **data**, as the oak of a wood is: a few forms of crown, each some bunches of leaves on a trunk of its own height, each form in three outlines.
+  No shape stands in the code, so another tree is another file. All numbers PROVISIONAL.
+- **Boughs and roots** are short lines of logs that belong to a crown. Without them an acacia's plates and a jungle tree's clouds float: leaves that
+  hang beside a trunk need something to hang on. A bough's logs lie face to face, never corner to corner. They are a block of their own with bark all round
+  (`*_bough`), since a log lies with its cut face up; it gives the log.
+- **A tip, and a strand that hangs free**, is a bunch one block wide. The rule that drops loose leaves takes two blocks off its end, so it is written two longer.
+- A crown reaches 11 blocks at most, so a chunk asks the squares within that; a wide trunk turns about its own middle.
 - `density` goes out of the structure: how many there are is the biome's.
-- The registry refuses a crown radius over 5, a trunk wider than 2, and a tree that reaches more than 8 blocks out of its own square.
+- Each kind has its sapling, by the oak's rules. None grows before #375.
 
 **The oak of a wood, as built** (step 1: `assets/structures/forest_oak.ron`, `voxel/src/crowns.rs`). One round crown on one kind of trunk, a thousand times
 over, was green drums on posts. So the oak of a wood is **seven forms of crown, each written down as a few balls of leaves**: small ones on trunks of 6 or 7,
@@ -638,7 +642,7 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | Between two lands runs one clean edge, with bays | both grounds mixed over a strip | the bend in `biome.rs` |
 | The kinds of trees change over a walk of twenty minutes | over a few hundred blocks | `BELT` |
 | A wood is dense: seen from above about half of the ground is under leaves, with clearings | a third: more open, and lighter for the computer | `trees:` in the biome files |
-| Trees are big: an oak in a wood stands 9 to 17 blocks tall, one in thirty is a giant of 21 to 23 (as built, step 1); in the jungle a giant up to 32 on a trunk of four logs | the small trees of today | `assets/structures/` |
+| Trees are big: an oak in a wood stands 9 to 17 blocks tall, one in thirty is a giant of 21 to 23 (as built, step 1); a jungle tree up to 36, a spruce up to 35, a giant up to 51 on a trunk of four logs | the small trees of today | `assets/structures/` |
 | Every kind of wood gives planks of its own colour, and a recipe takes any of them | the same planks from every tree | the item files, `group:` in the recipes |
 | From half a kilometre a wood is blocks of leaves, not single trees | single trees further out, and fewer of them | `WOOD_FROM` in `wood.rs` |
 | In a desert nine places in ten have an oasis or a river within 10 km | rarer: a real find | `SPRING` |
@@ -656,8 +660,8 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 - **Falling sand and gravel.** They should fall in the end, as in the classic game. It is a change to the simulation, not to the land; the list of things that will
   happen (`SEASONS.md` §8.1) is its home.
 - **Snow, ice, autumn, rain.** The seasons'. **Animals and villages** by biome: later blocks, that read the biome from `surface_at`.
-- **A colour of grass that slides from place to place.** #365 chose a block for each climate instead. **Crooked trunks and hanging branches**: a tree is one rule of two
-  distances and a height.
+- **A colour of grass that slides from place to place.** #365 chose a block for each climate instead. **Crooked trunks.** (Boughs and hanging leaves were on this list and are
+  in since step 5: five kinds with one round crown each differed in colour and little else, §7.5.)
 - **Cold and heat for the player**: *"geen kou en warmte effecten"*.
 
 **Where this differs from the issues**, for whoever builds from them:

@@ -88,7 +88,11 @@ fn reach(data: &Data, ground: &[&str], never: &[&str]) -> Vec<(String, u32)> {
         let has = |name: &str| item(name).is_some_and(|i| have.contains(&i));
         for recipe in recipes.iter() {
             let bench = recipe.width().max(recipe.height()) <= 2 || has("cubara:crafting_bench");
-            if bench && recipe.inputs().all(|i| have.contains(&i)) {
+            if bench
+                && recipe
+                    .inputs()
+                    .all(|any| any.iter().any(|i| have.contains(i)))
+            {
                 new.insert(recipe.output.item);
             }
         }

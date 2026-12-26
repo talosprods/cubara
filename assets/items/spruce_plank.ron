@@ -3,4 +3,5 @@ ItemDef(
     max_stack:  64,
     durability: None,
     burn_ticks: Some(200),
+    group:      Some("cubara:planks"),
 )

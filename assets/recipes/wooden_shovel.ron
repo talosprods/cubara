@@ -5,6 +5,6 @@ Recipe(
         "S",
         "S",
     ],
-    key: { 'M': "cubara:plank", 'S': "cubara:stick" },
+    key: { 'M': "cubara:planks", 'S': "cubara:stick" },
     output: (item: "cubara:wooden_shovel", count: 1),
 )
