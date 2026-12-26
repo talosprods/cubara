@@ -138,13 +138,14 @@ fn shown(
         leaves: of == leaves,
     };
     let mut out: Vec<Shown> = boxes.iter().map(|b| show(b, leaves)).collect();
-    // The trunk's sides, up to where a box takes it in.
+    // The trunk's sides, up to where a box takes it in. Far away, where no boughs are drawn,
+    // up into the highest box: no part of a crown floats over its trunk.
     let under = |y: &i32| !boxes.iter().any(|b| b.holds([0, *y, 0]));
-    // Far away, where no boughs are drawn, also up into the crown: a flat one does not
-    // float over its trunk.
     let far = tops_open == 0.0;
-    let up_to = topmost + if far { crown.rows().1 } else { 0 };
-    let height = (0..=up_to).take_while(under).count() as i32;
+    let height = match boxes.iter().map(|b| b.lo[1]).max().filter(|_| far) {
+        Some(highest) => highest + 1,
+        None => (0..=topmost).take_while(under).count() as i32,
+    };
     let trunk = CrownBox {
         lo: [0; 3],
         hi: [crown.width(), height, crown.width()],
@@ -386,5 +387,33 @@ mod tests {
             assert_eq!(stand_in.slots(), all[0].slots(), "stand-in {k}");
         }
         assert_eq!(all[0].boxes.len(), crate::far_trees::MAX_BOXES);
+    }
+
+    /// The trunk of every stand-in ends inside its highest box, which stands over it: no
+    /// crown floats.
+    #[test]
+    fn a_far_trunk_ends_inside_the_top_of_its_crown() {
+        let (registry, structures) = assets();
+        let all = stand_ins(&registry, &structures, &|_| 0, &|_| [0.5; 3]);
+        for (k, stand_in) in all.iter().enumerate() {
+            let (trunk, crown) = stand_in.boxes.split_last().expect("a trunk");
+            let top = crown
+                .iter()
+                .max_by(|a, b| a.max[1].total_cmp(&b.max[1]))
+                .expect("a crown");
+            assert!(
+                top.min[1] < trunk.max[1] && trunk.max[1] <= top.max[1],
+                "stand-in {k}: the trunk ends at {}, its top box spans {} to {}",
+                trunk.max[1],
+                top.min[1],
+                top.max[1]
+            );
+            for a in [0, 2] {
+                assert!(
+                    top.min[a] <= trunk.min[a] && trunk.max[a] <= top.max[a],
+                    "stand-in {k}: the trunk is beside its top box"
+                );
+            }
+        }
     }
 }

@@ -616,12 +616,22 @@ impl Crown {
         boxes
     }
 
-    /// The `x` and the `z` a row of leaves is seen at from either side, as bits.
+    /// The `x` and the `z` a row of leaves is seen at from either side, as bits: what
+    /// [`boxes`](Self::boxes) measures against. A crown of skirts has the notches between
+    /// them filled, each row as wide as the widest of it and the rows less than a skirt
+    /// ([`SKIRT`]) below: boxes can not show them, and sought among them they are a block on
+    /// a thin neck where a cone is a spire.
     fn shadows(&self, row: i32) -> [u32; 2] {
-        let rows = &self.leaves[0][(row - self.rows.0) as usize];
-        let across = rows.iter().fold(0, |all, &bits| all | bits);
-        let along = (0..ACROSS).filter(|&z| rows[z] != 0);
-        [across, along.fold(0, |all, z| all | 1 << z)]
+        let below = if self.skirts { SKIRT - 1 } else { 0 };
+        let first = (row - below).max(self.rows.0);
+        let mut shadows = [0; 2];
+        for y in first..=row {
+            let rows = &self.leaves[0][(y - self.rows.0) as usize];
+            shadows[0] |= rows.iter().fold(0, |all, &bits| all | bits);
+            let along = (0..ACROSS).filter(|&z| rows[z] != 0);
+            shadows[1] |= along.fold(0, |all, z| all | 1 << z);
+        }
+        shadows
     }
 
     /// The `n` boxes, the lowest first, that are least off the crown as seen from the two
@@ -916,6 +926,10 @@ impl Crown {
 
 /// The rows of a box, from the first to before the last, and its `x` and `z`.
 type Slab = (usize, usize, (i32, i32), (i32, i32));
+
+/// The rows from one skirt of a crown of skirts to the next, in the far outline. Chosen from
+/// the spruce's, not derived.
+const SKIRT: i32 = 3;
 
 /// What a block of leaves left outside the far boxes counts for, and a block of air taken
 /// along, in their outline: so that a ragged spire is as large from afar as it is. Chosen,
@@ -1363,7 +1377,7 @@ mod tests {
             ("cubara:giant", 31),
             ("cubara:jungle", 42),
             ("cubara:oak", 18),
-            ("cubara:spruce", 32),
+            ("cubara:spruce", 25),
         ];
         for (name, held) in held {
             assert!(most[name] <= held, "{name}: {} hundredths off", most[name]);
