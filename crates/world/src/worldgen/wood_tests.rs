@@ -605,3 +605,43 @@ fn the_trees_of_every_land_stand() {
         "a kind that grows nowhere: {seen:?}"
     );
 }
+
+/// **On a mountain no tree stands where the ground steps two blocks** (`docs/BIOMES.md`
+/// §8.1): round the top of the summit nearest the middle of the map, where the land is
+/// steepest. Where it is level enough there, a square that drew a tree has it.
+#[test]
+fn no_tree_stands_on_a_step() {
+    let world = wood();
+    let gen = world.worldgen();
+    let steep = gen.maps().steepness();
+    let away = |s: &super::map::summits::Summit| s.x * s.x + s.z * s.z;
+    let summit = (-4..4)
+        .flat_map(|j| (-4..4).filter_map(move |i| steep.summit(i, j)))
+        .min_by(|a, b| away(a).total_cmp(&away(b)))
+        .expect("a summit");
+    let n = 48;
+    let [i0, j0] = [summit.x, summit.z].map(|v| (v as i32).div_euclid(SQUARE) - n / 2);
+    let tile = gen.tiled(
+        [i0, j0].map(|v| v * SQUARE),
+        [i0, j0].map(|v| (v + n) * SQUARE - 1),
+    );
+    let tile = tile.remembering();
+    // Of the trees drawn on a step, and on level ground, how many stand.
+    let mut trees = [[0; 2]; 2];
+    for square in (0..n * n).map(|k| [i0 + k % n, j0 + k / n]) {
+        let Some(tree) = tile.drawn_in(square) else {
+            continue;
+        };
+        let ground = |[dx, dz]: [i32; 2]| tile.surface_height(tree.x + dx, tree.z + dz);
+        let level = |beside: [i32; 2]| (ground(beside) - ground([0; 2])).abs() < 2;
+        let on = &mut trees[usize::from(GROUND_DIRECTIONS.into_iter().all(level))];
+        on[0] += 1;
+        on[1] += i32::from(tile.tree_in_square(square).is_some());
+    }
+    let [on_a_step, level] = trees;
+    println!("drawn and standing: on a step {on_a_step:?}, on level ground {level:?}");
+    assert!(on_a_step[0] > 100, "a mountain: {on_a_step:?}");
+    assert_eq!(on_a_step[1], 0, "on a step");
+    // (A cave under it or a pit beside it takes a few.)
+    assert!(level[1] * 20 >= level[0] * 19, "on level ground: {level:?}");
+}

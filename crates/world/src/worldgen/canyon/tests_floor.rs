@@ -1408,7 +1408,7 @@ fn a_wood_keeps_to_the_green(c: &Floored) {
     // on green ground those that are level there, and those that are not.
     let mut trees: BTreeMap<Cover, [usize; 2]> = BTreeMap::new();
     let (mut level, mut steep, mut others) = (0, 0, 0);
-    for (at, half) in c.places(900.0) {
+    for (at, half) in c.places(c.by_kind(5_000.0, 900.0)) {
         let r = half + 60.0;
         let [lo, hi] = [-r, r].map(|d| at.map(|v| ((v + d).floor() as i32).div_euclid(WIDE)));
         let tile = gen.tiled(lo.map(|v| v * WIDE - 2), hi.map(|v| v * WIDE + WIDE + 1));
