@@ -427,7 +427,16 @@ impl Surfaces {
             .iter()
             .map(|b| {
                 let (block, share) = b.patch?;
-                let id = loose(&mut list, block, DEEP, b.trees.share > 0);
+                let grows = b.trees.share > 0;
+                // A patch of another land's turf (the taiga's moss) is that land's ground,
+                // the turf over its soil, and takes no number of its own.
+                let turf = registry.all().iter().position(|of| {
+                    of.top == block && of.sub != block && (of.trees.share > 0) == grows
+                });
+                let id = match turf {
+                    Some(of) => SurfaceId(SurfaceId::COMMON.0 + of as u8),
+                    None => loose(&mut list, block, DEEP, grows),
+                };
                 Some((id, patch_over(share)))
             })
             .collect();

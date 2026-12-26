@@ -206,13 +206,16 @@ fn a_land_wears_its_patches() {
         [near, far].map(|id| surfaces.get(id))
     };
     let hill = SEA_LEVEL + 40;
-    for (land, top, sub, patch, share) in [
+    // Under each patch itself, three deep; but a turf lies over its soil, as in its own land.
+    for (land, top, sub, patch, share, under, deep) in [
         (
             "cubara:tundra",
             "cubara:tundra_lichen",
             "cubara:soil",
             "cubara:gravel",
             250,
+            "cubara:gravel",
+            3,
         ),
         (
             "cubara:taiga",
@@ -220,6 +223,8 @@ fn a_land_wears_its_patches() {
             "cubara:soil",
             "cubara:forest_moss",
             400,
+            "cubara:soil",
+            4,
         ),
         (
             "cubara:swamp",
@@ -227,6 +232,8 @@ fn a_land_wears_its_patches() {
             "cubara:mud",
             "cubara:mud",
             500,
+            "cubara:mud",
+            3,
         ),
     ] {
         let line = patch_over(share);
@@ -235,8 +242,8 @@ fn a_land_wears_its_patches() {
         assert_eq!(far.mixed, Some((id(patch), share)), "{land}");
         assert_eq!(Surface { mixed: None, ..far }, bare, "{land}");
         let [patched, far] = of(land, line + 1, hill, None);
-        assert_eq!([patched.top, patched.sub], [id(patch); 2], "{land}");
-        assert_eq!(patched.sub_depth, 3, "{land}");
+        assert_eq!([patched.top, patched.sub], [id(patch), id(under)], "{land}");
+        assert_eq!(patched.sub_depth, deep, "{land}");
         assert_eq!(far.mixed, Some((id(patch), share)), "{land}");
         // Under water the land's bed, patch or no patch.
         let wet = of(land, line + 1, hill, Some(hill + 9));
@@ -743,7 +750,7 @@ fn a_wide_quad_is_the_land_under_it() {
                                 mixed: None,
                                 ..named_as
                             } == *ground;
-                            own_top || [ground.top, ground.sub] == [patch; 2]
+                            own_top || ground.top == patch
                         };
                         let ids = (0..).zip(grounds.all()).filter(|(_, ground)| of(ground));
                         let both: i32 = ids.map(|(id, _)| std::mem::take(&mut wear[id])).sum();

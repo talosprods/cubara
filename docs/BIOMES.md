@@ -281,7 +281,8 @@ Biome(
 All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `stone_at`, that comes with the canyons (#348), and the ores (#570).
 `patch` has no noise of its own: it stands where the smaller octaves of the temperature's bend (§6.3: 256, 64 and 24 blocks, weighing 3, 3 and 1) are over the value
 that gives its share, a table measured once (`PATCH_OVER`). One octave alone looked like a leopard's skin: spots of one size, evenly spread. So a patch is 20 to 150
-blocks, with an edge like a border's, and lies three deep. Three biomes use it, no more: clean fields are what the owner likes. The taiga's moss is
+blocks, with an edge like a border's, and lies three deep; a turf
+as a patch (the taiga's moss) is that land's own ground, the turf over its soil, so that no step shows three green bands and no ground gets a second number. Three biomes use it, no more: clean fields are what the owner likes. The taiga's moss is
 the giant forest's `forest_moss`: without it the cold wood's floor was one flat brown to the horizon.
 
 ### 7.2 Rules that go before the biome
