@@ -30,5 +30,5 @@ fn sky_curve(level: f32) -> f32 {
 // face only ever gets darker on the way into a cave, and under the open sky it
 // has the hour's light and nothing else.
 fn seen_light(sky: f32, hour: vec3<f32>) -> vec3<f32> {
-    return max(hour * sky, min(hour, frame.dark.rgb));
+    return max(hour * sky, min(hour, frame.dark.rgb * (1.0 + frame.dark.w * sky)));
 }

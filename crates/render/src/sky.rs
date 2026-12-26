@@ -23,6 +23,7 @@ const RISE: f32 = clock(3, 45);
 /// degrees up.
 const LEAN: f32 = 0.3;
 
+#[derive(Clone, Copy)]
 /// One row of the day's table: a moment, and what the sky is then. Between two
 /// rows every value runs in a straight line.
 struct SkyRow {
@@ -245,6 +246,41 @@ impl Sky {
     pub fn at(t: f32) -> Lighting {
         let t = t.rem_euclid(1.0);
         let mirrored = if t > 0.5 { 1.0 - t } else { t };
+        // THROWAWAY: the minute picks the variant.
+        let minute = (t * 1440.0).round() as u32 % 1440;
+        let v = (minute % 15) as usize;
+        let base = minute - v as u32;
+        #[allow(non_snake_case)]
+        let DAY = {
+            let mut day = DAY;
+            if (base == 1065 || base == 1155) && (v == 1 || v == 2) {
+                let ups: [[f32; 3]; 4] = if v == 1 {
+                    [
+                        [0.36, 0.16, 0.13],
+                        [0.78, 0.43, 0.20],
+                        [0.74, 0.48, 0.26],
+                        [0.52, 0.42, 0.34],
+                    ]
+                } else {
+                    [
+                        [0.20, 0.14, 0.13],
+                        [0.48, 0.36, 0.20],
+                        [0.56, 0.44, 0.29],
+                        [0.50, 0.43, 0.36],
+                    ]
+                };
+                for (i, up) in ups.iter().enumerate() {
+                    day[3 + i].shade.up = Vec3::from_array(*up);
+                }
+            }
+            if base == 720 && (v == 1 || v == 2) {
+                let f = if v == 1 { 1.34 } else { 1.6 };
+                for row in &mut day[6..8] {
+                    row.shade.walls = row.shade.walls.map(|w| w * f);
+                }
+            }
+            day
+        };
         let last = DAY.len() - 1;
         let (a, b, k) = if mirrored >= DAY[last].t {
             (&DAY[last], &DAY[last], 0.0)

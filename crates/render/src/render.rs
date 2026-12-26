@@ -727,7 +727,16 @@ impl FrameUniform {
                 [r, g, b, level[side]]
             }),
             sky_middle: [0, 1].map(|side| of_air(&|air| air.middle[side])),
-            dark: crate::sky::dark(&lighting).extend(0.0).to_array(),
+            // THROWAWAY: .w lifts the dark by level at 23:01 and 23:02.
+            dark: crate::sky::dark(&lighting)
+                .extend(
+                    match lighting.heavens.map(|h| (h.hour * 1440.0).round() as u32) {
+                        Some(1381) => 8.7,
+                        Some(1382) => 17.4,
+                        _ => 0.0,
+                    },
+                )
+                .to_array(),
         }
     }
 
