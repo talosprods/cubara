@@ -4239,6 +4239,50 @@ mod tests {
         assert!(frame(&mut r) == shown, "shown again, the same frame");
     }
 
+    /// **However its far trees are drawn, a frame is the same picture** (#365,
+    /// `far_trees::Drawn`): handing over the squares in view leaves out no pixel, and faces that
+    /// share their boxes' corners are the same faces, their light and haze that of one corner
+    /// where it was blended over four.
+    #[test]
+    fn a_frame_is_the_same_however_its_far_trees_are_drawn() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        use crate::far_trees::{Drawn, FarTreePlacement};
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 300.0, 8.0),
+            look_dir: glam::Vec3::new(1.0, -0.2, 0.1).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(900, 1080, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu(
+                "a_frame_is_the_same_however_its_far_trees_are_drawn",
+            );
+            return;
+        };
+        let field = (0..2_000).map(|k| FarTreePlacement {
+            base: [900 + 24 * (k % 50), 40 + k % 7, 40 * (k / 50 - 20)],
+            height: 4 + k % 3,
+            look: Default::default(),
+        });
+        r.far_trees.insert(1, field.collect());
+        let mut drawn = |in_view, corners| {
+            r.far_trees.draw_as(Drawn { in_view, corners });
+            // (The first frame after a start may still be without its own light.)
+            bare_frame(&mut r, pose);
+            bare_frame(&mut r, pose);
+            let frame = r.read_frame().expect("an offscreen frame").pixels;
+            (frame, r.far_trees.handed())
+        };
+        let (old, all_round) = drawn(false, false);
+        let (seen, in_view) = drawn(true, false);
+        assert!(in_view < all_round, "{in_view} of {all_round} handed over");
+        assert!(seen == old, "a tree in view is missing");
+        let (shared, _) = drawn(true, true);
+        let far = |(a, b): (&u8, &u8)| a.abs_diff(*b);
+        let most = shared.iter().zip(&old).map(far).max();
+        assert!(most <= Some(2), "off by {most:?} of 255");
+    }
+
     #[test]
     fn a_failed_reinsert_takes_the_nodes_trees_with_its_freed_slot() {
         // First, so it drops last -- after the device it protects.

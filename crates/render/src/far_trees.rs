@@ -2061,6 +2061,103 @@ mod tests {
         }
     }
 
+    /// **Every form of the woods is drawn as itself**: one tree of each in a row, all as far
+    /// from the eye, reaches as high and as wide on screen as its stand-in does. (A form the
+    /// shader had no room for was drawn as another's trunk.)
+    #[test]
+    fn every_form_of_tree_is_drawn_as_itself() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        let (registry, structures, layers) = the_oak();
+        let structures = structures.in_a_wood();
+        let all = stand_ins(&registry, &structures, &|n: &str| layers.layer_of(n));
+        let crowns = structures.woods().expect("a wood");
+        let (away, apart) = (420, 36);
+        let row = |k: usize| apart * (k as i32 - all.len() as i32 / 2);
+        let trees: Vec<_> = (0..all.len())
+            .map(|k| {
+                let is = |c: &u8| {
+                    let look = cubara_voxel::TreeLook {
+                        crown: *c,
+                        ..Default::default()
+                    };
+                    crowns.form_of(look) == k
+                };
+                let crown = (0..=u8::MAX).find(is).expect("a crown of that form");
+                let look = cubara_voxel::TreeLook {
+                    crown,
+                    ..Default::default()
+                };
+                FarTreePlacement {
+                    base: [away, 40, row(k)],
+                    height: crowns.get(look).trunk().1,
+                    look,
+                }
+            })
+            .collect();
+        let (width, height) = (1920u32, 1080u32);
+        let eye = glam::DVec3::new(0.5, 50.0, 0.5);
+        let shot = crate::Shot {
+            width,
+            height,
+            camera: Some((eye, Vec3::X)),
+            ..Default::default()
+        };
+        let drawn = |trees: &[FarTreePlacement]| {
+            let palette = crate::materials::Palette {
+                wood: true,
+                ..Default::default()
+            };
+            crate::headless::render_with_far_trees_in(
+                Vec::new(),
+                &[],
+                None,
+                crate::headless::FarTreesShot {
+                    fade: Fade::WHOLE,
+                    ..crate::headless::FarTreesShot::game(trees, &[])
+                },
+                shot.clone(),
+                &palette,
+                cubara_voxel::WaterLook::GAME,
+            )
+        };
+        let (Some(with), Some(without)) = (drawn(&trees), drawn(&[])) else {
+            crate::headless::skip_or_require_gpu("every_form_of_tree_is_drawn_as_itself");
+            return;
+        };
+        let changed = |x: u32, y: u32| {
+            let i = ((y * width + x) * 4) as usize;
+            with.pixels[i..i + 3] != without.pixels[i..i + 3]
+        };
+        // (Looking along +X, +Z is to the right.)
+        let a_block = px_per_block(height) / away as f32;
+        for (k, s) in all.iter().enumerate() {
+            let middle = width as f32 / 2.0 + row(k) as f32 * a_block;
+            let half = apart as f32 / 2.0 * a_block;
+            let columns = (middle - half) as u32..(middle + half) as u32;
+            let mut rows = (0..height).filter(|&y| columns.clone().any(|x| changed(x, y)));
+            let first = rows.next().expect("a tree");
+            let down = rows.next_back().unwrap_or(first) + 1 - first;
+            let mut across = columns.filter(|&x| (0..height).any(|y| changed(x, y)));
+            let first = across.next().expect("a tree");
+            let across = across.next_back().unwrap_or(first) + 1 - first;
+            let side =
+                |end: fn(&StandInBox) -> f32| s.boxes.iter().map(end).fold(f32::MIN, f32::max);
+            let wide = (side(|b| b.max[2]) + side(|b| -b.min[2])) * a_block;
+            // (Its crown is some blocks nearer than its trunk, so a little larger than that.)
+            let is = |seen: u32, own: f32| {
+                let seen = seen as f32;
+                seen > own - 2.0 && seen < own * 1.08 + 2.0
+            };
+            assert!(
+                is(down, s.tall * a_block),
+                "form {k}, {} blocks: {down} rows",
+                s.tall
+            );
+            assert!(is(across, wide), "form {k}: {across} columns for {wide}");
+        }
+    }
+
     /// **A tree whose faces share their boxes' corners is the tree of faces with corners of
     /// their own** ([`corner_indices`], `vs_corner`): from random eyes, the triangles of both
     /// cover the same faces, by the shaders' own rules said again here, and a triangle's first
