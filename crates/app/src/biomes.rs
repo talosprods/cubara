@@ -108,7 +108,10 @@ mod tests {
             mixed += usize::from(ground.mixed.is_some());
         }
         assert!(seen >= 10, "a ground for each biome: {seen}");
-        assert_eq!(mixed, 2, "the tundra's gravel and the swamp's mud");
+        assert_eq!(
+            mixed, 3,
+            "gravel on the tundra, moss in the taiga, mud in the swamp"
+        );
         let every = cubara_render::far::LUSH;
         assert_eq!(
             materials.grounds.0[..=usize::from(every)],

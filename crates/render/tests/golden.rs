@@ -9798,11 +9798,10 @@ fn ten_grounds() {
         let wide = Chunk::SIZE - DITCH;
         let ground = match land.mixed {
             Some((patch, share)) if (x.max(DITCH) - DITCH) * 1000 < share as usize * wide => {
-                Surface {
-                    top: patch,
-                    sub: patch,
-                    ..land
-                }
+                // The ground the world lays there: gravel and mud themselves, the
+                // taiga's moss over its soil.
+                let own = |s: &&Surface| s.top == patch && s.mixed.is_none();
+                *table.all().iter().find(own).expect("the patch's ground")
             }
             _ => land,
         };
