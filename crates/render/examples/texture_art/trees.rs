@@ -207,9 +207,9 @@ fn birch_bark() -> Vec<Rgba> {
 /// Long scales, each column of them at its own height, lit on their upper left.
 fn spruce_bark() -> Vec<Rgba> {
     const SEED: u32 = 0x5F12;
-    const LIGHT: Colour = [128.0, 96.0, 70.0];
-    const MID: Colour = [106.0, 78.0, 57.0];
-    const DARK: Colour = [72.0, 52.0, 39.0];
+    const LIGHT: Colour = [150.0, 117.0, 88.0];
+    const MID: Colour = [126.0, 97.0, 73.0];
+    const DARK: Colour = [88.0, 66.0, 50.0];
     /// Of each column of scales: where it begins, how long its scales are, and from where.
     const COLUMNS: [(usize, usize, usize); 5] =
         [(0, 8, 3), (3, 16, 9), (6, 8, 6), (10, 16, 13), (13, 8, 1)];
@@ -269,10 +269,10 @@ fn acacia_bark() -> Vec<Rgba> {
 /// Green brown bark with long folds, and moss that hangs down it in streaks.
 fn jungle_bark() -> Vec<Rgba> {
     const SEED: u32 = 0x7A61;
-    const BASE: Colour = [136.0, 120.0, 90.0];
-    const DARK: Colour = [98.0, 85.0, 63.0];
-    const LIGHT: Colour = [156.0, 141.0, 109.0];
-    const MOSS: Colour = [104.0, 126.0, 66.0];
+    const BASE: Colour = [156.0, 140.0, 110.0];
+    const DARK: Colour = [116.0, 102.0, 79.0];
+    const LIGHT: Colour = [176.0, 161.0, 130.0];
+    const MOSS: Colour = [118.0, 140.0, 80.0];
     /// Per column where its moss begins, and how far it hangs.
     #[rustfmt::skip]
     const STREAKS: [(usize, usize); N] = [
@@ -299,10 +299,10 @@ fn jungle_bark() -> Vec<Rgba> {
 /// Red bark in upright ridges, with deep grooves between them.
 fn giant_bark() -> Vec<Rgba> {
     const SEED: u32 = 0x61A7;
-    const RIDGE: Colour = [178.0, 107.0, 74.0];
-    const MID: Colour = [156.0, 90.0, 62.0];
-    const DARK: Colour = [122.0, 67.0, 48.0];
-    const DEEP: Colour = [84.0, 46.0, 35.0];
+    const RIDGE: Colour = [200.0, 138.0, 102.0];
+    const MID: Colour = [178.0, 116.0, 84.0];
+    const DARK: Colour = [142.0, 88.0, 64.0];
+    const DEEP: Colour = [100.0, 62.0, 47.0];
     /// From groove to groove: deep, dark, mid, ridge.
     const ACROSS: &[u8; N] = b"DmrrmdDmrmdDmrrm";
     tile(|x, y| {

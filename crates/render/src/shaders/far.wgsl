@@ -339,7 +339,9 @@ fn vs_main(
     // Water is its own colour, open to the sky (`far.rs`'s `face_colour`):
     // with the light and the haze below, what `water.wgsl` gives the voxels'
     // water where its alpha has reached 1, at the join.
-    let mean = f32(select(word1 >> 14u, word2 >> 24u, wall) & 31u) / 31.0;
+    // (A wood's has the whole byte, for which of its colours it is.)
+    let bits = select(31u, 255u, kind == KIND_WOOD);
+    let mean = f32(select(word1 >> 14u, word2 >> 24u, wall) & bits) / 31.0;
     let colour = select(face_colour(dir, wears, word2, kind, mean) * face_open(word2), params.water_color.rgb, water);
     // A side of water is lit as its surface is: from here it is a river's step from one
     // block down to the next, and lit as a wall it drew a dark line across the water.
@@ -465,8 +467,9 @@ fn face_colour(dir: u32, wears: u32, word2: u32, kind: u32, mean: f32) -> vec3<f
     // colour (`FarFace::rock`) with its share of the `mean` of all rock.
     var stone = params.stone_color.rgb;
     if kind == KIND_WOOD {
-        // A wood's: which of its greens stands where the share of the mean does.
-        stone = params.rock_color[min(KIND_WOOD - KIND_ROCK + u32(mean * 31.0 + 0.5), 15u)].rgb;
+        // A wood's: which of its colours (`far.rs`'s `WOODS`) stands where the share of
+        // the mean does.
+        stone = params.rock_color[min(KIND_WOOD - KIND_ROCK + u32(mean * 31.0 + 0.5), 72u)].rgb;
     } else if kind >= KIND_ROCK {
         stone = mix(params.rock_color[min(kind - KIND_ROCK, 10u)].rgb, params.rock_mean.rgb, mean);
     }

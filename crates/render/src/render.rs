@@ -189,9 +189,6 @@ pub fn load_mesh_assets_in(
     (assets, view, sampler)
 }
 
-/// The leaves of a wood's oaks, which it has in more than one shade of green.
-pub const WOOD_LEAVES: &str = "cubara:oak_leaves";
-
 /// `assets/structures/*.ron`, loaded independently of `cubara-server`'s own
 /// copy (`cubara_server::assets::load_structure_registry`) -- this crate
 /// cannot depend on that one (`ARCHITECTURE.md` Rule 3), so it reads the

@@ -412,11 +412,13 @@ impl FarFace {
     /// the rock of colour `kind - 2` ([`rock`](Self::rock) plus one), 13 a wood's. How much
     /// of the [`mean`](Self::mean) is in it stands, for a wall, in the low five bits of
     /// `trees`, which only a top has, and for a top in those of `rise`, which only a
-    /// wall has. A height or a step beyond what fits is clamped -- the terrain's own
-    /// range is a part of either (the app asserts it, `far_streaming`).
+    /// wall has; of a wood's face the low eight, for it has more colours. A height or a
+    /// step beyond what fits is clamped -- the terrain's own range is a part of either
+    /// (the app asserts it, `far_streaming`).
     pub fn pack(&self) -> [u32; 3] {
         let top = self.top.clamp(*FAR_TOP_RANGE.start(), *FAR_TOP_RANGE.end());
-        debug_assert!(self.mean <= MEAN_WHOLE && (self.rock != 0 || self.mean == 0));
+        let most = [MEAN_WHOLE, WOODS as u8 - 1][usize::from(self.rock as usize > ROCKS)];
+        debug_assert!(self.mean <= most && (self.rock != 0 || self.mean == 0));
         debug_assert!(usize::from(self.surface) < FAR_GROUNDS);
         let (rise, byte) = if self.dir == FarDir::Top {
             debug_assert_eq!(self.rise, 0, "a top has no rise");
@@ -478,7 +480,10 @@ impl FarFace {
             mix: [(w2 & 0xFF) as u8, ((w2 >> 8) & 0xFF) as u8],
             open: ((w2 >> 16) & 0xFF) as u8,
             trees,
-            mean: mean & MEAN_WHOLE,
+            mean: match (w0 >> 28) as usize > ROCKS + 1 {
+                true => mean,
+                false => mean & MEAN_WHOLE,
+            },
         }
     }
 
@@ -2580,15 +2585,22 @@ mod tests {
 
     /// **Every kind of face survives the packing** (`docs/ROCK_LAYERS.md` §7, PR 5):
     /// plain ground, water and each of the eleven rocks, on tops and on walls, with any
-    /// share of the mean in it, beside every other field that shares its words.
+    /// share of the mean in it, beside every other field that shares its words; and a
+    /// wood, in every colour a kind of tree and a land have ([`WOODS`]).
     #[test]
     fn every_kind_of_face_survives_the_packing() {
         let rocks = cubara_voxel::rock::ROCKS.len() as u8;
         let mut kinds = std::collections::BTreeSet::new();
         for dir in FarDir::ALL {
             let wall = dir != FarDir::Top;
-            for (rock, water) in (0..=rocks).map(|rock| (rock, false)).chain([(0, true)]) {
-                for mean in 0..=MEAN_WHOLE {
+            let ground = (0..=rocks + 1).map(|rock| (rock, false));
+            for (rock, water) in ground.chain([(0, true)]) {
+                let most = if rock > rocks {
+                    WOODS as u8 - 1
+                } else {
+                    MEAN_WHOLE
+                };
+                for mean in 0..=most {
                     if mean != 0 && rock == 0 {
                         continue;
                     }
@@ -2611,7 +2623,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(kinds, (0..u32::from(rocks) + 2).collect(), "the kinds");
+        assert_eq!(kinds, (0..u32::from(rocks) + 3).collect(), "the kinds");
     }
 
     /// **The far mean is the mean of the cards** (`docs/ROCK_LAYERS.md` §3): of all rock
@@ -3033,7 +3045,9 @@ mod tests {
             "const KIND_ROCK: u32 = 2u;",
             "let kind = word0 >> 28u;",
             "const KIND_WOOD: u32 = 13u;",
-            "stone = params.rock_color[min(KIND_WOOD - KIND_ROCK + u32(mean * 31.0 + 0.5), 15u)].rgb;",
+            "stone = params.rock_color[min(KIND_WOOD - KIND_ROCK + u32(mean * 31.0 + 0.5), 72u)].rgb;",
+            "let bits = select(31u, 255u, kind == KIND_WOOD);",
+            "let mean = f32(select(word1 >> 14u, word2 >> 24u, wall) & bits) / 31.0;",
             "stone = mix(params.rock_color[min(kind - KIND_ROCK, 10u)].rgb, params.rock_mean.rgb, mean);",
             "rock_color: array<vec4<f32>, 73>,",
             "let shown = select(side, params.ground_top[wears].rgb, dir == DIR_TOP);",
@@ -3043,8 +3057,8 @@ mod tests {
         }
         assert_eq!(
             [ROCKS, ROCKS + WOODS],
-            [11, 16],
-            "the shader's array: the rocks and a wood's colours"
+            [11, 73],
+            "the shader's array: the rocks and the woods' colours"
         );
 
         // **The ground it wears** (`docs/BIOMES.md` §10): the surface block's share is

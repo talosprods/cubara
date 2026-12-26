@@ -35,6 +35,7 @@ use cubara_voxel::ChunkCoord;
 use cubara_world::mesh::mesh_nodes_at_rest;
 use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_within};
 
+use crate::biomes::Biomes;
 use crate::streaming::to_meshed_node;
 
 /// The resolution every row in `BENCHMARKS.md` was measured at.
@@ -101,8 +102,8 @@ pub struct View {
     /// Whether the far terrain draws the world's trees (issue #433 item 1):
     /// yes, unless `--far-trees off` asks for the same commit's bare ground.
     pub far_trees: bool,
-    /// `--biomes wood`: the land under one giant forest (`biomes.rs`).
-    pub wood: bool,
+    /// `--biomes`: the game's land, under one giant forest, or the ten lands (`biomes.rs`).
+    pub biomes: Biomes,
     /// The voxel rings the region is selected by: the game's, or
     /// `--ring-schedule`'s (issue #492), cut off at the radius measured
     /// (`cubara_world::node::schedule_within`).
@@ -343,11 +344,8 @@ pub fn run(
     // Meshing happens through `cubara_world::mesh` (this crate is the one place
     // allowed to depend on both `cubara-render` and `cubara-world`,
     // `ARCHITECTURE.md` §1) and hands the renderer already-built geometry.
-    let world = crate::biomes::world_of_the_bench(view.wood);
-    let palette = cubara_render::materials::Palette {
-        wood: view.wood,
-        ..Default::default()
-    };
+    let world = crate::biomes::world_of_the_bench(view.biomes);
+    let palette = view.biomes.palette();
     let (mesh_assets, tex_view, tex_sampler) =
         cubara_render::load_mesh_assets_in(&device, &queue, &palette);
     let layer_of = |name: &str| mesh_assets.layers.layer_of(name);
@@ -1035,8 +1033,8 @@ pub fn tree_work_line(work: cubara_render::TreeWork, rebuilt: u32, frames: u32) 
 /// each at every gate eye -- stopping at the first that holds it everywhere.
 /// What `--bench gate` (at 1,000) and `--bench tune` (at the monitor's
 /// refresh rate) both run, at the far quad scale given (the game's unless
-/// `--far-quad-scale` asked for another). With `held`, that quality alone; with `wood`,
-/// under the woods of `--biomes wood`.
+/// `--far-quad-scale` asked for another). With `held`, that quality alone; under the
+/// trees of `biomes`.
 #[allow(clippy::too_many_arguments)]
 pub fn try_qualities(
     target_fps: f64,
@@ -1044,7 +1042,7 @@ pub fn try_qualities(
     overlay: bool,
     gpu_timing: GpuTimingMode,
     fog: bool,
-    (far_quad_scale, far_trees, light, wood): (f64, bool, bool, bool),
+    (far_quad_scale, far_trees, light, biomes): (f64, bool, bool, Biomes),
     asked: Option<crate::ring_schedule::Rings>,
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
@@ -1074,7 +1072,7 @@ pub fn try_qualities(
                     far: Some(quality),
                     far_quad_scale,
                     far_trees,
-                    wood,
+                    biomes,
                     rings,
                     hour,
                     // The gate and the tuning judge the game.
@@ -1103,9 +1101,10 @@ pub const WOOD_FLOOR: f64 = 750.0;
 /// The quality a wood is measured at, unless `--far-quality` asks for another.
 pub const WOOD_QUALITY: crate::far_streaming::FarQuality = crate::far_streaming::FarQuality::Medium;
 
-/// The wood eye (`cubara_world::eyes::wood_eye`): over a forest that fills the view.
-pub fn wood_eye() -> GateEye {
-    let world = crate::biomes::world_of_the_bench(true);
+/// The wood eye (`cubara_world::eyes::wood_eye`) in the woods of `biomes`: over a forest
+/// that fills the view.
+pub fn wood_eye(biomes: Biomes) -> GateEye {
+    let world = crate::biomes::world_of_the_bench(biomes);
     GateEye {
         name: "wood",
         eye: cubara_world::eyes::wood_eye(world.worldgen()).expect("a wood"),
@@ -1518,7 +1517,7 @@ mod tests {
                 far,
                 far_quad_scale: 1.0,
                 far_trees: true,
-                wood: false,
+                biomes: Biomes::Off,
                 rings: crate::ring_schedule::Rings::GAME,
                 hour: Some(crate::day::Moment {
                     days: 0.5,

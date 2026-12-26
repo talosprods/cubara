@@ -434,7 +434,7 @@ impl Setup {
         let biomes = cubara_voxel::BiomeRegistry::load(&assets, &setup.registry, &setup.structures)
             .expect("assets/biomes must be valid");
         setup.structures = setup.structures.in_a_wood();
-        setup.registry = setup.registry.with_leaf_shades(cubara_render::WOOD_LEAVES);
+        setup.registry = setup.registry.with_the_leaves_of(&setup.structures);
         let palette = Palette {
             wood: true,
             ..Default::default()

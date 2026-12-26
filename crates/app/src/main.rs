@@ -75,6 +75,7 @@ use std::sync::Arc;
 
 use cubara_render::{grab_cursor, HotbarView, Hud, PanelView, Profiler, Renderer};
 
+use crate::biomes::Biomes;
 use crate::capture::CaptureEvent;
 use crate::game::{load_item_registry, load_ore_registry, load_recipe_book, Game};
 use crate::streaming::NodeStreaming;
@@ -136,7 +137,7 @@ struct App {
     /// Where the world and the settings live (`--world`, else the standard).
     paths: paths::SavePaths,
     /// `--biomes`: which land the world hosted here has (`biomes.rs`).
-    biomes: biomes::Biomes,
+    biomes: Biomes,
     /// This PC's settings (`settings.rs`), read when the window opens.
     settings: settings::Settings,
     /// The options screen is open, over the pause menu.
@@ -1439,8 +1440,9 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(2);
     });
-    if biomes == biomes::Biomes::On && args.iter().any(|a| a == "--bench") {
-        eprintln!("--biomes on goes with --screenshot and with a window, not with --bench");
+    let judged = |pair: &[String]| pair[0] == "--bench" && ["gate", "tune"].contains(&&*pair[1]);
+    if biomes != Biomes::Off && args.windows(2).any(judged) {
+        eprintln!("--bench gate and --bench tune judge the game's own land: without --biomes");
         std::process::exit(2);
     }
 
@@ -1777,7 +1779,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees, light, false),
+                    (far_quad_scale, far_trees, light, Biomes::Off),
                     rings,
                     &eyes,
                     hour,
@@ -1788,24 +1790,27 @@ fn main() {
                 return;
             }
             // `--bench wood [--turns N]`: what a wood costs the workers and then a frame,
-            // the wood off and on by turns, three times each (`docs/BIOMES.md` §11). With
-            // 0 turns the workers alone, and no GPU is asked for.
+            // the wood off and on by turns, three times each (`docs/BIOMES.md` §11): that of
+            // `--biomes wood`, or with `--biomes on` the lands'. With 0 turns the workers
+            // alone, and no GPU is asked for.
             bench::Target::Wood => {
                 let turns = flag("--turns").and_then(|t| t.parse().ok()).unwrap_or(3);
-                let eye = bench::wood_eye();
-                log::info!("{}", worldgen_cost::wood_run(eye.eye).line());
+                let woods = [Biomes::Wood, Biomes::On][usize::from(biomes == Biomes::On)];
+                let eye = bench::wood_eye(woods);
+                log::info!("{}", worldgen_cost::wood_run(eye.eye, woods).line());
                 if turns == 0 {
                     return;
                 }
                 let quality = far_quality_of(&args).unwrap_or(bench::WOOD_QUALITY);
                 let runs = bench::wood_runs(turns, |wood| {
+                    let biomes = if wood { woods } else { Biomes::Off };
                     let tries = bench::try_qualities(
                         bench::WOOD_FLOOR,
                         size,
                         overlay,
                         gpu_timing,
                         fog,
-                        (far_quad_scale, far_trees, light, wood),
+                        (far_quad_scale, far_trees, light, biomes),
                         rings,
                         &[eye],
                         hour,
@@ -2047,7 +2052,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees, light, false),
+                    (far_quad_scale, far_trees, light, Biomes::Off),
                     // What is written to the settings is for each quality's own
                     // rings, whatever `--ring-schedule` says.
                     None,
@@ -2105,7 +2110,7 @@ fn main() {
                     .then_some(far_streaming::FarQuality::High)),
                 far_quad_scale,
                 far_trees,
-                wood: biomes.has_woods(),
+                biomes,
                 // Without `--far` too: the near ground the game draws.
                 rings: ring_schedule::Rings::at(far_streaming::FarQuality::High, rings),
                 hour,
@@ -2245,7 +2250,7 @@ fn main() {
     // The window keeps what it plays: a land that is only being tried never in the
     // owner's own world, and a world joined is its server's.
     let its_own = connect_to.is_none() && present::refuse_owners_world(&paths).is_ok();
-    if biomes != biomes::Biomes::Off && !its_own {
+    if biomes != Biomes::Off && !its_own {
         eprintln!("--biomes in a window needs --world <dir>: a test's own world");
         std::process::exit(2);
     }

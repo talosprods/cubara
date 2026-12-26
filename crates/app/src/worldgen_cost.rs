@@ -28,6 +28,8 @@ use cubara_world::mesh::mesh_nodes_at_rest;
 use cubara_world::node::NodeKey;
 use cubara_world::{maps_seed, TerrainBlocks, WorldGen};
 
+use crate::biomes::Biomes;
+
 /// Columns per timed batch.
 pub const BATCH: usize = 100;
 /// Batches timed; a column's cost is a batch's time over [`BATCH`].
@@ -801,23 +803,23 @@ const WOOD_NODES: i32 = 5;
 const WOOD_PATCHES: i32 = 3;
 
 /// Times what a wood asks of the workers round `eye` (`docs/BIOMES.md` §11), in the
-/// game's land without it and with it, one after the other: whole jobs of the levels 0
+/// game's land without `woods` and with them, one after the other: whole jobs of the levels 0
 /// to 3, ground, blocks, light and mesh, over the nodes that hold the surface and the
 /// ones over those; and far patches with their trees at quads of 8 to 64 blocks. A round
 /// asks all of one kind with the facts of the land not known yet, as a game that streams
 /// there does.
-pub fn wood_run(eye: [f32; 3]) -> WoodReport {
+pub fn wood_run(eye: [f32; 3], woods: Biomes) -> WoodReport {
     let layer_of = |_: &str| 0;
-    let sides = [false, true].map(|wood| {
-        let structures = crate::biomes::structures(wood);
+    let sides = [Biomes::Off, woods].map(|biomes| {
+        let structures = crate::biomes::structures(biomes.has_woods());
         let mut registry = cubara_render::load_registry();
-        if wood {
-            registry = registry.with_the_leaves_of(&crate::biomes::structures(true));
+        if biomes.has_woods() {
+            registry = registry.with_the_leaves_of(&structures);
         }
         let blocks = TerrainBlocks::from_registry(&registry)
             .with_oak(&structures, &registry)
             .with_ores(&crate::game::load_ore_registry(), &registry);
-        (crate::biomes::world_of_the_bench(wood), registry, blocks)
+        (crate::biomes::world_of_the_bench(biomes), registry, blocks)
     });
     let (x, z) = (eye[0] as i32, eye[2] as i32);
     let around = |n: i32| (0..n * n).map(move |k| [k % n - n / 2, k / n - n / 2]);

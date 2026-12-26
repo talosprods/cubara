@@ -710,8 +710,8 @@ impl WorldGen {
     /// leaves over them ([`ROOF`](cubara_voxel::ROOF)). `None` where no crown reaches.
     pub(crate) fn crowned(&self, min: [i32; 2], w: i32, n: i32) -> Option<Vec<u16>> {
         const { assert!(cubara_voxel::ROOF == 3) };
-        /// How far apart in height two leaves of a column are the same to the count: no
-        /// two crowns over it are.
+        /// How far apart in height two leaves of a column are the same to the count. Only a
+        /// giant and a crown far below it on a slope are, and it has three without that one.
         const HIGH: i32 = 64;
         let crowns = &*self.wood.as_ref()?.crowns;
         let side = w * n;

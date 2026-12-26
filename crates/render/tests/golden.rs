@@ -9777,7 +9777,7 @@ impl Wooded {
         Self {
             world: old_land().with_wood(wood.expect("a giant forest of oaks")),
             blocks: TerrainBlocks::from_registry(&registry).with_oak(&structures, &registry),
-            registry: registry.with_leaf_shades(cubara_render::WOOD_LEAVES),
+            registry: registry.with_the_leaves_of(&structures),
             palette: cubara_render::materials::Palette {
                 wood: true,
                 ..Default::default()

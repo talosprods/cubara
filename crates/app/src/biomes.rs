@@ -100,9 +100,8 @@ pub fn world(world: World, biomes: Biomes) -> World {
     }
 }
 
-/// The two worlds `--bench wood` lays side by side: the game's, and that under the forest.
-pub fn world_of_the_bench(wood: bool) -> World {
-    let biomes = if wood { Biomes::Wood } else { Biomes::Off };
+/// The world a bench measures: the game's own, and under `--biomes` what that asks for.
+pub fn world_of_the_bench(biomes: Biomes) -> World {
     world(World::new(), biomes)
 }
 
@@ -196,10 +195,13 @@ mod tests {
         }
         assert!(seen >= 10, "a ground for each biome: {seen}");
         assert_eq!(mixed, 2, "the tundra's gravel and the swamp's mud");
-        let every = cubara_render::far::LUSH;
+        // (Of its lush grass the colours: where woods stand its trees are the land's.)
+        let every = usize::from(cubara_render::far::LUSH);
+        let mut old = plain.grounds.0;
+        old[every].trees = 1.0;
         assert_eq!(
-            materials.grounds.0[..=usize::from(every)],
-            plain.grounds.0[..=usize::from(every)],
+            materials.grounds.0[..=every],
+            old[..=every],
             "a biome recoloured a canyon's floor"
         );
     }
