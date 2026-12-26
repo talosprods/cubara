@@ -609,7 +609,7 @@ fn the_trees_of_every_land_stand() {
         [-42681, 1210],
     ];
     let mut seen = [0u32; 8];
-    for [x0, z0] in places {
+    for (place, [x0, z0]) in places.into_iter().enumerate() {
         let square = [x0, z0].map(|v: i32| v.div_euclid(SQUARE));
         for k in 0..900 {
             let at = [square[0] + k % 30, square[1] + k / 30];
@@ -618,15 +618,18 @@ fn the_trees_of_every_land_stand() {
             };
             let crown = wood.crowns.get(tree.look);
             seen[crown.kind()] += 1;
-            // A few of each kind whole, and the foot of every wide trunk: only on a slope
-            // does one of its four columns begin lower than the rest.
-            let whole = k % 9 == 0 && seen[crown.kind()] <= 12;
+            // A few of each kind whole, and every third in the rainforest, where the bough of
+            // one tree lies across the trunk of another; and the foot of every wide trunk:
+            // only on a slope does one of its four columns begin lower than the rest.
+            let few = k % 9 == 0 && seen[crown.kind()] <= 12;
+            let whole = few || (place == 0 && k % 3 == 0);
             if !whole && crown.width() == 1 {
                 continue;
             }
             let trees = gen.trees_near(tree.x.div_euclid(16), tree.z.div_euclid(16), blocks);
-            for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let [x, z] = [tree.x + dx % crown.width(), tree.z + dz % crown.width()];
+            let wide = crown.width();
+            for i in 0..wide * wide {
+                let [x, z] = [tree.x + i % wide, tree.z + i / wide];
                 let ground = gen.surface_height(x, z);
                 let of = wood.blocks[crown.kind()];
                 let one = gen.trees_over(x, z, blocks);
