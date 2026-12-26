@@ -749,6 +749,23 @@ with the same blocks and pictures out of it:
 - A chunk is worked out once, for the job that draws it and for its neighbours' light.
 - The mesher passes over rows of like cells, shades a face from a table and reads a chunk a word at a time; the ways through a node are flooded by rows.
 
+**What wet ground adds to a far patch with its trees**, in ms, without / with the wet ground (times). One machine of GitHub (Linux), the two by turns, twice,
+fastest of three, two patches a place (the last three: dry land full of rivers, and a swamp).
+
+| | Quads of 16 | 32 | 64 |
+|---|--:|--:|--:|
+| Rainforest | 51 / 53 (1.04) | 146 / 156 (1.07) | 83 / 92 (1.11) |
+| Giant forest | 123 / 129 (1.04) | 217 / 232 (1.07) | 84 / 92 (1.10) |
+| Taiga | 118 / 141 (1.19) | 301 / 384 (1.27) | 100 / 345 (3.46) |
+| Grassland | 146 / 162 (1.11) | 178 / 179 (1.00) | 87 / 90 (1.03) |
+| Savanna | 93 / 97 (1.05) | 167 / 171 (1.03) | 87 / 87 (1.00) |
+| Rivers in a desert | 101 / 111 (1.10) | 184 / 196 (1.07) | 89 / 94 (1.05) |
+| Rivers in a savanna | 116 / 129 (1.11) | 171 / 181 (1.05) | 136 / 148 (1.08) |
+| A swamp | 315 / 397 (1.26) | 256 / 313 (1.22) | 89 / 303 (3.40) |
+
+The two large ones are the ground, not the trees: without its trees the same patch goes from 75 to 322 ms in the taiga and from 75 to 275 ms in the swamp. There the
+air is wet enough that a patch of quads of 64 asks for the brooks a swamp is made of. What a far patch's trees cost over its bare ground stayed within 14 ms.
+
 **A frame** in a wood is measured with `--bench wood --biomes on` (at the place of `wood_eye`, in the lands' own wood). Pending (lead).
 
 **The gate's frame, as counted** (#365: `frame_census`, at Low, 1920 x 1080, the mean along the bench's own camera path; its sums are the M3's lines to within
