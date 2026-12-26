@@ -2,7 +2,7 @@
 Biome(
     name:   "cubara:giant_forest",
     at:     Climate(t: 1300, wet: 700),
-    ground: (top: "cubara:grass", sub: "cubara:soil", sub_depth: 4),
+    ground: (top: "cubara:forest_moss", sub: "cubara:soil", sub_depth: 4),
     patch:  None,
     bed:    "cubara:gravel",
     trees:  (share: 650, mix: [("cubara:oak", 1)]),

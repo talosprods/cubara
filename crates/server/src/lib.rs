@@ -2929,7 +2929,7 @@ impl Server {
                 .world
                 .block_at(target[0], target[1], target[2], terrain)
                 == BlockId::AIR;
-            if hit.normal != [0, 1, 0] || ground != grows_on || !free {
+            if hit.normal != [0, 1, 0] || !grows_on.holds(ground) || !free {
                 return None;
             }
         }

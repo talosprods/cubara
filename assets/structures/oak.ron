@@ -10,6 +10,11 @@ Structure(
     name:     "cubara:oak",
     trunk:    (block: "cubara:oak_log", height: (4, 6)),
     canopy:   (block: "cubara:oak_leaves", radius: 2),
-    grows_on: "cubara:grass",
+    // The turf of every land (docs/BIOMES.md 7.4).
+    grows_on: [
+        "cubara:grass", "cubara:dry_grass", "cubara:savanna_grass",
+        "cubara:jungle_grass", "cubara:forest_moss", "cubara:tundra_lichen",
+        "cubara:alpine_grass", "cubara:podzol",
+    ],
     density:  12,
 )

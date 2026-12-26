@@ -686,20 +686,29 @@ fn sand(base: [u8; 3], seed: u32) -> Vec<Rgba> {
         .collect()
 }
 
-/// Loose stones, `n` of them in `tones` with dark gaps `gap` between: round pebbles,
-/// or `broken` ones with corners. They lie as far apart as twelve tries each make
-/// it, so in no rows, and over the edges of the tile.
-fn stones(n: usize, tones: &[[u8; 3]], gap: [u8; 3], broken: bool, seed: u32) -> Vec<Rgba> {
-    let mut centres: Vec<[f32; 2]> = Vec::new();
+/// `n` places of a tile that lie as far apart as twelve tries each make it, so in no
+/// rows, and over the edges of the tile. `room` is how much each axis counts in how far
+/// apart two of them are.
+fn spread(n: usize, room: [f32; 2], seed: u32) -> Vec<[f32; 2]> {
+    let mut places: Vec<[f32; 2]> = Vec::new();
     for i in 0..n as u32 {
         let tries = (0..12u32).map(|t| [0, 1].map(|a| unit(seed, i, 100 + 2 * t + a) * N as f32));
-        let room = |p: &[f32; 2]| {
-            let to = |q: &[f32; 2]| wrapped(p[0] - q[0]).powi(2) + wrapped(p[1] - q[1]).powi(2);
-            centres.iter().map(to).fold(f32::MAX, f32::min)
+        let free = |p: &[f32; 2]| {
+            let to = |q: &[f32; 2]| {
+                (wrapped(p[0] - q[0]) * room[0]).powi(2) + (wrapped(p[1] - q[1]) * room[1]).powi(2)
+            };
+            places.iter().map(to).fold(f32::MAX, f32::min)
         };
-        let best = tries.max_by(|a, b| room(a).total_cmp(&room(b)));
-        centres.push(best.expect("twelve tries"));
+        let best = tries.max_by(|a, b| free(a).total_cmp(&free(b)));
+        places.push(best.expect("twelve tries"));
     }
+    places
+}
+
+/// Loose stones, `n` of them in `tones` with dark gaps `gap` between: round pebbles,
+/// or `broken` ones with corners.
+fn stones(n: usize, tones: &[[u8; 3]], gap: [u8; 3], broken: bool, seed: u32) -> Vec<Rgba> {
+    let centres = spread(n, [1.0; 2], seed);
     let wide = if broken { 0.6 } else { 0.55 };
     (0..N * N)
         .map(|i| {
@@ -777,6 +786,252 @@ fn loose(k: usize) -> Vec<Rgba> {
         }
         _ => sand(table.srgb, seed),
     }
+}
+
+/// **A quiet floor of short strokes** (`docs/BIOMES.md` §7.4): straw, needles, the wet
+/// streaks of mud. Strokes hardly lighter or darker than the ground they lie on, spread
+/// evenly: what stands out in a tile stands out once a block in a field of it, in rows.
+struct Floor {
+    /// Each texel of the ground is somewhere between these two.
+    ground: [[u8; 3]; 2],
+    tones: &'static [[u8; 3]],
+    strokes: usize,
+    /// How long a stroke may be, in texels, and which ways it may lie.
+    lengths: &'static [i32],
+    ways: &'static [[i32; 2]],
+    /// How much each axis counts in how far apart two strokes lie.
+    room: [f32; 2],
+    grain: f32,
+    seed: u32,
+}
+
+fn floor(f: &Floor) -> Vec<Rgba> {
+    let grain = |at: f32| 1.0 - f.grain / 2.0 + f.grain * at;
+    let mut out: Vec<Rgba> = (0..N * N)
+        .map(|i| {
+            let (x, y) = ((i % N) as u32, (i / N) as u32);
+            let t = unit(f.seed ^ 0x11, x, y);
+            let [a, b] = f.ground;
+            let mixed = [0, 1, 2].map(|c| f32::from(a[c]) * (1.0 - t) + f32::from(b[c]) * t);
+            shade(mixed.map(|v| v.round() as u8), grain(unit(f.seed, x, y)))
+        })
+        .collect();
+    let places = spread(f.strokes, f.room, f.seed ^ 0x22);
+    for (k, [x, y]) in (0u32..).zip(places) {
+        let pick = |n: usize, of: u32| hash(f.seed ^ 0x33, k, of) as usize % n;
+        let [dx, dy] = f.ways[pick(f.ways.len(), 0)];
+        let tone = f.tones[pick(f.tones.len(), 2)];
+        for step in 0..f.lengths[pick(f.lengths.len(), 1)] {
+            let at = |from: f32, by: i32| (from as i32 + by * step).rem_euclid(N as i32) as usize;
+            let by = 0.97 + 0.06 * unit(f.seed ^ 0x44, k, step as u32);
+            out[at(y, dy) * N + at(x, dx)] = shade(tone, by);
+        }
+    }
+    out
+}
+
+/// The side of a turf: soil, and `top` hanging over it in a ragged fringe, `least` to
+/// `least + more` texels deep, its shadow under it.
+fn fringed(top: &[Rgba], least: u32, more: u32, seed: u32) -> Vec<Rgba> {
+    const SOIL: [[u8; 3]; 4] = [[105, 67, 42], [110, 65, 45], [100, 72, 43], [104, 69, 45]];
+    (0..N * N)
+        .map(|i| {
+            let (x, y) = ((i % N) as u32, (i / N) as u32);
+            let deep = least + hash(seed ^ 0x66, x, 0) % (more + 1);
+            if y < deep {
+                let [r, g, b, _] = top[i];
+                return shade([r, g, b], if y + 1 == deep { 0.9 } else { 1.0 });
+            }
+            let tone = SOIL[hash(seed ^ 0x77, x, y) as usize % SOIL.len()];
+            let clod = if hash(seed ^ 0x88, x, y).is_multiple_of(37) {
+                0.8
+            } else {
+                0.94 + 0.12 * unit(seed ^ 0x99, x, y)
+            };
+            shade(tone, clod * if y == deep { 0.86 } else { 1.0 })
+        })
+        .collect()
+}
+
+/// Blades that stand up or lean a little to one side.
+const BLADES: &[[i32; 2]] = &[[0, -1], [0, -1], [1, -1], [-1, -1]];
+/// Strokes that lie every way.
+const CROSSED: &[[i32; 2]] = &[[1, 0], [0, 1], [1, 1], [1, -1]];
+
+/// The steppe's straw, light and dark yellow.
+const STRAW: Floor = Floor {
+    ground: [[190, 166, 90], [180, 158, 86]],
+    tones: &[
+        [206, 184, 106],
+        [200, 176, 99],
+        [168, 145, 76],
+        [175, 151, 81],
+    ],
+    strokes: 42,
+    lengths: &[2, 2, 3],
+    ways: BLADES,
+    room: [1.0; 2],
+    grain: 0.05,
+    seed: 0xD3,
+};
+
+/// The savanna's grass: a warm gold, redder than straw.
+const SAVANNA: Floor = Floor {
+    ground: [[206, 149, 68], [196, 139, 64]],
+    tones: &[
+        [222, 168, 86],
+        [216, 160, 78],
+        [182, 125, 56],
+        [189, 132, 60],
+    ],
+    seed: 0xD7,
+    ..STRAW
+};
+
+/// The rainforest's: the fullest and warmest green there is.
+const JUNGLE: Floor = Floor {
+    ground: [[75, 146, 35], [67, 134, 32]],
+    tones: &[[96, 167, 45], [88, 159, 41], [55, 118, 28], [61, 126, 31]],
+    strokes: 46,
+    lengths: &[2, 3],
+    seed: 0xB3,
+    ..STRAW
+};
+
+/// The floor of the giant forest: deep moss, with leaves that fell ([`LITTER`]).
+const MOSS: Floor = Floor {
+    ground: [[90, 116, 50], [83, 108, 46]],
+    tones: &[[101, 127, 56], [97, 122, 54], [77, 101, 43], [81, 105, 45]],
+    strokes: 44,
+    lengths: &[2, 3],
+    ways: CROSSED,
+    seed: 0xA5,
+    ..STRAW
+};
+const LITTER: &[Fleck] = &[
+    Fleck(7, [2, 1], [134, 100, 48], 0x97),
+    Fleck(6, [1, 2], [120, 84, 44], 0x98),
+    Fleck(4, [1, 1], [150, 128, 62], 0x99),
+];
+
+/// The tundra's lichen: a grey olive, with rusty flecks ([`RUST`]).
+const LICHEN: Floor = Floor {
+    ground: [[138, 140, 110], [128, 131, 102]],
+    tones: &[
+        [154, 156, 127],
+        [147, 149, 120],
+        [114, 118, 90],
+        [120, 123, 95],
+    ],
+    strokes: 30,
+    lengths: &[1, 2, 2],
+    ways: CROSSED,
+    grain: 0.06,
+    seed: 0x64,
+    ..STRAW
+};
+const RUST: &[Fleck] = &[
+    Fleck(6, [1, 1], [166, 102, 60], 0x65),
+    Fleck(3, [2, 1], [152, 88, 54], 0x66),
+];
+
+/// The meadow above the trees: a pale, cool green, with tiny white and yellow flowers
+/// ([`FLOWERS`]).
+const ALPINE: Floor = Floor {
+    ground: [[142, 176, 138], [132, 166, 129]],
+    tones: &[
+        [152, 185, 147],
+        [147, 180, 143],
+        [123, 157, 121],
+        [128, 162, 125],
+    ],
+    lengths: &[1, 2, 2],
+    grain: 0.045,
+    seed: 0xC3,
+    ..STRAW
+};
+/// Hardly lighter than the grass, and pale tufts between them: few bright ones stood in
+/// rows from twenty blocks on, one a block.
+const FLOWERS: &[Fleck] = &[
+    Fleck(5, [1, 1], [198, 214, 188], 0x8D),
+    Fleck(3, [1, 1], [200, 196, 124], 0x8E),
+    Fleck(5, [1, 1], [170, 195, 162], 0x89),
+];
+
+/// The floor of a needle wood: short needles across each other in orange brown and dark
+/// brown, and a green one here and there.
+const NEEDLES: Floor = Floor {
+    ground: [[126, 84, 42], [110, 74, 37]],
+    tones: &[[146, 96, 45], [138, 91, 43], [98, 66, 35], [104, 70, 37]],
+    strokes: 44,
+    lengths: &[2, 3],
+    ways: CROSSED,
+    room: [1.0; 2],
+    grain: 0.07,
+    seed: 0xE3,
+};
+const GREEN_NEEDLES: &[Fleck] = &[Fleck(4, [1, 1], [108, 100, 52], NEEDLES.seed ^ 0x55)];
+
+/// What lies strewn over a floor: how many, how wide and high, their tone, and the seed of
+/// their places.
+struct Fleck(usize, [usize; 2], [u8; 3], u32);
+
+fn strewn(mut floor: Vec<Rgba>, flecks: &[Fleck]) -> Vec<Rgba> {
+    for &Fleck(count, [wide, high], tone, seed) in flecks {
+        for [x, y] in spread(count, [1.0; 2], seed) {
+            for k in 0..wide * high {
+                let (x, y) = (x as usize + k % wide, y as usize + k / wide);
+                floor[y % N * N + x % N] = shade(tone, 1.0);
+            }
+        }
+    }
+    floor
+}
+
+/// Wet ground: smooth and dark, flat streaks on it that are lighter and cooler where water
+/// stands.
+const MUD: Floor = Floor {
+    ground: [[76, 64, 54], [70, 58, 49]],
+    tones: &[[82, 72, 64], [84, 75, 68], [67, 55, 46], [70, 58, 48]],
+    strokes: 20,
+    lengths: &[3, 4, 5],
+    ways: &[[1, 0]],
+    room: [0.7, 1.3],
+    grain: 0.04,
+    seed: 0xF5,
+};
+
+/// A sapling: a thin trunk and a small crown of leaves on a transparent tile.
+/// The block draws it as two crossed pictures; the item shows it flat.
+fn sapling() -> Vec<Rgba> {
+    let mut s = Sprite::new();
+    const LEAF: [u8; 3] = [76, 140, 52];
+    const LEAF_LIGHT: [u8; 3] = [112, 176, 72];
+    const LEAF_DARK: [u8; 3] = [48, 98, 40];
+    // The trunk, from the ground up.
+    for y in 9..16 {
+        s.set(7, y, WOOD_LIGHT);
+        s.set(8, y, WOOD_DARK);
+    }
+    // The crown: a rough round of leaves, lit at the top, shaded below.
+    for y in 2..10 {
+        let half = match y {
+            2 | 9 => 2,
+            3 | 8 => 4,
+            _ => 5,
+        };
+        for x in (8 - half)..(8 + half) {
+            let c = if y <= 4 && (x + y) % 3 != 0 {
+                LEAF_LIGHT
+            } else if y >= 7 && (x + y) % 2 == 0 {
+                LEAF_DARK
+            } else {
+                LEAF
+            };
+            s.set(x, y, c);
+        }
+    }
+    s.0.to_vec()
 }
 
 /// A torch as an item: the stick, the charred cloth round its end, and a flame
@@ -1287,6 +1542,23 @@ fn main() {
     for (k, table) in cubara_voxel::rock::LOOSE.iter().enumerate() {
         save(&dir, table.texture, &loose(k));
     }
+    // The lands' own grounds (`docs/BIOMES.md` §7.4).
+    // A deep fringe on the side: from below one sees more side than top, and a hill has to
+    // have its land's colour from there too.
+    let turf = |name: &str, f: &Floor, flecks: &[Fleck], [least, more]: [u32; 2]| {
+        let top = strewn(floor(f), flecks);
+        let side = fringed(&top, least, more, f.seed);
+        save(&dir, &format!("{name}_side"), &side);
+        save(&dir, &format!("{name}_top"), &top);
+    };
+    turf("dry_grass", &STRAW, &[], [8, 4]);
+    turf("savanna_grass", &SAVANNA, &[], [8, 4]);
+    turf("jungle_grass", &JUNGLE, &[], [8, 5]);
+    turf("forest_moss", &MOSS, LITTER, [8, 4]);
+    turf("tundra_lichen", &LICHEN, RUST, [8, 3]);
+    turf("alpine_grass", &ALPINE, FLOWERS, [8, 3]);
+    turf("podzol", &NEEDLES, GREEN_NEEDLES, [2, 1]);
+    save(&dir, "mud", &floor(&MUD));
 
     // Item icons: sprites on a transparent tile, named `item_<item>` so no
     // block can ever pick one up as a face texture by accident.

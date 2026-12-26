@@ -2,13 +2,19 @@
 //! two rules where trees end, and a border bent by a slow noise.
 //!
 //! **One answer for everything that asks.** A column's biome is a function of
-//! its [`Climate`], its height and the bend at its place, and of nothing else:
-//! the same from a chunk, from one column and from a far quad that stands at the
-//! same height.
+//! the [`Air`] at its place and of nothing else: the climate at the height of the
+//! land there, with the bend in it. It is made at the points of a lattice of
+//! [`NODE`] blocks and mixed in between, the same from a chunk, from one column and
+//! from a far quad.
 //!
-//! Integers in every decision. The bend's noise is made in `f64` at the points
-//! of a lattice of [`BEND_NODE`] blocks, rounded once to sixteenths, and mixed
-//! in integers, as the climate is.
+//! **It has no steps**, so a border has none. In whole centi-degrees and per-mille the
+//! climate is a stair whose steps lie twenty to eighty blocks apart, and in whole blocks
+//! the ground is another: a border drawn by them runs along the edge of a step like a
+//! ruler and frays where two of them cross. A river's bed and a sunken cave are no
+//! other land either: the height is that of the land before they were cut into it.
+//!
+//! Integers in every decision. The bend's noise is made in `f64` and rounded once, at the
+//! points; what a column gets of them is exact ([`FINE`]).
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -23,39 +29,162 @@ use super::salts::{BEND_T_SALT, BEND_WET_SALT};
 use super::{Cover, GroundLayer, TerrainBlocks, SEA_LEVEL, SOIL_DEPTH};
 
 /// The most the bend moves the temperature, centi-°C. PROVISIONAL.
-pub const BEND_T: i32 = 40;
+pub const BEND_T: i32 = 48;
 /// The most the bend moves the wetness, per-mille. PROVISIONAL.
-pub const BEND_WET: i32 = 10;
-/// Blocks between two points the bend is made at.
-pub const BEND_NODE: i32 = 8;
+pub const BEND_WET: i32 = 12;
+/// Blocks between two points the air is made at.
+pub const NODE: i32 = 8;
 /// Trees need this in the warmest time of the year, centi-°C.
 pub const TREES_NEED: i32 = 1_000;
 /// How much one per-mille of wetness counts against one centi-degree, squared:
 /// one degree weighs as much as 25 per-mille.
 const WET_WEIGHT: i64 = 16;
-/// The bend's octaves: wavelength in blocks and weight. Each is a quarter as
-/// strong as the one before, so all are equally steep.
-const OCTAVES: [(i32, i32); 3] = [(1024, 16), (256, 4), (64, 1)];
-/// The bend and the climate are compared in sixteenths.
-const SIXTEEN: i32 = 16;
+/// The bend's octaves: wavelength in blocks and weight. The first moves a border as a
+/// whole, the two in the middle are twice as steep and give it its bays and tongues, the
+/// last roughens its edge by a block or two. PROVISIONAL.
+const OCTAVES: [(i32, i32); 4] = [(1024, 32), (256, 16), (64, 4), (24, 1)];
+/// How much each octave of the temperature's bend counts for where a land's patches lie
+/// ([`Air::patch`]): bare stretches between them, and an edge that is no circle.
+const PATCH: [i32; 4] = [0, 3, 3, 1];
+/// What the patches' value is counted in.
+const PATCH_UNIT: f64 = 1024.0;
+/// **Over which value a share of the ground is a patch**: the value that a twentieth,
+/// two twentieths ... ten twentieths of all columns lie over, measured over 700,000 of
+/// them; over a half it is the same table upside down.
+const PATCH_OVER: [i32; 11] = [722, 315, 248, 201, 164, 131, 102, 75, 49, 24, 0];
+/// The unit the air is weighed in: so many in a centi-degree, and in a per-mille.
+///
+/// A point of the lattice has whole [`SIXTEENTH`]s, and a column gets of the four points
+/// round it so many 64ths of the lattice's cell: that is **exact**. Rounded after the mix,
+/// the warmth and the wetness would each jump at places of its own, and a border goes by
+/// both: along its whole length single columns lay loose in the other land.
+pub const FINE: i32 = 16 * NODE * NODE;
+/// What the climate, the land's height and the bend are rounded to at a point.
+const SIXTEENTH: i32 = FINE / 16;
 
 /// Which biome: the place of its file in the registry, by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BiomeId(pub u8);
 
-/// What the bend adds at a column, in sixteenths of a centi-degree and of a
-/// per-mille.
+/// What the bend adds at a column ([`FINE`]), and where its patches lie ([`Air::patch`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bend {
     pub t: i32,
     pub wet: i32,
+    pub patch: i32,
+}
+
+/// **What the biome of a place goes by**: its climate at the height of the land, the bend
+/// in it ([`FINE`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Air {
+    /// The year's mean at the land's height, and at the sea's level.
+    pub t: i32,
+    pub t_sl: i32,
+    /// Half the difference between summer and winter.
+    pub swing: i32,
+    pub wet: i32,
+    /// Where a land wears its patches: over the value that gives their share
+    /// ([`patch_over`]).
+    pub patch: i32,
+}
+
+impl Air {
+    /// The air over land that stands `land` 256ths of a block above the sea, with the
+    /// climate there in sixteenths ([`ClimateRow::fine`](super::climate::ClimateRow::fine))
+    /// and the climate's `lapse`; no bend in it. Under the sea's level the climate is the
+    /// sea's: a deep bed is not warmer for lying low.
+    pub fn over([t_sl, swing, wet]: [i32; 3], lapse: i32, land: i32) -> Self {
+        let up = i64::from(land.max(0));
+        let colder = (i64::from(lapse) * up * 16).div_euclid(100 * 256) as i32;
+        let [t, t_sl, swing, wet] = [t_sl - colder, t_sl, swing, wet].map(|v| v * SIXTEENTH);
+        Self {
+            t,
+            t_sl,
+            swing,
+            wet,
+            patch: 0,
+        }
+    }
+
+    /// The air of a `climate` in whole units, over a column whose ground stands at `y`.
+    pub fn at_height(climate: &Climate, y: i32) -> Self {
+        let fine = [climate.t_sl, climate.amp, climate.wet].map(|v| v * 16);
+        Self::over(fine, climate.lapse, (y - SEA_LEVEL) * 256)
+    }
+
+    /// The same air with the bend in it.
+    pub fn bent(self, bend: Bend) -> Self {
+        Self {
+            t: self.t + bend.t,
+            t_sl: self.t_sl + bend.t,
+            swing: self.swing,
+            wet: self.wet + bend.wet,
+            patch: self.patch + bend.patch,
+        }
+    }
+
+    /// The lowest and the highest of each, `of` among them.
+    pub fn bounds([lo, hi]: [Self; 2], of: Self) -> [Self; 2] {
+        let each = |f: fn(i32, i32) -> i32, a: Self| Self {
+            t: f(a.t, of.t),
+            t_sl: f(a.t_sl, of.t_sl),
+            swing: f(a.swing, of.swing),
+            wet: f(a.wet, of.wet),
+            patch: f(a.patch, of.patch),
+        };
+        [each(i32::min, lo), each(i32::max, hi)]
+    }
+
+    /// Bounds of air without its bend, widened by the most a bend can do to the biome.
+    pub fn whatever_the_bend([lo, hi]: [Self; 2]) -> [Self; 2] {
+        let most = Bend {
+            t: BEND_T * FINE,
+            wet: BEND_WET * FINE,
+            patch: 0,
+        };
+        let least = Bend {
+            t: -most.t,
+            wet: -most.wet,
+            patch: 0,
+        };
+        [lo.bent(least), hi.bent(most)]
+    }
+
+    fn values(self) -> [i32; 5] {
+        [self.t, self.t_sl, self.swing, self.wet, self.patch]
+    }
+
+    fn of_values([t, t_sl, swing, wet, patch]: [i32; 5]) -> Self {
+        Self {
+            t,
+            t_sl,
+            swing,
+            wet,
+            patch,
+        }
+    }
+}
+
+/// The value of [`Air::patch`] over which `share` per-mille of all ground lies.
+pub fn patch_over(share: u32) -> i32 {
+    let share = share.min(1000) as i32;
+    let upper = share.min(1000 - share);
+    let (k, rest) = (upper / 50, upper % 50);
+    let [a, b] = [k, (k + 1).min(10)].map(|k| PATCH_OVER[k as usize]);
+    let over = a + (b - a) * rest / 50;
+    if share > 500 {
+        -over
+    } else {
+        over
+    }
 }
 
 /// The table a column is looked up in.
 #[derive(Clone, Debug)]
 pub struct Biomes {
     /// `(t, wet, id)` of the biomes that have a climate, in the order of their
-    /// names, in sixteenths.
+    /// names ([`FINE`]).
     points: Vec<(i32, i32, BiomeId)>,
     above_the_trees: BiomeId,
     too_cold_for_trees: BiomeId,
@@ -68,7 +197,7 @@ impl Biomes {
         for (i, biome) in registry.all().iter().enumerate() {
             let id = BiomeId(i as u8);
             match biome.at {
-                BiomePoint::Climate { t, wet } => points.push((t * SIXTEEN, wet * SIXTEEN, id)),
+                BiomePoint::Climate { t, wet } => points.push((t * FINE, wet * FINE, id)),
                 BiomePoint::AboveTheTrees => above = id,
                 BiomePoint::TooColdForTrees => cold = id,
             }
@@ -80,29 +209,20 @@ impl Biomes {
         }
     }
 
-    /// The biome of a column whose ground stands at `y`. Under the sea's level
-    /// the climate is the sea's: a deep bed is not warmer for lying low.
-    pub fn pick(&self, climate: &Climate, y: i32, bend: Bend) -> BiomeId {
-        let swing = climate.amp * SIXTEEN;
-        let t = climate.t_at(y.max(SEA_LEVEL)) * SIXTEEN + bend.t;
-        let need = TREES_NEED * SIXTEEN;
-        if t + swing < need {
-            return if climate.t_sl * SIXTEEN + bend.t + swing >= need {
+    /// The biome of a place.
+    pub fn pick(&self, air: &Air) -> BiomeId {
+        let need = TREES_NEED * FINE;
+        if air.t + air.swing < need {
+            return if air.t_sl + air.swing >= need {
                 self.above_the_trees
             } else {
                 self.too_cold_for_trees
             };
         }
-        self.nearest(t, climate.wet * SIXTEEN + bend.wet)
+        self.nearest(air.t, air.wet)
     }
 
-    /// [`pick`](Self::pick), the bend asked only where it can turn the answer.
-    pub fn pick_asking(&self, climate: &Climate, y: i32, bend: impl FnOnce() -> Bend) -> BiomeId {
-        self.certain(climate, climate, y, y)
-            .unwrap_or_else(|| self.pick(climate, y, bend()))
-    }
-
-    /// The nearest of the points, `t` and `wet` in sixteenths.
+    /// The nearest of the points to `t` and `wet` ([`FINE`]).
     fn nearest(&self, t: i32, wet: i32) -> BiomeId {
         let distance = |&(pt, pw, _): &(i32, i32, BiomeId)| {
             let (dt, dw) = ((t - pt) as i64, (wet - pw) as i64);
@@ -116,35 +236,27 @@ impl Biomes {
             .map_or(self.too_cold_for_trees, |p| p.2)
     }
 
-    /// **The biome of everything within bounds**, or `None` where the bounds do
-    /// not settle it (§6.3, "a chunk asks once"): every column whose climate
-    /// lies field by field between `lo` and `hi`, whose ground stands between
-    /// `y_lo` and `y_hi`, with whatever bend. Where it answers, [`pick`](Self::pick)
-    /// gives that biome for each of them: the cells round the points are convex, so
-    /// one nearest point at the four corners of the box is one inside it.
-    pub fn certain(&self, lo: &Climate, hi: &Climate, y_lo: i32, y_hi: i32) -> Option<BiomeId> {
-        let (most_t, most_wet) = (BEND_T * SIXTEEN, BEND_WET * SIXTEEN);
-        let need = TREES_NEED * SIXTEEN;
-        // Colder going up, so the coldest stands highest.
-        let t_lo = lo.t_at(y_hi.max(SEA_LEVEL)) * SIXTEEN - most_t;
-        let t_hi = hi.t_at(y_lo.max(SEA_LEVEL)) * SIXTEEN + most_t;
-        if t_hi + hi.amp * SIXTEEN < need {
-            let sea_lo = (lo.t_sl + lo.amp) * SIXTEEN - most_t;
-            let sea_hi = (hi.t_sl + hi.amp) * SIXTEEN + most_t;
-            return if sea_lo >= need {
+    /// **The biome of everything within bounds**, or `None` where the bounds do not
+    /// settle it (§6.3, "a chunk asks once"): of every place whose air lies field by field
+    /// between `lo` and `hi`. Where it answers, [`pick`](Self::pick) gives that biome for
+    /// each of them: the cells round the points are convex, so one nearest point at the
+    /// four corners of the box is one inside it.
+    pub fn certain(&self, [lo, hi]: &[Air; 2]) -> Option<BiomeId> {
+        let need = TREES_NEED * FINE;
+        if hi.t + hi.swing < need {
+            return if lo.t_sl + lo.swing >= need {
                 Some(self.above_the_trees)
-            } else if sea_hi < need {
+            } else if hi.t_sl + hi.swing < need {
                 Some(self.too_cold_for_trees)
             } else {
                 None
             };
         }
-        if t_lo + lo.amp * SIXTEEN < need {
+        if lo.t + lo.swing < need {
             return None;
         }
-        let (w_lo, w_hi) = (lo.wet * SIXTEEN - most_wet, hi.wet * SIXTEEN + most_wet);
-        let one = self.nearest(t_lo, w_lo);
-        [(t_hi, w_lo), (t_lo, w_hi), (t_hi, w_hi)]
+        let one = self.nearest(lo.t, lo.wet);
+        [(hi.t, lo.wet), (lo.t, hi.wet), (hi.t, hi.wet)]
             .into_iter()
             .all(|(t, w)| self.nearest(t, w) == one)
             .then_some(one)
@@ -210,6 +322,10 @@ pub struct Surface {
     pub turf: bool,
     /// Trees may stand on it.
     pub grows: bool,
+    /// A land's ground **as it is seen from afar**, where its patches are too small to be
+    /// told apart: in this share of it, per-mille, the top is this block. Only a far quad
+    /// wider than [`PICKED_GROUND`](super::PICKED_GROUND) wears such a ground.
+    pub mixed: Option<(BlockId, u32)>,
 }
 
 impl Surface {
@@ -249,6 +365,10 @@ pub struct Surfaces {
     /// By [`BiomeId`]: the ground under water, and whether its shore is its own.
     beds: Vec<SurfaceId>,
     no_beach: Vec<bool>,
+    /// By [`BiomeId`]: the ground of its patches and the value they lie over
+    /// ([`Air::patch`]), and what its own ground is from afar.
+    patches: Vec<Option<(SurfaceId, i32)>>,
+    from_afar: Vec<SurfaceId>,
     beach: SurfaceId,
     cold_beach: SurfaceId,
     rock: SurfaceId,
@@ -268,8 +388,9 @@ impl Surfaces {
             sub,
             sub_depth,
             rock: false,
-            turf: top == terrain.grass || top == terrain.soil,
+            turf: top != sub || [terrain.grass, terrain.soil].contains(&top),
             grows,
+            mixed: None,
         };
         const DEEP: u8 = SOIL_DEPTH as u8;
         // Those of every world.
@@ -281,23 +402,47 @@ impl Surfaces {
         for b in registry.all() {
             list.push(ground(b.top, b.sub, b.sub_depth, b.trees.share > 0));
         }
-        // A bed or a beach is the ground of a canyon's floor where that is the same
-        // block as deep: one block, one number.
-        let loose = |list: &mut Vec<Surface>, block, depth| {
-            let surface = ground(block, block, depth, false);
-            let at = list.iter().position(|s| *s == surface).unwrap_or_else(|| {
-                list.push(surface);
+        // A patch, a bed or a beach is the ground of a canyon's floor where that is the
+        // same block as deep: one block, one number. Trees stand on a patch of a kind of
+        // its own if they stand in its land; under water none does.
+        let loose = |list: &mut Vec<Surface>, block, depth, grows| {
+            let same = |s: &Surface| [s.top, s.sub] == [block; 2] && s.sub_depth == depth;
+            let at = list.iter().position(same).unwrap_or_else(|| {
+                list.push(ground(block, block, depth, grows));
                 list.len() - 1
             });
             SurfaceId(at as u8)
         };
+        let patches: Vec<_> = registry
+            .all()
+            .iter()
+            .map(|b| {
+                let (block, share) = b.patch?;
+                let id = loose(&mut list, block, DEEP, b.trees.share > 0);
+                Some((id, patch_over(share)))
+            })
+            .collect();
         let beds = registry
             .all()
             .iter()
-            .map(|b| loose(&mut list, b.bed, DEEP))
+            .map(|b| loose(&mut list, b.bed, DEEP, false))
             .collect();
-        let beach = loose(&mut list, rules.sand, rules.beach_depth);
-        let cold_beach = loose(&mut list, rules.gravel, rules.beach_depth);
+        let beach = loose(&mut list, rules.sand, rules.beach_depth, false);
+        let cold_beach = loose(&mut list, rules.gravel, rules.beach_depth, false);
+        let from_afar = (0..)
+            .zip(registry.all())
+            .map(|(i, b)| {
+                let own = SurfaceId::COMMON.0 + i;
+                if b.patch.is_none() {
+                    return SurfaceId(own);
+                }
+                list.push(Surface {
+                    mixed: b.patch,
+                    ..list[usize::from(own)]
+                });
+                SurfaceId(list.len() as u8 - 1)
+            })
+            .collect();
         let rock = SurfaceId(list.len() as u8);
         list.push(Surface {
             top: BlockId::AIR,
@@ -306,6 +451,7 @@ impl Surfaces {
             rock: true,
             turf: false,
             grows: false,
+            mixed: None,
         });
         assert!(
             list.len() <= MAX_SURFACES,
@@ -321,6 +467,8 @@ impl Surfaces {
                 .collect(),
             list,
             beds,
+            patches,
+            from_afar,
             beach,
             cold_beach,
             rock,
@@ -381,58 +529,93 @@ impl Surfaces {
             .unwrap_or(0)
     }
 
+    /// What the land `biome` wears at a place whose air is `air`: its own ground, or one
+    /// of its patches.
+    fn of_land(&self, biome: BiomeId, air: impl FnOnce() -> Air) -> SurfaceId {
+        match self.patches[usize::from(biome.0)] {
+            Some((patch, over)) if air().patch > over => patch,
+            _ => self.of_biome(biome),
+        }
+    }
+
+    /// The ground of a land where its patches are not told apart ([`Surface::mixed`]).
+    pub fn from_afar(&self, biome: BiomeId) -> SurfaceId {
+        self.from_afar[usize::from(biome.0)]
+    }
+
     /// **The first rule that holds** (§7.2): a canyon's own floor or bare wall, bed,
-    /// beach, rock, the biome.
+    /// beach, rock, the biome with its patches.
     ///
-    /// The four neighbours' surfaces, the climate and the bend are asked **only where
-    /// a rule comes to them**, for each costs more than all the rules together: the
-    /// neighbours of a dry column that is no canyon's, the climate at a shore or where
-    /// the `biome` is not known, the bend where the biome or a shore's sand hangs on it
-    /// (so that the border between sand and gravel winds as the biomes' do).
+    /// The `biome`, the surfaces of the four columns `beside`, how far `inland` it is and
+    /// the `air` are asked **only where a rule comes to them**, for each costs more than
+    /// all the rules together: the columns beside a dry one that is no canyon's, how far
+    /// inland on a shore, the air where the land has patches and where a shore's sand hangs
+    /// on it (so that the border between sand and gravel winds as the biomes' do).
     pub fn pick(
         &self,
         at: Place,
-        biome: Option<BiomeId>,
+        biome: impl FnOnce() -> BiomeId,
         beside: impl FnOnce() -> [i32; 4],
-        climate: impl FnOnce() -> Climate,
-        bend: impl Fn() -> Bend,
+        inland: impl FnOnce() -> i32,
+        air: impl Fn() -> Air,
     ) -> SurfaceId {
+        self.rules(at, biome, beside, inland, &air)
+            .unwrap_or_else(|biome| self.of_land(biome, air))
+    }
+
+    /// The rules that go before the biome, or the biome whose land the column is.
+    fn rules(
+        &self,
+        at: Place,
+        biome: impl FnOnce() -> BiomeId,
+        beside: impl FnOnce() -> [i32; 4],
+        inland: impl FnOnce() -> i32,
+        air: impl FnOnce() -> Air,
+    ) -> Result<SurfaceId, BiomeId> {
         if let Some(floor) = SurfaceId::of_floor(at.cover) {
-            return floor;
+            return Ok(floor);
         }
         if at.cover == Cover::Bare {
-            return self.rock;
+            return Ok(self.rock);
         }
         let over = at.surface - SEA_LEVEL;
         let on_a_shore = match at.water {
             Some(water) => water == SEA_LEVEL && (1..=self.shallows).contains(&-over),
             None => {
                 if self.is_steep(at.surface, beside()) {
-                    return self.rock;
+                    return Ok(self.rock);
                 }
                 (0..=self.above).contains(&over)
             }
         };
-        let has_beach = |biome: BiomeId| on_a_shore && !self.no_beach[usize::from(biome.0)];
         // The volcano's rule (§7.2, rule 4) comes before the biome's, in step 7.
-        let of_the_land = |biome: BiomeId| match at.water {
-            Some(_) => self.beds[usize::from(biome.0)],
-            None => self.of_biome(biome),
-        };
-        if let Some(biome) = biome.filter(|&b| !has_beach(b)) {
-            return of_the_land(biome);
+        let biome = biome();
+        let is_wet = at.water.is_some();
+        let has_beach = on_a_shore && !self.no_beach[usize::from(biome.0)];
+        if has_beach && (is_wet || inland() < self.inland) {
+            return Ok(if air().t < self.gravel_under * FINE {
+                self.cold_beach
+            } else {
+                self.beach
+            });
         }
-        let climate = climate();
-        let biome = biome.unwrap_or_else(|| self.biomes.pick_asking(&climate, at.surface, &bend));
-        if !has_beach(biome) || (at.water.is_none() && climate.inland >= self.inland) {
-            return of_the_land(biome);
+        if is_wet {
+            return Ok(self.beds[usize::from(biome.0)]);
         }
-        let t = climate.t_at(at.surface.max(SEA_LEVEL)) * SIXTEEN + bend().t;
-        if t < self.gravel_under * SIXTEEN {
-            self.cold_beach
-        } else {
-            self.beach
-        }
+        Err(biome)
+    }
+
+    /// [`pick`](Self::pick) for the columns of a wide far quad that is all the land
+    /// `biome`, on level ground.
+    pub fn pick_from_afar(
+        &self,
+        at: Place,
+        biome: BiomeId,
+        inland: i32,
+        air: impl FnOnce() -> Air,
+    ) -> SurfaceId {
+        self.rules(at, || biome, || [at.surface; 4], || inland, air)
+            .unwrap_or_else(|biome| self.from_afar(biome))
     }
 
     /// Whether a column whose surface lies at `surface` stands
@@ -443,86 +626,118 @@ impl Surfaces {
     }
 }
 
-/// The bend over an area: the points of its lattice, made as they are first
-/// asked and kept. A chunk is 3 x 3 of them.
-pub struct BendView {
-    seed: u64,
+/// The air over an area: the points of its lattice, made as they are first asked and
+/// kept. A chunk is 3 x 3 of them. An accelerator, never a source: a point outside it is
+/// made each time.
+pub struct AirView {
     i0: i32,
     j0: i32,
     n: usize,
-    nodes: Vec<OnceLock<Bend>>,
+    nodes: Vec<(OnceLock<Air>, OnceLock<Bend>)>,
 }
 
-impl BendView {
-    /// Of the columns `[min, max]` (blocks, inclusive) of the maps' seed.
-    pub fn over(seed: u64, min: [i32; 2], max: [i32; 2]) -> Self {
-        let [i0, j0] = min.map(|v| v.div_euclid(BEND_NODE));
-        let [i1, j1] = max.map(|v| v.div_euclid(BEND_NODE) + 1);
+impl AirView {
+    /// Of the columns `[min, max]` (blocks, inclusive).
+    pub fn over(min: [i32; 2], max: [i32; 2]) -> Self {
+        let [i0, j0] = min.map(|v| v.div_euclid(NODE));
+        let [i1, j1] = max.map(|v| v.div_euclid(NODE) + 1);
         let (n, m) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
         Self {
-            seed,
             i0,
             j0,
             n,
-            nodes: std::iter::repeat_with(OnceLock::new).take(n * m).collect(),
+            nodes: std::iter::repeat_with(Default::default)
+                .take(n * m)
+                .collect(),
         }
     }
 
-    /// [`bend_at`] of a column, the points kept where it lies in the area.
-    pub fn at(&self, x: i32, z: i32) -> Bend {
-        mixed(x, z, |i, j| {
-            let (a, b) = ((i - self.i0) as usize, (j - self.j0) as usize);
-            let node = || bend_node(self.seed, i * BEND_NODE, j * BEND_NODE);
-            match self.nodes.get(b.wrapping_mul(self.n).wrapping_add(a)) {
-                Some(kept) if a < self.n => *kept.get_or_init(node),
-                _ => node(),
-            }
+    fn kept(&self, i: i32, j: i32) -> Option<&(OnceLock<Air>, OnceLock<Bend>)> {
+        let (a, b) = (i - self.i0, j - self.j0);
+        if a < 0 || b < 0 || a as usize >= self.n {
+            return None;
+        }
+        self.nodes.get(b as usize * self.n + a as usize)
+    }
+
+    /// The air at the point `(i, j)`, its bend not in it.
+    pub fn still(&self, i: i32, j: i32, make: impl Fn() -> Air) -> Air {
+        self.kept(i, j)
+            .map_or_else(&make, |(air, _)| *air.get_or_init(&make))
+    }
+
+    /// The bend at the point `(i, j)`.
+    pub fn bend(&self, i: i32, j: i32, make: impl Fn() -> Bend) -> Bend {
+        self.kept(i, j)
+            .map_or_else(&make, |(_, bend)| *bend.get_or_init(&make))
+    }
+}
+
+/// The air at a column: `node(i, j)` is that at the lattice's point `(i, j)`.
+pub fn air_between(x: i32, z: i32, node: impl Fn(i32, i32) -> Air) -> Air {
+    Air::of_values(mixed(x, z, |i, j| node(i, j).values()))
+}
+
+/// The bend at a point of the lattice.
+pub fn bend_node(seed: u64, x: i32, z: i32) -> Bend {
+    let octaves = |salt: u64| -> [f64; OCTAVES.len()] {
+        std::array::from_fn(|o| {
+            let wave = OCTAVES[o].0 as f64;
+            let salt = seed + salt + o as u64;
+            gradient_noise(salt, x as f64 / wave, z as f64 / wave)
         })
-    }
-}
-
-/// The bend at a point of its lattice, in sixteenths.
-fn bend_node(seed: u64, x: i32, z: i32) -> Bend {
-    let total: i32 = OCTAVES.iter().map(|o| o.1).sum();
-    let noise = |salt: u64| {
-        let mut sum = 0.0;
-        for (o, &(wave, weight)) in OCTAVES.iter().enumerate() {
-            let (u, v) = (x as f64 / wave as f64, z as f64 / wave as f64);
-            sum += weight as f64 * gradient_noise(seed + salt + o as u64, u, v);
+    };
+    // The mean of the octaves by their weights, rounded to `unit`ths.
+    let mean = |octaves: &[f64; OCTAVES.len()], weights: [i32; OCTAVES.len()], unit: f64| {
+        let (mut sum, mut total) = (0.0, 0);
+        for (v, weight) in octaves.iter().zip(weights) {
+            sum += weight as f64 * v;
+            total += weight;
         }
-        sum / total as f64
+        (sum / total as f64 * unit + 0.5).floor() as i32
     };
-    let sixteenths = |most: i32, v: f64| {
-        let most = most * SIXTEEN;
-        ((v * most as f64 + 0.5).floor() as i32).clamp(-most, most)
+    let weights = OCTAVES.map(|o| o.1);
+    let bend = |octaves: &[f64; OCTAVES.len()], most: i32| {
+        let most = most * 16;
+        mean(octaves, weights, most as f64).clamp(-most, most) * SIXTEENTH
     };
+    let (t, wet) = (octaves(BEND_T_SALT), octaves(BEND_WET_SALT));
     Bend {
-        t: sixteenths(BEND_T, noise(BEND_T_SALT)),
-        wet: sixteenths(BEND_WET, noise(BEND_WET_SALT)),
+        t: bend(&t, BEND_T),
+        wet: bend(&wet, BEND_WET),
+        patch: mean(&t, PATCH, PATCH_UNIT),
     }
 }
 
-/// The bend at a column of the maps' seed: the four points round it, mixed in
-/// integers.
+/// The bend at a column of the maps' seed.
 pub fn bend_at(seed: u64, x: i32, z: i32) -> Bend {
-    mixed(x, z, |i, j| bend_node(seed, i * BEND_NODE, j * BEND_NODE))
+    let [t, wet, patch] = mixed(x, z, |i, j| {
+        let b = bend_node(seed, i * NODE, j * NODE);
+        [b.t, b.wet, b.patch]
+    });
+    Bend { t, wet, patch }
 }
 
-/// The one mix: `node(i, j)` is the bend at lattice point `(i, j)`.
-fn mixed(x: i32, z: i32, node: impl Fn(i32, i32) -> Bend) -> Bend {
-    let n = BEND_NODE;
+/// The one mix: `node(i, j)` is what lies at the lattice's point `(i, j)`; the four round
+/// a column by their share of its cell, which is a whole number of 64ths ([`FINE`]). A
+/// point that has no share in it is not asked.
+fn mixed<const N: usize>(x: i32, z: i32, node: impl Fn(i32, i32) -> [i32; N]) -> [i32; N] {
+    let n = NODE;
     let (i, j) = (x.div_euclid(n), z.div_euclid(n));
     let (u, v) = (x - i * n, z - j * n);
-    let p = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| node(i + a, j + b));
-    let mix = |f: fn(&Bend) -> i32| {
-        let s = (n - u) * (n - v) * f(&p[0])
-            + u * (n - v) * f(&p[1])
-            + (n - u) * v * f(&p[2])
-            + u * v * f(&p[3]);
-        (s + n * n / 2).div_euclid(n * n)
-    };
-    Bend {
-        t: mix(|b| b.t),
-        wet: mix(|b| b.wet),
+    let mut sum = [n * n / 2; N];
+    for (a, b, weight) in [
+        (0, 0, (n - u) * (n - v)),
+        (1, 0, u * (n - v)),
+        (0, 1, (n - u) * v),
+        (1, 1, u * v),
+    ] {
+        if weight > 0 {
+            let point = node(i + a, j + b);
+            for (sum, v) in sum.iter_mut().zip(point) {
+                *sum += weight * v;
+            }
+        }
     }
+    sum.map(|sum| sum.div_euclid(n * n))
 }

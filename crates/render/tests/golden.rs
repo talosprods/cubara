@@ -9987,17 +9987,74 @@ fn materials_of(gen: &cubara_world::WorldGen) -> cubara_render::aggregate::Mater
     let Some(surfaces) = gen.surfaces() else {
         return far_materials();
     };
-    let registry = real_registry();
-    let texture = |id, face| registry.texture_for_face(id, face).unwrap_or("");
     let own = surfaces.own().map(|(id, ground)| {
-        let textures = [
-            texture(ground.top, cubara_voxel::Face::PosY),
-            texture(ground.top, cubara_voxel::Face::PosX),
-            texture(ground.sub, cubara_voxel::Face::PosX),
-        ];
-        (id.0, textures)
+        let blocks = cubara_render::far::GroundBlocks {
+            top: ground.top,
+            sub: ground.sub,
+            patches: ground.mixed,
+        };
+        (id.0, blocks)
     });
-    cubara_render::far::with_grounds(far_materials(), own, &Default::default())
+    cubara_render::far::with_grounds(far_materials(), own, &real_registry(), &Default::default())
+}
+
+/// **`ten_grounds`** (`docs/BIOMES.md` §7.1): a plot of each land beside the others, by
+/// name from the left at the back, as the files and the table of grounds have it. A ditch
+/// round each shows what lies under its top, and the patches of a land lie over their
+/// share of its plot. Red when a ground gets another block or depth, or a block another
+/// picture.
+#[test]
+fn ten_grounds() {
+    use cubara_world::biome::{BiomeId, Surface, Surfaces};
+    use cubara_world::GroundLayer;
+    const TOP: usize = 9;
+    const DITCH: usize = 3;
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let table = Surfaces::load(&assets, &real_registry()).expect("the grounds");
+    let stone = real_blocks().stone;
+    let block = |land: Surface, [x, y, z]: [usize; 3]| {
+        let is_ditch = x < DITCH || z >= Chunk::SIZE - DITCH;
+        if y > TOP || (is_ditch && y > TOP - 7) {
+            return BlockId::AIR;
+        }
+        let wide = Chunk::SIZE - DITCH;
+        let ground = match land.mixed {
+            Some((patch, share)) if (x.max(DITCH) - DITCH) * 1000 < share as usize * wide => {
+                Surface {
+                    top: patch,
+                    sub: patch,
+                    ..land
+                }
+            }
+            _ => land,
+        };
+        match ground.layer((TOP - y) as i32) {
+            GroundLayer::Surface => ground.top,
+            GroundLayer::Soil => ground.sub,
+            GroundLayer::Stone => stone,
+        }
+    };
+    let chunks: Vec<_> = (0..10u8)
+        .map(|k| {
+            let land = table.get(table.from_afar(BiomeId(k)));
+            let at = ChunkCoord::new(i32::from(k % 5), 0, i32::from(k / 5));
+            (at, Chunk::from_fn(|x, y, z| block(land, [x, y, z])))
+        })
+        .collect();
+    let shot = Shot {
+        width: 1280,
+        height: 600,
+        camera: Some((
+            glam::DVec3::new(41.0, 36.0, 50.0),
+            glam::Vec3::new(0.0, -1.0, -1.0),
+        )),
+        ..Shot::default()
+    };
+    let frame = {
+        let _gpu = gpu_lifecycle::lock();
+        headless::render_chunks(&chunks, shot)
+    };
+    assert_frame_golden("ten_grounds", frame);
 }
 
 /// **`beach`**: from just over the sand of a warm coast found by rule, along
@@ -10055,11 +10112,10 @@ fn two_biomes_reach_the_horizon() {
     maps_far_picture("two_biomes_reach_the_horizon", &gen, at, look, 40_000.0);
 }
 
-/// **The far ground is the near ground where they meet** (§10): over a warm
-/// coast and over a mountainside of bare rock, the far quads of 8 blocks
-/// against the voxel cells of 8 over the same columns -- 95 in 100 wear the
-/// same block on top, and the mean colour of all of them is within 3 of 255.
-/// No GPU.
+/// **The far ground is the near ground where they meet** (§10): over a warm coast, over
+/// a mountainside of bare rock, in a cold land with its patches and in a desert, the far
+/// quads of 8 blocks against the voxel cells of 8 over the same columns -- 95 in 100 wear
+/// the same block on top, and the mean colour of all of them is within 3 of 255. No GPU.
 #[test]
 fn the_far_ground_is_the_near_ground_at_the_join() {
     use cubara_world::far::{generate, FaceDir, PatchKey};
@@ -10070,6 +10126,15 @@ fn the_far_ground_is_the_near_ground_at_the_join() {
     let table = gen.surfaces().expect("biomes").clone();
     let beach = cubara_world::places::beach(&gen).expect("a warm beach").0;
     let flank = cubara_world::places::bare_flank(&gen).expect("bare rock");
+    // A cold land with its patches, and a dry one.
+    let cold = cubara_world::places::in_land(&gen, |b| {
+        table
+            .get(table.from_afar(b))
+            .mixed
+            .is_some_and(|m| m.1 < 500)
+    });
+    let dry =
+        cubara_world::places::in_land(&gen, |b| table.get(table.of_biome(b)).top == table.sand());
     let stone = |id: BlockId| id == blocks.stone || blocks.rock.contains(&id);
     let colour = |id: BlockId| {
         let texture = registry
@@ -10086,12 +10151,19 @@ fn the_far_ground_is_the_near_ground_at_the_join() {
             }
     };
     let mut wore = std::collections::BTreeSet::new();
-    for (name, eye) in [("beach", beach), ("flank", flank)] {
-        let key = PatchKey::new(
-            3,
-            (eye.at[0] as i32).div_euclid(256),
-            (eye.at[2] as i32).div_euclid(256),
-        );
+    // The ground so far ahead of an eye.
+    let ahead = |eye: cubara_world::places::Eye, by: f64| {
+        let [x, z] = [eye.look[0], eye.look[2]].map(f64::from);
+        let by = by / x.hypot(z);
+        [eye.at[0] + by * x, eye.at[2] + by * z].map(|v| v as i32)
+    };
+    for (name, [x, z]) in [
+        ("beach", ahead(beach, 0.0)),
+        ("flank", ahead(flank, 450.0)),
+        ("tundra", cold.expect("a cold plain")),
+        ("desert", dry.expect("a desert")),
+    ] {
+        let key = PatchKey::new(3, x.div_euclid(256), z.div_euclid(256));
         let [ox, oz] = key.origin().map(|v| v as i32);
         let far = generate(&gen, key);
         let mut far_cells = vec![None; 32 * 32];
@@ -10166,5 +10238,5 @@ fn the_far_ground_is_the_near_ground_at_the_join() {
             assert!((far[c] - near[c]).abs() <= 3.0, "{name}: {far:?} {near:?}");
         }
     }
-    assert!(wore.len() >= 3, "only {wore:?} was seen");
+    assert!(wore.len() >= 5, "only {wore:?} was seen");
 }

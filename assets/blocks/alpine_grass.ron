@@ -1,0 +1,11 @@
+Material(
+    name:   "cubara:alpine_grass",
+    solid:  true,
+    faces:  Sided(top: "alpine_grass_top", side: "alpine_grass_side", bottom: "soil"),
+    shapes: [Full],
+    // As grass does: the turf does not survive being dug.
+    drops:  Item((item: "cubara:soil", count: 1)),
+    // Ticks of work at speed 1: 0.75 s bare-handed (docs/BIOMES.md 7.4).
+    hardness: Some(45),
+    tool: Some(Shovel),
+)

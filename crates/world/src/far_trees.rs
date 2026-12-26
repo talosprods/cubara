@@ -137,7 +137,7 @@ mod tests {
             oak: Some(Oak {
                 log: BlockId(10),
                 leaves: BlockId(11),
-                grows_on: BlockId(1),
+                grows_on: BlockId(1).into(),
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 12,

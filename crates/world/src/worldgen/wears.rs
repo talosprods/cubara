@@ -1,6 +1,6 @@
-//! **What a column wears**, asked of the generator (`docs/BIOMES.md` §7.3): the
-//! climate and the bend of a job's area, and the one answer for a block, a
-//! coarse cell, a far quad and a tree.
+//! **What a column wears**, asked of the generator (`docs/BIOMES.md` §7.3): the air
+//! over a job's area, and the one answer for a block, a coarse cell, a far quad and a
+//! tree.
 //!
 //! The rules themselves are pure and stand in [`biome`](super::biome)
 //! ([`Surfaces::pick`](super::biome::Surfaces::pick)); this is where their
@@ -10,23 +10,26 @@ use std::sync::Arc;
 
 use cubara_voxel::Chunk;
 
-use super::biome::{bend_at, Bend, BendView, BiomeId, Place, Surface, SurfaceId, Surfaces};
-use super::climate::{Climate, ClimateRow, ClimateView, LATTICE};
+use super::biome::{
+    air_between, bend_at, bend_node, Air, AirView, BiomeId, Biomes, Place, Surface, SurfaceId,
+    Surfaces, NODE,
+};
+use super::climate::{ClimateRow, ClimateView};
 use super::{
     ChunkCells, Column, Ground, GroundLayer, WorldGen, GROUND_DIRECTIONS, PICKED_GROUND, SOIL_DEPTH,
 };
 
-/// The widest area a job keeps the points of its bend for, blocks a side
+/// The widest area a job keeps the points of its air for, blocks a side
 /// (chosen: the nodes' and the finer far patches' areas; beyond it the columns
 /// asked lie too far apart to share a point).
-const BEND_KEPT_SIDE: i32 = 1_024;
+const AIR_KEPT_SIDE: i32 = 1_024;
 
 /// What a job's area knows of the climate, taken once: an accelerator, never a
 /// source. A column outside it is answered as one asked alone.
 #[derive(Clone, Default)]
 pub(crate) struct Skies {
     climate: Option<Arc<ClimateView>>,
-    bend: Option<Arc<BendView>>,
+    air: Option<Arc<AirView>>,
 }
 
 impl std::fmt::Debug for Skies {
@@ -34,9 +37,9 @@ impl std::fmt::Debug for Skies {
         let held = |some: bool| if some { "held" } else { "none" };
         write!(
             f,
-            "Skies(climate {}, bend {})",
+            "Skies(climate {}, air {})",
             held(self.climate.is_some()),
-            held(self.bend.is_some())
+            held(self.air.is_some())
         )
     }
 }
@@ -44,11 +47,13 @@ impl std::fmt::Debug for Skies {
 /// What a wide far quad asks **once**, at its middle, for all of its columns
 /// (`docs/BIOMES.md` §10): no border of two biomes shows inside a quad.
 pub(super) struct QuadSky<'a> {
-    gen: &'a WorldGen,
     surfaces: &'a Surfaces,
-    middle: [i32; 2],
-    climate: Climate,
     biome: BiomeId,
+    inland: i32,
+    /// The air at its middle, and where that is: the bend in it is asked only on a shore.
+    still: Air,
+    middle: [i32; 2],
+    seed: u64,
 }
 
 impl QuadSky<'_> {
@@ -56,10 +61,9 @@ impl QuadSky<'_> {
     /// a share of the whole quad ([`WorldGen::bare_rock`]).
     pub(super) fn wears(&self, at: Place) -> SurfaceId {
         let [x, z] = self.middle;
-        let level = || [at.surface; 4];
-        let bend = || self.gen.bend_here(x, z);
+        let air = || self.still.bent(bend_at(self.seed, x, z));
         self.surfaces
-            .pick(at, Some(self.biome), level, || self.climate, bend)
+            .pick_from_afar(at, self.biome, self.inland, air)
     }
 }
 
@@ -99,35 +103,28 @@ impl WorldGen {
             return Skies::default();
         }
         let [x, z] = [0, 1].map(|a| min[a] + (max[a] - min[a]) / 2);
+        let narrow = (0..2).all(|a| max[a] - min[a] <= AIR_KEPT_SIDE);
         Skies {
             climate: Some(self.maps.climate_square(x, z)),
-            bend: self.bend_over(min, max),
+            air: narrow.then(|| Arc::new(AirView::over(min, max))),
         }
     }
 
-    /// The skies of a far patch of quads `q` wide: **one view of its own** (§10,
-    /// [`ClimateView::of_quads`]).
+    /// The skies of a far patch of quads `q` wide, wider than [`PICKED_GROUND`]: **one
+    /// view of its own** (§10, [`ClimateView::of_quads`]), and no air kept, for each quad
+    /// asks at one point.
     pub(crate) fn skies_of_patch(&self, q: i32, min: [i32; 2], max: [i32; 2]) -> Skies {
         if self.surfaces.is_none() {
             return Skies::default();
         }
         Skies {
             climate: Some(Arc::new(ClimateView::of_quads(&self.maps, min, max, q))),
-            bend: self.bend_over(min, max),
+            air: None,
         }
     }
 
-    fn bend_over(&self, min: [i32; 2], max: [i32; 2]) -> Option<Arc<BendView>> {
-        let narrow = (0..2).all(|a| max[a] - min[a] <= BEND_KEPT_SIDE);
-        narrow.then(|| Arc::new(BendView::over(self.maps.seed(), min, max)))
-    }
-
-    /// The climate at a column, from the job's view where it covers it.
-    pub(crate) fn climate_here(&self, x: i32, z: i32) -> Climate {
-        self.climate_row(x, z).at(x)
-    }
-
-    /// The climate along the row `z` of the lattice cell column `(x, z)` lies in.
+    /// The climate along the row `z` of the lattice cell column `(x, z)` lies in, from the
+    /// job's view where it covers it.
     fn climate_row(&self, x: i32, z: i32) -> ClimateRow {
         match &self.skies.climate {
             Some(view) if view.covers(x, z) => view.row(x, z),
@@ -135,11 +132,49 @@ impl WorldGen {
         }
     }
 
-    fn bend_here(&self, x: i32, z: i32) -> Bend {
-        match &self.skies.bend {
-            Some(view) => view.at(x, z),
-            None => bend_at(self.maps.seed(), x, z),
+    /// The air over a column whose land without canyons is `plane` high (1/256 block above
+    /// the sea), its bend not in it: a canyon's floor is of the land it is cut into, as a
+    /// river's bed is.
+    fn still_air(&self, x: i32, z: i32, plane: i32) -> Air {
+        let row = self.climate_row(x, z);
+        let land = plane + self.maps.canyon_lift(x, z);
+        Air::over(row.fine(x), row.lapse, land)
+    }
+
+    /// The air at the point `(i, j)` of its lattice, the bend not in it.
+    fn still_node(&self, i: i32, j: i32) -> Air {
+        let make = || {
+            let [x, z] = [i * NODE, j * NODE];
+            self.still_air(x, z, self.plane_before_rivers(x, z))
+        };
+        match &self.skies.air {
+            Some(view) => view.still(i, j, make),
+            None => make(),
         }
+    }
+
+    /// The air at the point `(i, j)` of its lattice.
+    fn air_node(&self, i: i32, j: i32) -> Air {
+        let make = || bend_node(self.maps.seed(), i * NODE, j * NODE);
+        let bend = match &self.skies.air {
+            Some(view) => view.bend(i, j, make),
+            None => make(),
+        };
+        self.still_node(i, j).bent(bend)
+    }
+
+    /// The air over a column.
+    pub(crate) fn air_at(&self, x: i32, z: i32) -> Air {
+        air_between(x, z, |i, j| self.air_node(i, j))
+    }
+
+    /// The biome of a column. The bend costs more than all the rest together, and is asked
+    /// only where it can matter.
+    fn biome_here(&self, biomes: &Biomes, x: i32, z: i32) -> BiomeId {
+        let still = air_between(x, z, |i, j| self.still_node(i, j));
+        biomes
+            .certain(&Air::whatever_the_bend([still; 2]))
+            .unwrap_or_else(|| biomes.pick(&self.air_at(x, z)))
     }
 
     /// The table of grounds, in a world with biomes.
@@ -147,13 +182,10 @@ impl WorldGen {
         self.surfaces.as_ref()
     }
 
-    /// The biome of a column, or `None` in a world without them: by the ground
-    /// this generator has there (a far patch's own for a far quad).
+    /// The biome of a column, or `None` in a world without them.
     pub fn biome_at(&self, x: i32, z: i32) -> Option<BiomeId> {
-        let biomes = self.surfaces.as_ref()?.biomes();
-        let climate = self.climate_here(x, z);
-        let surface = self.surface_height(x, z);
-        Some(biomes.pick_asking(&climate, surface, || self.bend_here(x, z)))
+        let surfaces = self.surfaces.as_ref()?;
+        Some(self.biome_here(surfaces.biomes(), x, z))
     }
 
     /// **What the column `(x, z)` wears** (§7.3): the one answer for a block, a
@@ -179,8 +211,9 @@ impl WorldGen {
         let Some(surfaces) = &self.surfaces else {
             return SurfaceId::of_cover(at.cover);
         };
-        let climate = || self.climate_here(x, z);
-        surfaces.pick(at, None, beside, climate, || self.bend_here(x, z))
+        let biome = || self.biome_here(surfaces.biomes(), x, z);
+        let inland = || self.climate_row(x, z).at(x).inland;
+        surfaces.pick(at, biome, beside, inland, || self.air_at(x, z))
     }
 
     /// The surface of a column, out of what the job remembers
@@ -197,20 +230,27 @@ impl WorldGen {
         GROUND_DIRECTIONS.map(|[dx, dz]| self.surface_known(x + dx, z + dz))
     }
 
-    /// **The sky of the wide far quad** over the `w` x `w` columns from `(x0, z0)`,
-    /// its ground some `y` high; `None` for a quad of up to [`PICKED_GROUND`] blocks,
-    /// whose columns are asked one by one, and in a world without biomes.
-    pub(super) fn sky_of_quad(&self, [x0, z0]: [i32; 2], w: i32, y: i32) -> Option<QuadSky<'_>> {
+    /// **The sky of the wide far quad** over the `w` x `w` columns from `(x0, z0)`; `None`
+    /// for a quad of up to [`PICKED_GROUND`] blocks, whose columns are asked one by one,
+    /// and in a world without biomes.
+    pub(super) fn sky_of_quad(&self, [x0, z0]: [i32; 2], w: i32) -> Option<QuadSky<'_>> {
         let surfaces = self.surfaces.as_deref().filter(|_| w > PICKED_GROUND)?;
-        let [x, z] = [x0 + w / 2, z0 + w / 2];
-        let climate = self.climate_here(x, z);
-        let bend = || self.bend_here(x, z);
+        let middle @ [x, z] = [x0 + w / 2, z0 + w / 2];
+        let seed = self.maps.seed();
+        let still = self.still_air(x, z, self.plane_at(x, z).0);
+        let certain = surfaces
+            .biomes()
+            .certain(&Air::whatever_the_bend([still; 2]));
         Some(QuadSky {
-            biome: surfaces.biomes().pick_asking(&climate, y, bend),
+            biome: certain.unwrap_or_else(|| {
+                let air = still.bent(bend_at(seed, x, z));
+                surfaces.biomes().pick(&air)
+            }),
+            inland: self.climate_row(x, z).at(x).inland,
             surfaces,
-            climate,
-            gen: self,
-            middle: [x, z],
+            still,
+            middle,
+            seed,
         })
     }
 
@@ -230,37 +270,23 @@ impl WorldGen {
     }
 
     /// **A chunk asks once** (§6.3): the one biome of every column of the square of
-    /// `w` blocks whose lowest column is `(x0, z0)` and whose ground stands between
-    /// `lo` and `hi`, or `None` where a border may run through it. The climate is
-    /// bilinear inside its cell of 256 blocks, which a chunk on its lattice does not
-    /// leave: its extremes are at the square's four corners.
-    pub(crate) fn biome_of_square(
-        &self,
-        [x0, z0]: [i32; 2],
-        w: i32,
-        lo: i32,
-        hi: i32,
-    ) -> Option<BiomeId> {
-        let surfaces = self.surfaces.as_ref()?;
-        let [x1, z1] = [x0, z0].map(|v| v + w - 1);
-        let is_split = |a: i32, b: i32| a.div_euclid(LATTICE) != b.div_euclid(LATTICE);
-        if is_split(x0, x1) || is_split(z0, z1) {
-            return None;
-        }
-        let (near, far) = (self.climate_row(x0, z0), self.climate_row(x0, z1));
-        let corners = [near.at(x0), near.at(x1), far.at(x0), far.at(x1)];
-        let bound = |of: fn(i32, i32) -> i32| {
-            let mut c = corners[0];
-            for o in &corners[1..] {
-                c.t_sl = of(c.t_sl, o.t_sl);
-                c.amp = of(c.amp, o.amp);
-                c.wet = of(c.wet, o.wet);
-            }
-            c
+    /// `w` blocks whose lowest column is `(x0, z0)`, or `None` where a border may run
+    /// through it. The air over a column is mixed out of the four points round it: what
+    /// the square's points hold for, every column of it does. They are asked without their
+    /// bend first, which settles most of the world.
+    pub(crate) fn biome_of_square(&self, [x0, z0]: [i32; 2], w: i32) -> Option<BiomeId> {
+        let biomes = self.surfaces.as_ref()?.biomes();
+        let [i0, j0] = [x0, z0].map(|v| v.div_euclid(NODE));
+        let [i1, j1] = [x0, z0].map(|v| (v + w - 1).div_euclid(NODE) + 1);
+        let within = |node: &dyn Fn(i32, i32) -> Air| {
+            let points = (j0..=j1).flat_map(|j| (i0..=i1).map(move |i| (i, j)));
+            let all = [node(i0, j0); 2];
+            points.fold(all, |all, (i, j)| Air::bounds(all, node(i, j)))
         };
-        surfaces
-            .biomes()
-            .certain(&bound(i32::min), &bound(i32::max), lo, hi)
+        let still = within(&|i, j| self.still_node(i, j));
+        biomes
+            .certain(&Air::whatever_the_bend(still))
+            .or_else(|| biomes.certain(&within(&|i, j| self.air_node(i, j))))
     }
 
     /// The table's row of `wears`, but for the grounds every world has: what those
@@ -302,7 +328,7 @@ impl ChunkCells {
     /// [`surface_at`](WorldGen::surface_at) of every column whose loose ground lies in
     /// the chunk, [`SurfaceId::PLAIN`] for the others, which show none of it.
     ///
-    /// The biome is asked once for the chunk where no border of two can lie in it, and
+    /// The biome is asked once for the chunk where no border of two lies in it, and
     /// a column outside it only where a dry column stands beside it.
     pub(super) fn wears(&self) -> [SurfaceId; Chunk::SIZE * Chunk::SIZE] {
         const SIZE: usize = Chunk::SIZE;
@@ -314,28 +340,21 @@ impl ChunkCells {
         let size = SIZE as i32;
         let shown = y0..y0 + size + self.gen.deepest_loose();
         let mut out = [SurfaceId::PLAIN; SIZE * SIZE];
-        let heights = (0..SIZE * SIZE).map(|i| own(i).surface);
-        let heights = heights.filter(|y| shown.contains(y));
-        let (Some(lo), Some(hi)) = (heights.clone().min(), heights.max()) else {
+        if !(0..SIZE * SIZE).any(|i| shown.contains(&own(i).surface)) {
             return out;
-        };
-        let once = self.gen.biome_of_square([x0, z0], size, lo, hi);
+        }
+        let once = self.gen.biome_of_square([x0, z0], size);
         for (row, z) in out.as_chunks_mut::<SIZE>().0.iter_mut().zip(z0..) {
-            let climate = self.gen.climate_row(x0, z);
             for (wears, x) in row.iter_mut().zip(x0..) {
                 let column = self.column(x, z);
                 if !shown.contains(&column.surface) {
                     continue;
                 }
-                let bend = || self.gen.bend_here(x, z);
-                let biome = once.unwrap_or_else(|| {
-                    surfaces
-                        .biomes()
-                        .pick(&climate.at(x), column.surface, bend())
-                });
+                let air = || self.gen.air_at(x, z);
+                let biome = || once.unwrap_or_else(|| surfaces.biomes().pick(&air()));
                 let beside = || GROUND_DIRECTIONS.map(|[dx, dz]| self.surface(x + dx, z + dz));
-                let climate = || climate.at(x);
-                *wears = surfaces.pick(Place::from(&column), Some(biome), beside, climate, bend);
+                let inland = || self.gen.climate_row(x, z).at(x).inland;
+                *wears = surfaces.pick(Place::from(&column), biome, beside, inland, air);
             }
         }
         out

@@ -65,7 +65,7 @@ Structure(
             ),
         ],
     ),
-    grows_on: "cubara:grass",
+    grows_on: ["cubara:grass"],
     density:  12,
     // The furthest leaf of the widest crown is 8 leaves from the trunk.
     leaf_reach: 9,

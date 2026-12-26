@@ -9,7 +9,7 @@ use cubara_voxel::biome::{
 };
 use cubara_voxel::{BlockRegistry, Chunk, StructureRegistry};
 
-use super::biome::{Bend, BiomeId, Place, Surface, SurfaceId, Surfaces};
+use super::biome::{patch_over, Air, Bend, BiomeId, Place, Surface, SurfaceId, Surfaces};
 use super::climate::{Climate, LAPSE};
 use super::{
     places, Cover, GroundLayer, TerrainBlocks, WorldGen, PICKED_GROUND, SEA_LEVEL, SOIL_DEPTH,
@@ -69,8 +69,8 @@ fn rules_come_before_biomes() {
             cover: Cover::Land,
         };
         let beside = || [surface, surface, beside, surface];
-        let climate = || *climate;
-        surfaces.get(surfaces.pick(at, Some(biome), beside, climate, Bend::default))
+        let air = || Air::at_height(climate, surface);
+        surfaces.get(surfaces.pick(at, || biome, beside, || climate.inland, air))
     };
     let top = |biome, climate: &Climate, surface, water, beside| {
         pick(biome, climate, surface, water, beside).top
@@ -119,84 +119,130 @@ fn rules_come_before_biomes() {
     assert_eq!(top(grassland, &mild, 40, None, 40), grass);
 }
 
-/// **A rule is asked only where it can hold** (§11): the four columns beside, the
-/// climate and the bend cost more than all the rules together, and most columns come
-/// to none of the rules that want them.
+/// **A rule is asked only where it can hold** (§11): the biome, the four columns beside,
+/// how far inland and the air cost more than all the rules together, and most columns
+/// come to none of the rules that want them.
 #[test]
 fn a_rule_is_asked_only_where_it_can_hold() {
     let registry = blocks();
     let surfaces = surfaces();
     let grassland = biome(&registry, "cubara:grassland");
-    let asked = |surface: i32, water, cover, biome, inland| {
-        let asked = [0; 3].map(std::cell::Cell::new);
+    let tundra = biome(&registry, "cubara:tundra");
+    let asked = |surface: i32, water, cover, step: i32, biome, inland| {
+        let asked = [0; 4].map(std::cell::Cell::new);
         let ask = |k: usize| asked[k].set(asked[k].get() + 1);
         let at = Place {
             surface,
             water,
             cover,
         };
-        let beside = || {
-            ask(0);
-            [surface; 4]
-        };
-        let here = || {
-            ask(1);
-            climate(1200, 380, inland)
-        };
-        let bend = || {
-            ask(2);
-            Bend::default()
-        };
-        surfaces.pick(at, biome, beside, here, bend);
+        surfaces.pick(
+            at,
+            || {
+                ask(0);
+                biome
+            },
+            || {
+                ask(1);
+                [surface + step; 4]
+            },
+            || {
+                ask(2);
+                inland
+            },
+            || {
+                ask(3);
+                Air::at_height(&climate(1200, 380, inland), surface)
+            },
+        );
         asked.map(|asks| asks.get())
     };
     let (hill, sea) = (SEA_LEVEL + 40, Some(SEA_LEVEL));
-    let known = Some(grassland);
+    let (land, far) = (Cover::Land, 9_000);
+    #[rustfmt::skip]
     let cases = [
-        (
-            "a canyon's sand",
-            asked(hill, None, Cover::Sand, None, 0),
-            [0, 0, 0],
-        ),
-        (
-            "a canyon's wall",
-            asked(hill, None, Cover::Bare, None, 0),
-            [0, 0, 0],
-        ),
-        (
-            "a deep bed",
-            asked(SEA_LEVEL - 9, sea, Cover::Land, known, 0),
-            [0, 0, 0],
-        ),
-        (
-            "the shallows",
-            asked(SEA_LEVEL - 2, sea, Cover::Land, known, 0),
-            [0, 1, 1],
-        ),
-        (
-            "a hill",
-            asked(hill, None, Cover::Land, known, 0),
-            [1, 0, 0],
-        ),
-        (
-            "a beach",
-            asked(SEA_LEVEL, None, Cover::Land, known, 0),
-            [1, 1, 1],
-        ),
-        (
-            "low land",
-            asked(SEA_LEVEL, None, Cover::Land, known, 9_000),
-            [1, 1, 0],
-        ),
-        (
-            "a lone hill",
-            asked(hill, None, Cover::Land, None, 0),
-            [1, 1, 0],
-        ),
+        ("a canyon's sand", asked(hill, None, Cover::Sand, 0, grassland, 0), [0, 0, 0, 0]),
+        ("a canyon's wall", asked(hill, None, Cover::Bare, 0, grassland, 0), [0, 0, 0, 0]),
+        ("a deep bed", asked(SEA_LEVEL - 9, sea, land, 0, grassland, 0), [1, 0, 0, 0]),
+        ("the shallows", asked(SEA_LEVEL - 2, sea, land, 0, grassland, 0), [1, 0, 0, 1]),
+        ("a cliff", asked(hill, None, land, 5, grassland, 0), [0, 1, 0, 0]),
+        ("a hill", asked(hill, None, land, 0, grassland, 0), [1, 1, 0, 0]),
+        ("a hill of a land with patches", asked(hill, None, land, 0, tundra, 0), [1, 1, 0, 1]),
+        ("a beach", asked(SEA_LEVEL, None, land, 0, grassland, 0), [1, 1, 1, 1]),
+        ("low land", asked(SEA_LEVEL, None, land, 0, grassland, far), [1, 1, 1, 0]),
     ];
     for (what, asks, want) in cases {
-        assert_eq!(asks, want, "{what} asked its neighbours, climate and bend");
+        assert_eq!(
+            asks, want,
+            "{what} asked its biome, neighbours, sea and air"
+        );
     }
+}
+
+/// **A land's patches lie where the air's patch value is over the line of their share**
+/// (§7.1), on dry ground: another ground, three deep. A land without them has none, a
+/// rule that goes before the biome goes before them, and a wide far quad wears neither
+/// but the mean of both.
+#[test]
+fn a_land_wears_its_patches() {
+    let registry = blocks();
+    let id = |name: &str| registry.id_of(name).expect("a block");
+    let surfaces = surfaces();
+    let of = |name: &str, patch: i32, surface: i32, water| {
+        let at = Place {
+            surface,
+            water,
+            cover: Cover::Land,
+        };
+        let land = biome(&registry, name);
+        let bend = Bend {
+            t: 0,
+            wet: 0,
+            patch,
+        };
+        let air = || Air::at_height(&climate(1200, 380, 0), surface).bent(bend);
+        let near = surfaces.pick(at, || land, || [surface; 4], || 0, air);
+        let far = surfaces.pick_from_afar(at, land, 0, air);
+        [near, far].map(|id| surfaces.get(id))
+    };
+    let hill = SEA_LEVEL + 40;
+    for (land, top, sub, patch, share) in [
+        (
+            "cubara:tundra",
+            "cubara:tundra_lichen",
+            "cubara:soil",
+            "cubara:gravel",
+            250,
+        ),
+        (
+            "cubara:swamp",
+            "cubara:grass",
+            "cubara:mud",
+            "cubara:mud",
+            500,
+        ),
+    ] {
+        let line = patch_over(share);
+        let [bare, far] = of(land, line, hill, None);
+        assert_eq!([bare.top, bare.sub], [id(top), id(sub)], "{land}");
+        assert_eq!(far.mixed, Some((id(patch), share)), "{land}");
+        assert_eq!(Surface { mixed: None, ..far }, bare, "{land}");
+        let [patched, far] = of(land, line + 1, hill, None);
+        assert_eq!([patched.top, patched.sub], [id(patch); 2], "{land}");
+        assert_eq!(patched.sub_depth, 3, "{land}");
+        assert_eq!(far.mixed, Some((id(patch), share)), "{land}");
+        // Under water the land's bed, patch or no patch.
+        let wet = of(land, line + 1, hill, Some(hill + 9));
+        assert_eq!(wet[0], wet[1], "{land}");
+        assert_eq!(wet[0], of(land, line, hill, Some(hill + 9))[0], "{land}");
+    }
+    let [near, far] = of("cubara:steppe", 9_999, hill, None);
+    assert_eq!((near.top, near), (id("cubara:dry_grass"), far));
+    // A beach goes before the land.
+    assert_eq!(
+        of("cubara:tundra", 9_999, SEA_LEVEL, None)[0].top,
+        id("cubara:sand")
+    );
 }
 
 /// **A canyon's own floor is the same in every land** (`docs/PHASE3_ARCHITECTURE.md`
@@ -227,9 +273,9 @@ fn a_canyons_floor_is_its_own_in_every_land() {
         {
             let water = wet.then_some(SEA_LEVEL + 42);
             let at = place(cover, water);
-            let mild = || climate(1200, 380, 100);
+            let mild = || Air::at_height(&climate(1200, 380, 100), at.surface);
             let beside = || [at.surface + step; 4];
-            let wears = surfaces.pick(at, Some(BiomeId(biome)), beside, mild, Bend::default);
+            let wears = surfaces.pick(at, || BiomeId(biome), beside, || 100, mild);
             match (own, cover) {
                 (Some(own), _) => assert_eq!(wears, own, "{at:?} in {biome}"),
                 (None, Cover::Bare) => assert!(surfaces.get(wears).rock, "{at:?}"),
@@ -431,75 +477,158 @@ fn covered(faces: &[far::Face]) -> Vec<far::Face> {
     out
 }
 
-/// **A chunk that asks once is right** (§6.3): where the four corners and the
-/// bend's bounds say one biome, every column of the chunk has it.
+/// Places on the borders of two biomes, to the column, at least 2 km from each other: along
+/// rows 3 km apart through the middle of the world.
+fn borders(gen: &WorldGen, n: usize) -> Vec<[i32; 2]> {
+    let mut out: Vec<[i32; 2]> = Vec::new();
+    for z in (0..).map(|k| (k + 1) / 2 * (k % 2 * 2 - 1) * 3_000) {
+        let at = |x: i32| gen.biome_at(x, z);
+        let mut last = at(-60_000);
+        for x in (-59_744..60_000).step_by(256) {
+            let here = at(x);
+            if here == std::mem::replace(&mut last, here) {
+                continue;
+            }
+            let (mut west, mut east) = (x - 256, x);
+            while east - west > 1 {
+                let mid = west + (east - west) / 2;
+                if at(mid) == here {
+                    east = mid;
+                } else {
+                    west = mid;
+                }
+            }
+            let far = |&[a, b]: &[i32; 2]| (a - east).abs().max((b - z).abs()) >= 2_000;
+            if out.iter().all(far) {
+                out.push([east, z]);
+            }
+            if out.len() == n {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// **A chunk that asks once is right** (§6.3): where the points round it say one biome,
+/// every column of the chunk has it, asked for itself. 4,000 chunks on and beside borders.
 #[test]
 fn a_chunk_that_asks_once_is_right() {
     let gen = WorldGen::new(7).with_biomes(Arc::new(surfaces()));
-    let at_row = |x: i32, z: i32| gen.biome_at(x, z);
-    // Borders along a line of columns, far apart.
-    let at = |x: i32| at_row(x, 0);
-    let mut borders = Vec::new();
-    let mut last = at(0);
-    let mut x = 0;
-    while borders.len() < 12 && x < 1_000_000 {
-        x += 256;
-        let here = at(x);
-        if here != last {
-            borders.push(x - 128);
-            x += 4_096;
-            last = at(x);
-        } else {
-            last = here;
-        }
-    }
-    assert!(borders.len() >= 4, "{} borders", borders.len());
+    let grounds = Arc::clone(gen.surfaces().expect("biomes"));
     let (mut once, mut per_column, mut mixed) = (0, 0, 0);
-    // Along each border, row after row: the chunks right at it, where only
-    // the bend says which side a column is on.
-    for &border in borders.iter().take(8) {
-        for (row, c) in (0..24).flat_map(|row| (-3..=3).map(move |c| (row, c))) {
-            let z0 = (row - 12) * 48;
-            // Where the biome changes along this row, to the column.
-            let (mut west, mut east) = (border - 384, border + 384);
-            let first = at_row(west, z0);
-            while east - west > 1 {
-                let mid = west + (east - west) / 2;
-                if at_row(mid, z0) == first {
-                    west = mid;
-                } else {
-                    east = mid;
-                }
-            }
-            let x0 = (east + c * 16).div_euclid(16) * 16;
-            let tile = gen.tiled([x0, z0], [x0 + 15, z0 + 15]);
-            let columns = (0..256).map(|i| (x0 + i % 16, z0 + i / 16));
-            let heights: Vec<i32> = columns
-                .clone()
-                .map(|(x, z)| tile.surface_height(x, z))
-                .collect();
-            let lo = *heights.iter().min().expect("256 columns");
-            let hi = *heights.iter().max().expect("256 columns");
-            let answer = tile.biome_of_square([x0, z0], 16, lo, hi);
-            let all: std::collections::BTreeSet<u8> = columns
-                .map(|(x, z)| tile.biome_at(x, z).expect("a biome").0)
+    for [x, z] in borders(&gen, 32) {
+        let [x0, z0] = [x - 96, z - 80].map(|v| v.div_euclid(16) * 16);
+        let tile = gen.tiled([x0, z0], [x0 + 191, z0 + 175]);
+        for (i, j) in (0..11).flat_map(|j| (0..12).map(move |i| (i * 16, j * 16))) {
+            let [cx, cz] = [x0 + i, z0 + j];
+            let answer = tile.biome_of_square([cx, cz], 16);
+            let all: std::collections::BTreeSet<u8> = (0..256)
+                .map(|k| tile.air_at(cx + k % 16, cz + k / 16))
+                .map(|air| grounds.biomes().pick(&air).0)
                 .collect();
             mixed += usize::from(all.len() > 1);
             match answer {
                 Some(biome) => {
                     once += 1;
-                    assert_eq!(
-                        all.iter().copied().collect::<Vec<_>>(),
-                        vec![biome.0],
-                        "the chunk at {x0}, {z0}"
-                    );
+                    let all: Vec<u8> = all.into_iter().collect();
+                    assert_eq!(all, [biome.0], "the chunk at {cx}, {cz}");
                 }
                 None => per_column += 1,
             }
         }
     }
     eprintln!("once {once}, per column {per_column}, of those with two biomes {mixed}");
-    assert!(once > 50 && mixed > 0, "once {once}, mixed {mixed}");
+    assert!(once + per_column >= 4_000 && mixed > 300 && once > 2_000);
+    // Hardly more columns are asked one by one than a border runs through.
+    assert!(per_column <= 2 * mixed, "{per_column} for {mixed}");
+}
+
+/// **A border is bent and clean** (§6.3): over 256 blocks round each of 24 places on the
+/// borders of two worlds no column and no handful of them lies loose in the other land,
+/// the line runs straight for 64 blocks nowhere, and it is a good deal longer than the
+/// shortest way: it has bays and tongues.
+#[test]
+fn a_border_is_bent_and_clean() {
+    const SIDE: i32 = 256;
+    /// The least columns a patch of one land in another has.
+    const HANDFUL: usize = 16;
+    let (mut length, mut shortest, mut longest) = (0, 0, (0, [0; 2]));
+    let mut loose = Vec::new();
+    for seed in [7, 1_234] {
+        let gen = WorldGen::new(seed).with_biomes(Arc::new(surfaces()));
+        for [x, z] in borders(&gen, 12) {
+            let [x0, z0] = [x - SIDE / 2, z - SIDE / 2];
+            let tile = gen.tiled([x0, z0], [x0 + SIDE - 1, z0 + SIDE - 1]);
+            let land: Vec<u8> = (0..SIDE * SIDE)
+                .map(|k| tile.biome_at(x0 + k % SIDE, z0 + k / SIDE))
+                .map(|biome| biome.expect("a biome").0)
+                .collect();
+            let of = |x: i32, z: i32| land[(z * SIDE + x) as usize];
+            // The border's edges along both ways, and how far it gets by them.
+            for across in [false, true] {
+                let at = |along: i32, k: i32| if across { of(along, k) } else { of(k, along) };
+                let mut ahead = 0;
+                for k in 1..SIDE {
+                    let mut run = 0;
+                    for along in 0..SIDE {
+                        let [a, b] = [at(along, k - 1), at(along, k)];
+                        run = if a == b { 0 } else { run + 1 };
+                        length += i32::from(a != b);
+                        ahead += i32::from(a < b) - i32::from(a > b);
+                        longest = longest.max((run, [x0, z0]));
+                    }
+                }
+                shortest += ahead.abs();
+            }
+            // The patches that lie wholly inside the square.
+            let mut seen = vec![false; land.len()];
+            for start in 0..land.len() {
+                if std::mem::replace(&mut seen[start], true) {
+                    continue;
+                }
+                let (mut open, mut size, mut inside) = (vec![start], 0, true);
+                while let Some(k) = open.pop() {
+                    let [x, z] = [k as i32 % SIDE, k as i32 / SIDE];
+                    size += 1;
+                    for [dx, dz] in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+                        let [x, z] = [x + dx, z + dz];
+                        if !(0..SIDE).contains(&x) || !(0..SIDE).contains(&z) {
+                            inside = false;
+                            continue;
+                        }
+                        let next = (z * SIDE + x) as usize;
+                        if land[next] == land[k] && !std::mem::replace(&mut seen[next], true) {
+                            open.push(next);
+                        }
+                    }
+                }
+                if inside {
+                    let [i, j] = [start as i32 % SIDE, start as i32 / SIDE];
+                    loose.push((size, seed, x0 + i, z0 + j));
+                }
+            }
+        }
+    }
+    loose.sort_unstable();
+    eprintln!(
+        "{length} blocks of border for {shortest}, the longest straight run {longest:?}, {} loose \
+         patches: {:?}",
+        loose.len(),
+        &loose[..loose.len().min(12)]
+    );
+    assert!(
+        loose.first().is_none_or(|l| l.0 > HANDFUL),
+        "{:?}",
+        loose[0]
+    );
+    assert!(
+        longest.0 <= 64,
+        "straight for {} at {:?}",
+        longest.0,
+        longest.1
+    );
+    assert!(length * 10 >= shortest * 12, "{length} for {shortest}");
 }
 
 /// **A chunk's columns wear what they wear alone**: the chunk asks its biome once, its
@@ -599,6 +728,20 @@ fn a_wide_quad_is_the_land_under_it() {
                 bare += f64::from(rock) / 36.0;
                 shown += 1.0 - f64::from(own.top[0].max(own.top[1])) / 255.0;
                 if rock < 30 {
+                    // A land with patches is named as one, and is both of its grounds.
+                    let named_as = grounds.all()[usize::from(own.surface)];
+                    if let Some((patch, _)) = named_as.mixed {
+                        let of = |ground: &Surface| {
+                            let own_top = Surface {
+                                mixed: None,
+                                ..named_as
+                            } == *ground;
+                            own_top || [ground.top, ground.sub] == [patch; 2]
+                        };
+                        let ids = (0..).zip(grounds.all()).filter(|(_, ground)| of(ground));
+                        let both: i32 = ids.map(|(id, _)| std::mem::take(&mut wear[id])).sum();
+                        wear[usize::from(own.surface)] = both;
+                    }
                     let has = wear[usize::from(own.surface)];
                     dry += 1;
                     foreign += i32::from(4 * has < 36 - rock);
@@ -669,15 +812,25 @@ fn a_coarse_node_in_the_desert_has_no_soil() {
     assert_eq!(soil, 0, "{sand} of sand in the node at {x}, {z}");
 }
 
-/// The table holds every ground the files name, and the far face can name each.
+/// The table holds every ground the files name, each once, and the far face can name each.
 #[test]
 fn every_ground_has_a_number_under_32() {
     let surfaces = surfaces();
     let all = surfaces.all();
-    assert!(all.len() <= super::biome::MAX_SURFACES, "{}", all.len());
+    eprintln!("{} grounds", all.len());
+    // The leaves of six trees by their season want ten more (§10).
+    assert!(
+        all.len() + 10 <= super::biome::MAX_SURFACES,
+        "{}",
+        all.len()
+    );
     assert_eq!(all.iter().filter(|s| s.rock).count(), 1);
-    let distinct: Vec<&Surface> = all.iter().collect();
-    eprintln!("{} grounds", distinct.len());
+    // Beside the biomes' own, which keep a number each, no ground is there twice.
+    let first = usize::from(surfaces.of_biome(BiomeId(0)).0) + 10;
+    for (k, ground) in all.iter().enumerate().skip(first) {
+        let same = all.iter().position(|s| s == ground);
+        assert_eq!(same, Some(k), "{ground:?}");
+    }
 }
 
 /// **A wide quad turns to rock with its fall** (§10), by the steeper of its two ways,

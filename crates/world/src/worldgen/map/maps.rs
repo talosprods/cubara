@@ -1269,6 +1269,18 @@ impl Maps {
         self.canyon_at(x, z, ask).unwrap_or(Shaped::land(g))
     }
 
+    /// How far a giant canyon lifts the land at a column, 1/256 block: the land it is cut
+    /// into, its walls and its floor not in it. 0 where none does.
+    pub(crate) fn canyon_lift(&self, x: i32, z: i32) -> i32 {
+        if self.canyons.is_none() {
+            return 0;
+        }
+        let cell = |v: i32| i64::from(v).div_euclid(crate::worldgen::canyon::CELL);
+        let plan = self.canyon_cell_by(cell(x), cell(z), false);
+        let mut lifts = plan.canyons.iter().map(|canyon| canyon.lift_at(x, z));
+        lifts.find(|&lift| lift != 0).unwrap_or(0)
+    }
+
     /// Whether a column whose ground without canyons is `g` (1/256 block above the sea) lies
     /// in a canyon: its walls or a floor, which are cut out of the land it lifts.
     pub(crate) fn is_in_a_canyon(&self, g: i32, x: i32, z: i32) -> bool {

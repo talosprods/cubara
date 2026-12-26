@@ -39,9 +39,10 @@ pub struct StructureDef {
     pub name: String,
     pub trunk: TrunkDef,
     pub canopy: CanopyDef,
-    /// The block a structure will grow on, by name. Nothing grows on anything
-    /// else, which is what keeps trees off stone and out of caves.
-    pub grows_on: String,
+    /// The blocks a structure will grow on, by name, one to [`MOST_GROUNDS`] of
+    /// them. Nothing grows on anything else, which is what keeps trees off stone
+    /// and out of caves.
+    pub grows_on: Vec<String>,
     /// **One in N chunk columns** carries one of these.
     ///
     /// An integer, not a float, deliberately: placement must be bit-identical
@@ -69,6 +70,9 @@ impl StructureDef {
 /// The oak of a wood (`docs/BIOMES.md` §7.5), until the biomes go on and every
 /// oak is this one.
 pub const FOREST_OAK: &str = "cubara:forest_oak";
+
+/// The most blocks a structure's `grows_on` may name: a job carries them by value.
+pub const MOST_GROUNDS: usize = 12;
 
 /// The reach of a leaf, in leaves, when a structure's file says nothing.
 pub const DEFAULT_LEAF_REACH: u32 = 6;
@@ -121,6 +125,12 @@ pub enum StructureError {
         height: (i32, i32),
         file: PathBuf,
     },
+    /// No ground, or more than [`MOST_GROUNDS`].
+    BadGrounds {
+        name: String,
+        count: usize,
+        file: PathBuf,
+    },
 }
 
 impl fmt::Display for StructureError {
@@ -148,6 +158,12 @@ impl fmt::Display for StructureError {
                 f,
                 "{}: structure {name:?} has height {height:?}; both must be positive \
                  and min must not exceed max",
+                file.display()
+            ),
+            StructureError::BadGrounds { name, count, file } => write!(
+                f,
+                "{}: structure {name:?} grows on {count} blocks; it names one to \
+                 {MOST_GROUNDS}",
                 file.display()
             ),
         }
@@ -211,6 +227,13 @@ impl StructureRegistry {
                 return Err(StructureError::BadHeight {
                     name: def.name,
                     height: (lo, hi),
+                    file,
+                });
+            }
+            if !(1..=MOST_GROUNDS).contains(&def.grows_on.len()) {
+                return Err(StructureError::BadGrounds {
+                    name: def.name,
+                    count: def.grows_on.len(),
                     file,
                 });
             }
@@ -278,7 +301,7 @@ mod tests {
                     radius: 2,
                     crowns: Vec::new(),
                 },
-                grows_on: "cubara:grass".to_string(),
+                grows_on: vec!["cubara:grass".to_string()],
                 density,
                 leaf_reach: DEFAULT_LEAF_REACH,
             },
@@ -295,7 +318,7 @@ mod tests {
 
         assert_eq!(oak.trunk.block, "cubara:oak_log");
         assert_eq!(oak.canopy.block, "cubara:oak_leaves");
-        assert_eq!(oak.grows_on, "cubara:grass");
+        assert!(oak.grows_on.iter().any(|b| b == "cubara:grass"));
         assert!(oak.canopy.radius >= 1, "a canopy of nothing is not a tree");
         assert!(
             oak.trunk.height.0 > oak.canopy.radius,
@@ -326,6 +349,16 @@ mod tests {
         let err = StructureRegistry::from_defs(vec![def("cubara:oak", 0, (4, 6))])
             .expect_err("density 0 must not load");
         assert!(matches!(err, StructureError::ZeroDensity { .. }), "{err}");
+    }
+
+    #[test]
+    fn a_tree_names_one_to_twelve_grounds() {
+        for (count, loads) in [(0, false), (1, true), (12, true), (13, false)] {
+            let mut oak = def("cubara:oak", 12, (4, 6));
+            oak.1.grows_on = vec!["cubara:grass".to_string(); count];
+            let got = StructureRegistry::from_defs(vec![oak]);
+            assert_eq!(got.is_ok(), loads, "{count} grounds");
+        }
     }
 
     #[test]

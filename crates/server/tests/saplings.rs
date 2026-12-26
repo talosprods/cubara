@@ -280,9 +280,8 @@ fn a_whole_tree_gives_about_three_saplings() {
 }
 
 #[test]
-fn a_sapling_is_planted_on_grass_and_nowhere_else() {
+fn a_sapling_is_planted_on_every_turf_and_nowhere_else() {
     let mut rig = Rig::new();
-    let (grass, stone) = (rig.block("cubara:grass"), rig.block("cubara:stone"));
     let sapling_block = rig.block("cubara:oak_sapling");
     let item = rig
         .s
@@ -298,7 +297,7 @@ fn a_sapling_is_planted_on_grass_and_nowhere_else() {
         Angle::ZERO,
         Angle::from_radians(-1.55),
     );
-    let stack = rig.s.items.as_ref().unwrap().new_stack(item, 3).unwrap();
+    let stack = rig.s.items.as_ref().unwrap().new_stack(item, 9).unwrap();
     let slot = rig.s.sim.player_mut(rig.who).inventory.selected_slot() as usize;
     rig.s
         .sim
@@ -315,17 +314,34 @@ fn a_sapling_is_planted_on_grass_and_nowhere_else() {
             .map_or(0, |s| s.count())
     };
 
-    // Stone: nothing is planted and nothing is spent.
-    rig.s.set_block(ground, stone);
-    rig.s.apply_as(rig.who, Action::Place);
-    assert_eq!(rig.at(above), BlockId::AIR);
-    assert_eq!(held(&rig), 3, "a click that plants nothing spends nothing");
+    // Rock, bare soil and what lies loose: nothing is planted and nothing is spent.
+    for name in ["stone", "soil", "sand", "gravel", "mud"] {
+        let block = rig.block(&format!("cubara:{name}"));
+        rig.s.set_block(ground, block);
+        rig.s.apply_as(rig.who, Action::Place);
+        assert_eq!(rig.at(above), BlockId::AIR, "{name}");
+        assert_eq!(held(&rig), 9, "a click on {name} plants nothing");
+    }
 
-    // Grass: planted, one spent, and the body walks through it.
-    rig.s.set_block(ground, grass);
-    rig.s.apply_as(rig.who, Action::Place);
-    assert_eq!(rig.at(above), sapling_block);
-    assert_eq!(held(&rig), 2);
+    // The turf of every land: planted, one spent, and the body walks through it.
+    let turfs = [
+        "grass",
+        "dry_grass",
+        "savanna_grass",
+        "jungle_grass",
+        "forest_moss",
+        "tundra_lichen",
+        "alpine_grass",
+        "podzol",
+    ];
+    for (planted, name) in (1..).zip(turfs) {
+        rig.s.set_block(above, BlockId::AIR);
+        let block = rig.block(&format!("cubara:{name}"));
+        rig.s.set_block(ground, block);
+        rig.s.apply_as(rig.who, Action::Place);
+        assert_eq!(rig.at(above), sapling_block, "{name}");
+        assert_eq!(held(&rig), 9 - planted, "{name}");
+    }
     assert!(
         !rig.s
             .world

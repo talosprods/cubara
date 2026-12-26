@@ -202,25 +202,32 @@ One rule for the far cold plain and for the mountain, and no height is written d
 
 ### 6.3 Where two biomes meet
 
-**The ground changes at one line, and the line is bent.** Before the nearest point is taken, two slow noises are added: up to 40 centi-°C to
-the temperature and up to 10 per-mille to the wetness. Each has three octaves, of 1,024, 256 and 64 blocks, every one a quarter as strong as
-the one before, so all are equally steep. PROVISIONAL.
+**The ground changes at one line, and the line is bent.** Before the nearest point is taken, two slow noises are added: up to 48 centi-°C to
+the temperature and up to 12 per-mille to the wetness. Each has four octaves, of 1,024, 256, 64 and 24 blocks, that weigh 32, 16, 4 and 1: the first bends the
+border, the second gives it bays and tongues, the last two an edge that is no ruler's from close by. PROVISIONAL.
 
-- The border moves by 100 blocks in the middle, 390 in one place of ten, 1,000 in one of a hundred [C]. It gets tongues and bays, and now and
-  then a loose patch. On a mountain it moves the tree line some 25 blocks up and down.
+- The border moves by 100 blocks in the middle, 400 in one place of ten, 1,070 in one of a hundred [C]. It gets tongues and bays, and now and
+  then a loose patch: one of under 16 columns in some 20 km of border [C].
+- **The air is mixed, not only the bend.** What a column's biome goes by is made at the points of an 8-block lattice: the climate, the fall with the height of the land, the
+  bend, each rounded to a sixteenth of a centi-°C and of a per-mille. With the climate in whole centi-degrees and the land in whole blocks, as the rest of the
+  world reads them, a border was a stair: one centi-degree is 20 blocks of level land, and one block up is one and a half, so it ran along ruler's lines.
+- **The mix is exact.** A column gets of the four points round it so many 64ths, and nothing is rounded after it. Rounded there, the warmth and the wetness each
+  jump at places of their own, and a border goes by both: it frayed into a dozen loose columns a kilometre [C].
+- **The height is the land's**, before a river or a canyon is cut into it: a valley's floor belongs to the land round it, and no border climbs a river's bank. Rock,
+  beds and beaches go by the ground as it is (§7.2).
 - **No noise per column.** #362 asks for ±40 centi-°C by a column's own hash, and for a band of at most 6 blocks. Both cannot be: the warmth
   changes by about 5 centi-°C in 100 blocks, so that hash would speckle a belt of some 1,500 blocks, and the far terrain could not join its
   faces there.
-- The bend is made at the points of an 8-block lattice, rounded once to 1/16 centi-°C, and mixed in integers, as the climate is.
 
 **The trees mix over a belt.** How far a column is from the border, in centi-°C: `margin = (D2 - D1) / (2 * L)`, with `D1` and `D2` of the two
 nearest points and `L` the distance between them. A square that could hold a tree (§8.1) follows the *second* biome with a chance that falls
 from one half at the border to nothing at `margin = 240`. So its density and its kinds change together, over about 3 km on either side: twenty
 minutes of walking from the last spruce to the first oak without one. Below a tree line the squares thin out over the last 160 blocks.
 
-**A chunk asks once.** The cells round the points are convex. So if the four extremes of a chunk (coldest and warmest over its highest and
-lowest ground, driest and wettest, with the bend's bounds added) have one nearest point, every column in it has. One chunk column in 700 holds a border of the lowland [C], and only
-that one asks per column.
+**A chunk asks once.** The cells round the points are convex, and mixing stays between what it mixes. A chunk has 3 x 3 points of the lattice. If the extremes of
+their air (coldest and warmest, driest and wettest) have one nearest point under every bend there can be, every column in the chunk has it, and nobody makes the
+bend. Else the bend is made at the nine points and they are asked again; only where a border truly runs does each column ask. Of 4,224 chunks round 32 borders 3,465 ask
+once, and 604 of the 759 others do hold two lands [M].
 
 ### 6.4 How much there is of each
 
@@ -246,7 +253,7 @@ one, the steppe #365 names.
 Biome(
     name:   "cubara:savanna",
     at:     Climate(t: 2600, wet: 420),          // or AboveTheTrees, or TooColdForTrees (§6.2)
-    ground: (top: "cubara:dry_grass", sub: "cubara:soil", sub_depth: 3),
+    ground: (top: "cubara:savanna_grass", sub: "cubara:soil", sub_depth: 3),
     patch:  None,                                // or Some((block: "cubara:mud", share: 500))
     bed:    "cubara:sand",                       // the ground under water
     trees:  (share: 30, mix: [("cubara:acacia", 1)]),   // of 1,000 squares of 8 x 8 (§8.1)
@@ -255,20 +262,21 @@ Biome(
 
 | Biome | Point: °C, wetness | Top | Under it | Bed | Squares with a tree | Trees, by weight |
 |---|---|---|---|---|--:|---|
-| Tundra | too cold for trees | dry grass, a quarter gravel | soil 2 | gravel | 0 | |
+| Tundra | too cold for trees | **lichen**, a quarter gravel | soil 2 | gravel | 0 | |
 | Taiga | 0, 550 | **podzol** | soil 3 | gravel | 600 | spruce 9, birch 1 |
-| Giant forest | 13, 700 | grass | soil 4 | gravel | 650 | oak 5, giant 3, birch 2 |
+| Giant forest | 13, 700 | **moss** with fallen leaves | soil 4 | gravel | 650 | oak 5, giant 3, birch 2 |
 | Grassland | 12, 380 | grass | soil 4 | gravel | 12 | oak 3, birch 1 |
 | Steppe | 7, 130 | **dry grass** | soil 2 | gravel | 0 | |
-| Savanna | 26, 420 | dry grass, green in the wet half of the year (`SEASONS.md` §5.3) | soil 3 | sand | 30 | acacia |
+| Savanna | 26, 420 | **golden grass**, green in the wet half of the year (`SEASONS.md` §5.3) | soil 3 | sand | 30 | acacia |
 | Desert | 22, 60 | **sand** | sand 4 | sand | 0 | |
-| Rainforest | 26, 850 | grass | soil 5 | gravel | 750 | jungle tree 4, giant 1 |
+| Rainforest | 26, 850 | **full green grass** | soil 5 | gravel | 750 | jungle tree 4, giant 1 |
 | Swamp | 16, 1,500 | grass, half **mud** | mud 3 | mud | 180 | oak 3, birch 2 |
-| Alpine meadow | above the trees | grass | soil 1 | gravel | 0 | |
+| Alpine meadow | above the trees | **pale grass** with tiny flowers | soil 1 | gravel | 0 | |
 
 All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `stone_at`, that comes with the canyons (#348), and the ores (#570).
-`patch` has no noise of its own: it stands where the 64-block octave of the bend (§6.3) is over the value that gives its share. So patches are
-20 to 50 blocks, with an edge like a border's. Two biomes use it, no more: clean fields are what the owner likes.
+`patch` has no noise of its own: it stands where the smaller octaves of the temperature's bend (§6.3: 256, 64 and 24 blocks, weighing 3, 3 and 1) are over the value
+that gives its share, a table measured once (`PATCH_OVER`). One octave alone looked like a leopard's skin: spots of one size, evenly spread. So a patch is 20 to 150
+blocks, with an edge like a border's, and lies three deep. Two biomes use it, no more: clean fields are what the owner likes.
 
 ### 7.2 Rules that go before the biome
 
@@ -310,18 +318,33 @@ impl WorldGen {
   `top_block`, `top_cover` and `ground_faces` get a `SurfaceId` where they have a `GroundLayer`. The rule which column a wide cell shows stays: `top_pick`.
 - `World::over_test_land` keeps its one surface and its one oak, so the pictures that guard the drawing do not move (§13).
 
-### 7.4 The five blocks
+### 7.4 The ten blocks
 
 16 x 16, drawn by `crates/render/examples/texture_art.rs` like the others. Colours are the mean, 0 to 255; today's grass is (74, 145, 96),
 soil (104, 68, 44), stone (126, 129, 136) [M].
+
+**Every land has a ground of its own**, so that the ten are told apart at one glance, from a hill as from five kilometres: a wood's trees are not needed for it. The
+grassland keeps today's grass; the swamp shares it, and is known by its mud. Nothing in a picture stands out so much that it lies in rows, one a block, in a field of it.
 
 | Block | Looks like | Digs like | Gives |
 |---|---|---|---|
 | `sand` | (219, 202, 148). Quiet: three or four faint wavy lines a shade darker, a few light grains. The same on all sides | soil: 45 ticks, by hand | itself |
 | `gravel` | (134, 126, 116). Pebbles of 3 to 5 pixels in warm grey, light grey and two or three brown ones, dark gaps. Finer and warmer than cobble | 54 ticks, by hand | itself |
-| `dry_grass` | (186, 163, 88). Straw: short upright strokes, light and dark yellow. Sides: soil with a ragged straw fringe of 4 pixels, like the grass | as grass | soil, as grass does |
-| `mud` | (74, 62, 52). Smooth and dark, greyer than soil, with two or three flat wet spots that are lighter and cooler | soil | itself |
-| `podzol` | (104, 78, 38). A floor of needles: short crossing strokes in orange brown and dark brown, a rare green one. Sides: soil with a thin fringe of it | soil | soil |
+| `dry_grass` | the steppe. (186, 163, 88). Straw: short upright strokes, light and dark yellow | as grass | soil, as grass does |
+| `savanna_grass` | (202, 145, 68). The same strokes in a warm gold, clearly redder than straw | as grass | soil |
+| `jungle_grass` | the rainforest. (74, 142, 35). The fullest and warmest green, longer blades | as grass | soil |
+| `forest_moss` | the giant forest. (94, 111, 49). Deep moss, short strokes every way, with fallen leaves in brown and ochre | as grass | soil |
+| `tundra_lichen` | (135, 135, 105). A grey olive with small rusty flecks | as grass | soil |
+| `alpine_grass` | (141, 174, 136). Pale and cool, with tiny flowers in white and yellow, hardly lighter than the grass | as grass | soil |
+| `mud` | (74, 62, 53). Smooth and dark, greyer than soil, with flat short streaks where water stands, lighter and cooler. Not two or three large spots: in a field those were dots in rows | soil | itself |
+| `podzol` | (120, 80, 40). A floor of needles: short crossing strokes in orange brown and dark brown, a rare green one. Lighter and warmer than was meant at first (104, 78, 38), which from a hill was soil. Sides: soil with a thin fringe of it | soil | soil |
+
+**The turf hangs deep over its side**: 8 to 12 pixels of the top's colour, 8 to 13 of the rainforest's, over the soil. From below one sees more side than top, and with 4
+pixels a hill of straw was brown, (131, 103, 59); now its side is (158, 134, 74) in the mean [M]. The far terrain's side colour is that mean, so it follows. Podzol keeps a
+thin fringe, for needles are no turf, and today's grass its own side until step 8 moves the pictures it is in.
+
+**Mud is not the cracked mud of a canyon's floor** (#630): that is the bed of a pool that has dried, red brown (150, 98, 72) and full of cracks; a swamp is wet and dark. The
+sand and the gravel are those of the canyons.
 
 `basalt` and `ash` are not among them: the blocks, their pictures and their colours are `VOLCANOES.md`'s (its §5.1), and rule 4 reads them.
 
@@ -362,12 +385,99 @@ the sticks and the wooden pick need no recipe of their own for each tree.
 - A crown reaches 11 blocks at most, so a chunk asks the squares within that; a wide trunk turns about its own middle.
 - `density` goes out of the structure: how many there are is the biome's.
 - Each kind has its sapling, by the oak's rules. None grows before #375.
+- `grows_on` is a list since step 4: a sapling of the oak goes on the turf of every land and on podzol, on no rock, sand, gravel, mud or bare soil. In a world with
+  biomes it is asked for saplings only; where the generator plants trees is the biome's.
 
 **The oak of a wood, as built** (step 1: `assets/structures/forest_oak.ron`, `voxel/src/crowns.rs`). One round crown on one kind of trunk, a thousand times
 over, was green drums on posts. So the oak of a wood is **seven forms of crown, each written down as a few balls of leaves**: small ones on trunks of 6 or 7,
 larger ones on 8 to 12, and a giant on 15 to 17, three trees in a hundred and only in the heart of a wood. A trunk is as tall as its crown says. A form
 stands there in **three outlines**, a block more or less here and there and never more than one; a tree is turned by quarters and has one of four greens. The
 blocks and the models are grown from the same data, so another crown is another line in the file. Until step 8 only `--biomes wood` grows it.
+
+### 7.6 What grows on the ground
+
+**Design only: nothing of this page is built, and the uses are proposals for the owner.** A land that has only its ground is bare from close by: nothing stands
+at the height of a knee. Eight things, no more, so that he knows each by its outline.
+
+| | Looks like | Stands | Use |
+|---|---|---|---|
+| **Tuft of grass** | seven blades, up to 10 pixels high, in the colour of the ground under it: green on grass, straw on dry grass | grass and dry grass, in thick and thin places | four make a bundle of thatch |
+| **Fern** | eight leaves in a low star, 14 pixels wide, dark green | under trees, on podzol and grass | as the tuft |
+| **Flower** | a stalk with one head of 4 pixels | open grass, in patches of one colour: white, yellow, blue or red | to plant where he likes; a colour for glass, one day |
+| **Reed** | eight stalks, 20 to 28 pixels, some with a brown head | beside fresh water, at most one block above it, and in water one deep | thatch, the roof of `STRUCTURES.md` |
+| **Dead bush** | six bare twigs, grey brown | sand, red sand, cracked mud, dry grass | a stick or two |
+| **Cactus** | a ribbed column, two or three blocks high | desert, alone | a fence that pricks |
+| **Boulder** | one to four blocks of the rock that lies under the land, in a heap | open and cold land, a canyon's floor | building stone without a mine |
+| **Driftwood** | a bleached log, three to five blocks, lying along the water | beaches of a sea or a large lake | sticks and fuel on a coast without a tree |
+
+**Two families, and neither asks for a second way of growing or drawing.**
+
+- **What is as large as a block is a structure**: cactus, boulder and driftwood go into the land's `trees:` and stand on its squares of 8 x 8 (§8.1). A cactus is a
+  trunk without a crown, a boulder a crown without a trunk, driftwood a trunk that lies. So they are solid, are dug as blocks, and are there at every level, by
+  the code the trees have.
+- **What is smaller is a plant**: the other five. Each is a block of `Shape::Cross`, as the sapling: in the cell on the ground, not solid, gone at one blow. The
+  biome's file gets a list, `plants: [(block: "cubara:fern", share: 120)]`, and `surfaces.ron` one for a canyon's floor, which is the same in every land. A column
+  holds a plant where its own hash is under the share, times 0 to 2 by the bend's two smallest octaves (§6.3): so there are thick and bare places, without a new
+  noise. None in water (but the reed), beside a step of two, or in a trunk's cell. Only the blocks near by know of plants: no coarser level asks.
+
+| How many in 1,000 columns | Tufts | Ferns | Flowers | Dead bushes | Squares in 1,000 with a boulder, a cactus |
+|---|--:|--:|--:|--:|---|
+| Grassland | 350 | | 25 | | 5 |
+| Giant forest | 120 | 120 | 8 | | 10 |
+| Taiga | 30 | 90 | | | 40 |
+| Rainforest | 250 | 250 | 15 | | |
+| Steppe | 250 | | | 4 | 15 |
+| Savanna | 450 | | | 3 | 10 |
+| Desert | | | | 6 | 8, 25 |
+| Tundra | 120 | | | | 40 |
+| Alpine meadow | 300 | | 60 | | 25 |
+| Swamp | 200 | 60 | | | |
+| A canyon's floor: lush; loose | 300; 0 | 100; 0 | 10; 0 | 0; 8 | 10; 40 |
+
+Reeds: 400 in 1,000 of the columns that may hold one, 150 in a cold land. Driftwood: one square in 30 of a beach. All PROVISIONAL.
+
+**How a plant is drawn.** Not as a picture with holes: a pixel that may still be thrown away takes from the M3 its way of never shading what is hidden, and a
+sapling as it is drawn now is some hundreds of vertices. A plant is a small model of upright blades, each in one colour: a tuft 14 triangles, a fern 16, a flower 8,
+a reed 16, a dead bush 12. One model a kind, an instance of 8 bytes a plant, one run a chunk, as the trees have it (`trees.rs`). Its hash turns it and makes it a
+fifth higher or lower, so no two neighbours are alike.
+
+- **Colour.** The foot of a tuft is the mean colour of its ground (the table of §10), its tips are a fifth lighter. So a plain has one colour, with its tufts and
+  beyond them, and a tuft turns yellow when its ground does (`SEASONS.md` §5.3).
+- **To 64 blocks, without a ring.** All stand up to 32 blocks. From there each sinks into the ground over 6 blocks, at a distance of its own hash; at 64 the
+  last is gone. Flowers and reeds stand to 96: they are few, and a colour carries.
+- **The ground under it stays.** To the mesher the cell is open: the same faces, merged as before, and no darker corner.
+- **Light and shade.** The light of its own cell, sky and lamp, one value a plant. Every blade is shaded as a face that looks up, so a tuft is as bright as the
+  ground it stands on, from whichever side he comes. The foot is 0.7 as bright as the tip. It casts no shadow.
+
+**What it costs, counted by hand.** Up to 64 blocks, with the thinning, stand the plants of 7,500 columns (3,220 within 32 blocks and 4,290 beyond) [C]. A view
+60 degrees high is 91 wide: with the chunks at its edges a third of them, 2,500.
+
+| Eye | Plants in view | Triangles | On the M3, at most 2.2 ns each (§8.3) |
+|---|--:|--:|--:|
+| On a plain (grassland) | 940 | 12,800 | 0.03 ms |
+| In a savanna, the thickest grass | 1,130 | 15,800 | 0.03 ms |
+| In a giant forest | 620 | 9,200 | 0.02 ms |
+| In a rainforest, the most | 1,290 | 19,100 | 0.04 ms |
+| The wood eye, looking level | 0 | 0 | 0: the ground is over 50 blocks under it, so 250 plants are left, all below the picture |
+
+Beside that some 30 runs to go through on the processor (3 µs [E]), 0.1 MB on the card, and 3 µs a chunk at the surface for the hashes [E]. A chunk with over 16
+kinds of block takes 32 KB for 16: so no land has more than four kinds of plant. **The bar: 0.05 ms at every eye on the M3**, on and off by turns. Over it
+go in turn: 48 blocks for 64, five blades for seven, half the tufts.
+
+**In the hand.** A block can be put where a plant stands, and the plant is gone: else a field cannot be built on. He hits a plant only by its own outline, not by its whole
+cell, so the ground behind it can be dug. It falls when its ground goes, as a sapling does, and flowing water takes it. Nothing grows back or spreads.
+
+| Test | Goes red when |
+|---|---|
+| `a_plant_stands_on_its_ground` (100 chunks in every land) | a fern in sand, a reed on dry land, a flower inside a trunk |
+| `every_land_has_its_plants` (the table, to a tenth, on a square kilometre) | a list is not read, or the thick places change the sum |
+| `a_plant_is_the_same_from_every_question` (its chunk, one block, the chunk beside it) | a tuft is there for the eye and not for the hand |
+| `plants_change_no_face` (100 chunks meshed with and without, to the bit) | a plant hides or darkens the ground |
+| `a_field_ends_without_a_ring` (a plant's height against its distance: no step, nothing at 64) | grass jumps up as he walks |
+| `a_plant_gives_way`, `a_plant_falls_with_its_ground` | a field cannot be built on; grass hangs in the air |
+| Golden pictures: `eight_plants` beside a player, `a_plain_from_the_ground`, `a_wood_floor` | an outline or a colour changes |
+
+In this order, each a step that can be seen: tufts and ferns; boulders, cactus and dead bushes; reeds, driftwood and flowers.
 
 ## 8. Trees
 
@@ -491,15 +601,18 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
 - **Which one shows.** Up to quads of 16 the picked column's, as in the voxel cell beside it (`top_pick`). Wider: the ground most of them have (equal: the
   lower id), and bare rock goes into the share of stone a face carries already (`mix`). So a range turns greyer as it gets steeper,
   and no quad of 100 blocks stands out as a speck.
+- **A land with patches** (§7.1) wears them one by one up to quads of 16. A wider quad holds several, so it wears one ground in the mean of both colours by their
+  share (`Surface::mixed`): the tundra goes over into its own far colour, and no quad flickers between grass and gravel.
 - **A quad wider than 16 asks once.** Its climate and its biome are those of its middle; no border is narrower than such a quad. Its columns are asked only
   what they are, not what lies beside them: how much of the quad is bare rock its own fall says, the difference between the tops of the quads on both sides
   of it (`WorldGen::bare_rock`). Two lines, drawn through what the voxels bare under the steepest dry quads of three worlds (`what_a_slope_bares` prints
   it): a wall turns to stone from a fall of 0.45 blocks a block to nine tenths at 1.75, a top from 0.65 to one tenth at 1.65. PROVISIONAL: such falls are
   rare in today's land, and new land draws the lines again.
 - **Room for the id.** A face stays three words. In the second word `top` goes from 18 to 14 bits (-8,192 to 8,191; the world spans -6,500 to
-  4,096) and `rise` from 14 to 13 (8,191; a taller wall is two faces). That frees **5 bits: 32 surfaces**. Spoken for: 30, namely the seven every world has (§7.3; sand and gravel for beds and
-  beaches are among them), ten biomes, two patches, the swamp's mud, the leaves of six trees and the mixed leaves of four woods. Bare rock has a number in the
-  generator's table that no face names: rock and volcano are the face's kind (`PHASE3_ARCHITECTURE.md` §12.27.2). The table refuses the 33rd.
+  4,096) and `rise` from 14 to 13 (8,191; a taller wall is two faces). That frees **5 bits: 32 surfaces**. Spoken for: 31, namely the seven every world has (§7.3; sand and gravel for beds,
+  beaches and patches are among them), ten biomes, mud, two lands with their patches mixed in, bare rock, the leaves of six trees and the mixed leaves of four
+  woods. Bare rock has a number in the generator's table that no face names: rock and volcano are the face's kind (`PHASE3_ARCHITECTURE.md` §12.27.2). The
+  table refuses the 33rd.
 - **Colours.** `far.wgsl` has one set of four colours for the whole world (top, side, soil, stone). Top, side and soil become a table of 32 rows,
   1.5 KB (the stone stays the face's kind of rock), read in the vertex stage where the four are read now. The pixel stage reads no uniform: that cost the M3 a quarter of its frames once (`BENCHMARKS.md` ⁶⁰).
 - **The climate of a patch** is one `ClimateView`. Its points are the columns' own, 256 blocks apart, up to quads of 128; two quads apart beyond: at most
@@ -545,7 +658,7 @@ half, the levers of §8.3 go in, in their order. If all three are used up, the r
 | Design | How they meet |
 |---|---|
 | Rivers, lakes, delta (#569, #353 to #355) | They read `ClimateView::at` and `t_at`. **The climate at half scale has to be in before #569 measures its table of water**, or in the same version step. They give back the water's edge, `Lake::dry` and `delta_at` |
-| Seasons and growth (`SEASONS.md`) | Read `t_sl`, `amp`, `wet`, `wet_amp` and `t_at`. `LAPSE` moves numbers there, no formula (§4.2). A ground's file names its straw and snowed pictures: green grass turns to straw, and that straw is the top of `dry_grass`; the savanna's dry grass does the opposite and turns green in the wet half of the year; sand, gravel, mud, podzol and the steppe's dry grass get snow only. Its `places_on` is our `grows_on`, one list. A crown that stands as a square (§8.3) turns with the date as leaves do |
+| Seasons and growth (`SEASONS.md`) | Read `t_sl`, `amp`, `wet`, `wet_amp` and `t_at`. `LAPSE` moves numbers there, no formula (§4.2). A ground's file names its straw and snowed pictures: green grass turns to straw, and that straw is the top of `dry_grass`; the savanna's golden grass does the opposite and turns green in the wet half of the year; the other turfs are to be chosen there; sand, gravel, mud, podzol and the steppe's dry grass get snow only. Its `places_on` is our `grows_on`, one list. A crown that stands as a square (§8.3) turns with the date as leaves do |
 | Light (`LIGHT.md`) | Every leaves file says `light: Some(Dim)`. Under a wood that stands up there is no floor, so nothing to light |
 | Rock layers and ores (#570) | Begin under `sub_depth`. Basalt is one more rock colour of the far face (kind 14; 2 to 12 are the rocks, 13 lava, 15 ash) |
 | Canyons (§12.21) | Coloured bands are rock, no biome. A bench wears the biome's top |
@@ -623,6 +736,8 @@ the switch on, against the same world with nothing worn):
 - **A chunk** on level land and at a beach: the shore asks the climate and the bend a column.
 - **A far patch with trees at level 3** asks each tree candidate what it stands on; the widest patches pay for their climate (2.9 ms at level 12).
 
+**The cost of step 4** (the air at the lattice's points, the patches) is not measured yet: the numbers above are step 3's.
+
 Each step is one PR. Every new test is seen red once, with a table "injected, caught by" in the PR. A step that touches the world's making ends with
 `--bench worldgen` against §11, two runs, by the lead.
 
@@ -631,7 +746,7 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | **1. A wood, and what it costs** (#364). `--biomes wood`: one giant forest of oaks over the whole land, no climate is read. Ends with the rule of §11 | a wood from inside, from a hill and to the horizon | `worldgen/trees.rs` (squares, grove), `worldgen/mod.rs` (`cell_top`), `world/src/far.rs`, `voxel/src/tree_shape.rs`, `oak.ron`, the renderer's `trees.rs`, `far_trees.rs`, `trees.wgsl`; the wood eye: `--bench wood` |
 | **2. The climate and the map** (#361, #362). Moves the rivers (§13) | the ten lands of any seed as a map, the lines on a mountain (`examples/climate_map.rs`) | `worldgen/climate.rs` (four constants, `LAPSE`, `inland`, the kept squares), `voxel/src/biome.rs` (the registry), `assets/biomes/*.ron`, `worldgen/biome.rs` (nearest point, bend) |
 | **3. One ground, near and far** (#362, #363) | beaches, beds of sand and gravel, bare steep rock, the same from near and from 100 km | `surfaces.ron`, sand and gravel (block, item, picture), `worldgen/biome.rs` (`surface_at`), `worldgen/mod.rs` (`layer_at`, `material_at`, `top_cover`, `ground_faces`), `render/src/far.rs`, `far.wgsl` |
-| **4. The ten grounds** (#365) | yellow steppe, needle floor, desert, mud, borders with bays | dry grass, podzol, mud, the `ground` and `patch` of the ten files |
+| **4. The ten grounds** (#365) | yellow steppe, needle floor, desert, mud, borders with bays | dry grass, podzol, mud, a turf of its own for five more lands, `grows_on` as a list, the `ground` and `patch` of the ten files |
 | **5. The other five trees** (#364, #365) | every land with its own trees, spruces that make way for oaks, bare heights | five structures, fifteen blocks and items, five recipes, the group in items and recipes, `tree_shape.rs` (`Tall`, `Cone`, `Flat`, 2 x 2), `worldgen/trees.rs` (kinds, belt, tree line) |
 | **6. Wet ground.** After the lakes are in the blocks and #569 has set the water | the green strip in the desert, an oasis, a swamp, a delta's meadows | `worldgen/biome.rs` (`soak_at`), `river_ground.rs` (which water wins a square), `map/lakes.rs` (the spring) |
 | **7. The dark volcano.** After `VOLCANOES.md`'s rock and cover (its PR 2) | a black cone over green land, near and far | rule 4 of §7.2 on that design's `Cover::Bare`, basalt and ash; the far face's rock colours |
@@ -652,8 +767,12 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 3 | `the_far_ground_is_the_near_ground_at_the_join` (95% the same surface, colour within 3 of 255) | the far terrain gets a rule of its own |
 | 3 | `a_far_face_keeps_its_fields` (32 ids at the lowest and the highest ground) | the 5 bits run into their neighbour |
 | 3 | `rules_come_before_biomes` | a bed or a beach is grass |
-| 4 | `a_border_is_bent_and_clean` (no column alone in another ground, no straight run over 64 blocks) | noise per column, or a border like a ruler's |
+| 4 | `a_border_is_bent_and_clean` (24 borders: no loose patch of under 16 columns, no straight run over 64 blocks, a fifth longer than the shortest way at least) | noise per column, a stair in the air, or a border like a ruler's |
+| 4 | `the_bend_is_small_and_without_steps`, `the_air_is_mixed_from_its_four_points` | a step in the bend, or in the climate or the land it goes by |
 | 4 | `a_chunk_that_asks_once_is_right` (4,000 chunks at borders, against every column asked) | the bend is left out of the bounds |
+| 4 | `a_patch_has_its_share`, `a_land_wears_its_patches` | the table of shares is wrong, or no land reads its patch |
+| 4 | `a_biome_is_the_same_from_every_question` (one column, a chunk's tile, a far patch's quads of 16) | the near and the far go by another air |
+| 4 | `a_rule_is_asked_only_where_it_can_hold` (counted) | every column pays for the bend |
 | 5 | `species_change_gradually_across_a_border` (from a tenth to nine tenths over 2,000 blocks or more) | the belt shrinks to a line |
 | 5 | `a_recipe_takes_any_plank` (each kind, and two kinds mixed) | a bench can be made of oak only |
 | 5 | `no_tree_above_the_tree_line`, `a_giant_tree_stays_in_reach` (8 blocks out of its square) | a tree on a white top; a crown cut off |
@@ -675,8 +794,16 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | In a mild land the tops are white all year from 2,000 blocks, near the sea from 1,150 | only the very highest tops are white | follows from `LAPSE` |
 | Above the trees comes meadow with rock, then snow | bare rock at once | `alpine_meadow.ron` |
 | The driest grassland is yellow all year and has no trees | green everywhere, yellow in winter only | `steppe.ron` |
-| The cold plain is yellow grass with patches of gravel | snow all year | `tundra.ron` |
-| Between two lands runs one clean edge, with bays | both grounds mixed over a strip | the bend in `biome.rs` |
+| The cold plain is grey olive lichen with rusty flecks and patches of gravel | yellow grass, or snow all year | `tundra.ron` |
+| Between two lands runs one clean edge, with bays and tongues | both grounds mixed over a strip | the bend in `biome.rs` (`OCTAVES`, `BEND_T`, `BEND_WET`) |
+| Five lands have a turf of their own: a golden savanna, a full green rainforest, moss with fallen leaves under the giant trees, lichen on the tundra, a pale meadow with tiny flowers above the trees | the same green or the same straw, told apart by the trees alone | `ground:` in the biome files, `texture_art.rs` |
+| A turf hangs half a block deep over its side, so that a hill has its land's colour from below too | a thin edge, and brown hills | the same, `turf` |
+| A sapling can be planted on the turf of every land | on green grass only | `grows_on` in `oak.ron` |
+| A quarter of the cold plain is gravel and half of a swamp mud, in patches of 20 to 150 blocks with an edge like a border's | small spots, evenly spread | `patch:` in the biome files, `PATCH` |
+| The floor of a cold wood is a warm brown of needles, lighter than soil | darker, and from a hill hardly to be told from soil | the picture `podzol` |
+| A swamp's mud is dark and wet; the cracked red mud stays in the dry pools of the canyons | one mud for both | `mud.ron` |
+| Straw and needles give soil when he digs them, mud gives mud | each gives itself | `drops:` in the block files |
+| A valley or a canyon belongs to the land it is cut into | its own land down there, a little warmer | `still_air` in `wears.rs` |
 | The kinds of trees change over a walk of twenty minutes | over a few hundred blocks | `BELT` |
 | A wood is dense: seen from above about half of the ground is under leaves, with clearings | a third: more open, and lighter for the computer | `trees:` in the biome files |
 | Trees are big: an oak in a wood stands 9 to 17 blocks tall, one in thirty is a giant of 21 to 23 (as built, step 1); a jungle tree up to 36, a spruce up to 34, a giant up to 51 on a trunk of four logs | the small trees of today | `assets/structures/` |
@@ -697,7 +824,7 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 
 ## 17. Left out on purpose
 
-- **Flowers, high grass, reeds, cactus, bushes.** No issue names them. Their place is a `plants` list in the biome's file, and the small pass that saplings bring.
+- **Flowers, high grass, reeds, cactus, bushes.** No issue names them. §7.6 has them designed, not built.
 - **Undergrowth** on the floor of a wood (ferns, young trees, a fallen trunk): an idea for the grounds (#365), from the first wood that was walked in.
 - **Falling sand and gravel.** They should fall in the end, as in the classic game. It is a change to the simulation, not to the land; the list of things that will
   happen (`SEASONS.md` §8.1) is its home.

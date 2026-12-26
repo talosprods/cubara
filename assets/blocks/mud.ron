@@ -1,0 +1,9 @@
+Material(
+    name:   "cubara:mud",
+    solid:  true,
+    faces:  All("mud"),
+    shapes: [Full],
+    // Ticks of work at speed 1: 0.75 s bare-handed (docs/BIOMES.md 7.4).
+    hardness: Some(45),
+    tool: Some(Shovel),
+)
