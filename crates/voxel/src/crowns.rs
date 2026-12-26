@@ -1417,7 +1417,7 @@ mod tests {
                     _ => NEAR_BY,
                 };
                 let far = if kind.name == "cubara:spruce" {
-                    43
+                    44
                 } else {
                     WIDE_BY
                 };
