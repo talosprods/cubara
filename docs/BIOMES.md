@@ -224,6 +224,11 @@ nearest points and `L` the distance between them. A square that could hold a tre
 from one half at the border to nothing at `margin = 240`. So its density and its kinds change together, over about 3 km on either side: twenty
 minutes of walking from the last spruce to the first oak without one. Below a tree line the squares thin out over the last 160 blocks.
 
+**As built** (`Biomes::among`). Below the line where trees end they thin out over 240 hundredths of a degree, 160 blocks up a slope or some three kilometres of
+plain, to 15 in 100 of what the land has; over it the meadow's own low spruces stand, fewer and fewer, and 80 blocks up the last is gone. A quad wider than
+16 asks for the middle of it, and with a draw of its own it follows one land or the other: so the far wood changes its colour over the belt as the near one
+changes its trees.
+
 **A chunk asks once.** The cells round the points are convex, and mixing stays between what it mixes. A chunk has 3 x 3 points of the lattice. If the extremes of
 their air (coldest and warmest, driest and wettest) have one nearest point under every bend there can be, every column in the chunk has it, and nobody makes the
 bend. Else the bend is made at the nine points and they are asked again; only where a border truly runs does each column ask. Of 4,224 chunks round 32 borders 3,465 ask
@@ -262,16 +267,16 @@ Biome(
 
 | Biome | Point: °C, wetness | Top | Under it | Bed | Squares with a tree | Trees, by weight |
 |---|---|---|---|---|--:|---|
-| Tundra | too cold for trees | **lichen**, a quarter gravel | soil 2 | gravel | 0 | |
-| Taiga | 0, 550 | **podzol** | soil 3 | gravel | 600 | spruce 9, birch 1 |
-| Giant forest | 13, 700 | **moss** with fallen leaves | soil 4 | gravel | 650 | oak 5, giant 3, birch 2 |
-| Grassland | 12, 380 | grass | soil 4 | gravel | 12 | oak 3, birch 1 |
-| Steppe | 7, 130 | **dry grass** | soil 2 | gravel | 0 | |
-| Savanna | 26, 420 | **golden grass**, green in the wet half of the year (`SEASONS.md` §5.3) | soil 3 | sand | 30 | acacia |
+| Tundra | too cold for trees | **lichen**, a quarter gravel | soil 2 | gravel | 4 | spruce, low |
+| Taiga | 0, 550 | **podzol** | soil 3 | gravel | 700 | spruce 9, birch 1 |
+| Giant forest | 13, 700 | **moss** with fallen leaves | soil 4 | gravel | 650 | oak 14, birch 5, giant 3 |
+| Grassland | 12, 380 | grass | soil 4 | gravel | 30 | oak 3, birch 1 |
+| Steppe | 7, 130 | **dry grass** | soil 2 | gravel | 2 | oak |
+| Savanna | 26, 420 | **golden grass**, green in the wet half of the year (`SEASONS.md` §5.3) | soil 3 | sand | 45 | acacia |
 | Desert | 22, 60 | **sand** | sand 4 | sand | 0 | |
-| Rainforest | 26, 850 | **full green grass** | soil 5 | gravel | 750 | jungle tree 4, giant 1 |
+| Rainforest | 26, 850 | **full green grass** | soil 5 | gravel | 800 | jungle tree 14, giant 1 |
 | Swamp | 16, 1,500 | grass, half **mud** | mud 3 | mud | 180 | oak 3, birch 2 |
-| Alpine meadow | above the trees | **pale grass** with tiny flowers | soil 1 | gravel | 0 | |
+| Alpine meadow | above the trees | **pale grass** with tiny flowers | soil 1 | gravel | 60 | spruce, low, to 80 blocks over the line |
 
 All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `stone_at`, that comes with the canyons (#348), and the ores (#570).
 `patch` has no noise of its own: it stands where the smaller octaves of the temperature's bend (§6.3: 256, 64 and 24 blocks, weighing 3, 3 and 1) are over the value
@@ -492,7 +497,9 @@ squares that can reach it (it asks 3 x 3 chunk columns now).
    shows spruces, spruces with an oak between, half and half, oaks with a spruce, over 6 km.
 3. It holds a tree if the draw is under `share * grove / 1000`. `grove` is a slow noise from 0 to 2,000, of 256 and 64 blocks: a forest has
    clearings, and the grassland has small woods.
-4. The kind goes by the weights, the height is one of its three (the oak's: §7.5). Where a wood is thin only the small crowns stand.
+4. The kind goes by the weights, and how large it is by where it stands (`Stature`): in the thick of a wood every crown of its kind, at its edge only the small ones, over
+   the tree line the smallest. **Alone in open land** (a land with under 200 in 1,000) it is broad, and now and then the largest there is: a lone oak in a meadow
+   is one of the wood's own, not the small one of today.
 5. As now: not where a cave opened the ground or water stands, and only on a block of `grows_on`. New: not where the ground steps 2 or more (#359); and in a
    canyon only on its lush floor, not on a ledge of its wall or on what lies loose under it (`wood::grows_on`).
 
@@ -618,6 +625,8 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
 - **The climate of a patch** is one `ClimateView`. Its points are the columns' own, 256 blocks apart, up to quads of 128; two quads apart beyond: at most
   some 20 x 20 points. The rain shadow goes by heights four points apart, near and far (`ClimateRules::relief`): reading them is nearly all a view costs.
 - **Trees that are no longer drawn one by one** tint the ground by the surface's own mix of kinds. A wood is not tinted: it stands there in its leaves (§8.3).
+- **The colours of the woods** are a table beside the grounds' (`far_wood::row_of`): six kinds of tree with four greens and the dark under their crowns, and one row a land, the mean of its
+  own mix. They are no surfaces, so they take none of the 32.
 
 ## 11. Cost
 
@@ -773,9 +782,9 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 4 | `a_patch_has_its_share`, `a_land_wears_its_patches` | the table of shares is wrong, or no land reads its patch |
 | 4 | `a_biome_is_the_same_from_every_question` (one column, a chunk's tile, a far patch's quads of 16) | the near and the far go by another air |
 | 4 | `a_rule_is_asked_only_where_it_can_hold` (counted) | every column pays for the bend |
-| 5 | `species_change_gradually_across_a_border` (from a tenth to nine tenths over 2,000 blocks or more) | the belt shrinks to a line |
+| 5 | `species_change_gradually_across_a_border` (half and half where two lands meet, a tenth some 190 hundredths of a degree on, none past 240) | the belt shrinks to a line |
 | 5 | `a_recipe_takes_any_plank` (each kind, and two kinds mixed) | a bench can be made of oak only |
-| 5 | `no_tree_above_the_tree_line`, `a_giant_tree_stays_in_reach` (8 blocks out of its square) | a tree on a white top; a crown cut off |
+| 5 | `no_tree_stands_high_above_the_tree_line`; `the_trees_of_every_land_stand` (six places: each kind grows somewhere, its trunk whole to the ground under all four of its columns, the same from a chunk and from one block) | a tree on a white top; a giant that stands on air; a trunk cut by a neighbour's bough |
 | 6 | `the_strip_stops_where_the_land_rises`, `a_dry_bed_wets_nothing` | the green climbs out of its valley, or follows a river without water |
 | 6 | `a_desert_has_water_within_ten_km_nine_times_in_ten` (8 worlds; it sets `SPRING`) | no oasis, or one round every corner (over 99%) |
 | 6 | `a_delta_is_open_land` (a fifth of the trees beside it, at most) | `delta_at` is not read |
@@ -805,6 +814,8 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | Straw and needles give soil when he digs them, mud gives mud | each gives itself | `drops:` in the block files |
 | A valley or a canyon belongs to the land it is cut into | its own land down there, a little warmer | `still_air` in `wears.rs` |
 | The kinds of trees change over a walk of twenty minutes | over a few hundred blocks | `BELT` |
+| Giants stand wide apart, one in every eleven squares, with oaks and birches under them | a forest of nothing but giants | `giant_forest.ron` |
+| A few low spruces stand on the lower edge of the alpine meadow, and one now and then on the tundra | bare from the tree line on | `alpine_meadow.ron`, `tundra.ron` |
 | A wood is dense: seen from above about half of the ground is under leaves, with clearings | a third: more open, and lighter for the computer | `trees:` in the biome files |
 | Trees are big: an oak in a wood stands 9 to 17 blocks tall, one in thirty is a giant of 21 to 23 (as built, step 1); a jungle tree up to 36, a spruce up to 34, a giant up to 51 on a trunk of four logs | the small trees of today | `assets/structures/` |
 | Every kind of wood gives planks of its own colour, and a recipe takes any of them | the same planks from every tree | the item files, `group:` in the recipes |
