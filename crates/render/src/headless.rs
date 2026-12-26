@@ -118,7 +118,7 @@ pub struct Shot {
     /// A block to draw cracks on, and how far the dig has got. `None` for none.
     pub cracking: Option<([i32; 3], f32)>,
     /// Saplings to draw, by block (`SEASONS.md` §8.2).
-    pub props: Vec<[i32; 3]>,
+    pub props: Vec<([i32; 3], &'static str)>,
     /// What lies on the floor, or nothing.
     pub floor: Floor,
     /// Hotbar slots to draw along the bottom, or `None` for no HUD. Plain data

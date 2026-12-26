@@ -1792,7 +1792,7 @@ fn a_sapling_stands_in_the_grass() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
-        props: vec![above],
+        props: vec![(above, "oak_sapling")],
         floor: Default::default(),
         hotbar: None,
         panel: None,
@@ -1824,6 +1824,26 @@ fn a_sapling_stands_in_the_grass() {
             .count();
         eprintln!("pixels the sapling changed: {changed}");
         assert!(changed > 2000, "the sapling changed only {changed} pixels");
+        // A birch's sapling on the same spot is drawn as a birch's.
+        let birch = render_world(
+            &world,
+            Shot {
+                props: vec![(above, "birch_sapling")],
+                ..shot.clone()
+            },
+        )
+        .expect("the adapter that drew the oak's");
+        let other = a
+            .pixels
+            .chunks(4)
+            .zip(birch.pixels.chunks(4))
+            .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 40))
+            .count();
+        eprintln!("pixels the birch's sapling draws unlike the oak's: {other}");
+        assert!(
+            other > 500,
+            "a birch's sapling is drawn as an oak's: {other}"
+        );
     }
     assert_golden("sapling", &world, shot);
 }
