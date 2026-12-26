@@ -394,6 +394,8 @@ the sticks and the wooden pick need no recipe of their own for each tree.
   What they add to a tree near by, its faces merged one kind of tree at a time outside the engine [C]: 13 to 28 logs and 98 to 182 triangles to an acacia of 380 to 702, 24 to 57 logs
   and 16 to 86 triangles to a jungle tree of 718 to 1,706, 48 to 87 logs and 40 to 68 triangles to a giant of 2,026 to 2,922. A birch is 206 to 586 triangles, a spruce 502 to 1,472.
 - **A tip, and a strand that hangs free**, is a bunch one block wide. The rule that drops loose leaves takes two blocks off its end, so it is written two longer.
+- **A birch's crown is closed** (`closed` in its file): what would be a window in a side of it, up to two cells wide, is filled, so a hole is only at
+  its edge. Seen from the side two such windows were two eyes.
 - A crown reaches 11 blocks at most, so a chunk asks the squares within that; a wide trunk turns about its own middle.
 - **The barks are drawn light**: a trunk stands in the shade of its crown and shows a tenth of its texture's light there. As dark as real bark they were nearly
   black (measured: 3 to 11 in 100 of the light of the ground beside them).
@@ -557,6 +559,10 @@ fewer trees.
 **As built** (step 1, #364). The first two levers are in, the third is not.
 
 - **Boxes from level 1 on**, in the leaves' own texture, as many as the outline of the crown asks (`Crown::boxes_within`): with its trunk a tree is some 50
+  A spruce's skirts lie a block thick, so its boxes are sought row by row (`skirts` in its file): looked through two rows at a time, the tallest was 34
+  hundredths off its outline, now 22. At most 8 boxes a crown. **Within 12 hundredths near by are oak, acacia and birch**; a giant is up to 16, a jungle
+  tree and a spruce up to 22, and more boxes would be faces on every far tree [M]. All kinds are within 25 further out.
+- **A far wood of spruces is darker than its needles** (`far_colour: 82`, PROVISIONAL): a square lies in the open light and a near spruce shades itself.
   triangles at level 1 and some 30 at level 2, and no tree is drawn as a model of its blocks.
 - **Fewer triangles a crown.** Two thirds of the first version's were small faces: every leaf had its own light and its own shade in the corners, so
   nothing merged. A leaf now has one shade a face, by how deep it sits (`leaf_ao`), and one of two lights: in the open, or under other leaves (`leaf_light`). And
@@ -835,6 +841,9 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 5 | `the_foot_of_a_tall_tree_is_no_cellar`, `a_closed_roof_of_leaves_is_not_one_of_stone`; `an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light` | a rainforest whose floor is black, or black by the chunk where its crowns close; a platform under a giant that leaves the old light below it |
 | 5 | `a_house_where_trees_were_felled_is_dark`, `a_stone_in_the_place_of_a_bough_changes_no_light` | daylight in a room without windows, where a crown was; a shade that comes only when a chunk happens to be lit anew |
 | 5 | `every_kind_of_face_survives_the_packing` (each of the 62 colours of a far wood) | from the second kind of tree on every far wood was one dark colour |
+| 5 | `a_closed_crown_has_no_window_in_its_sides` | two dark holes in a birch, like eyes |
+| 5 | `every_kind_of_tree_has_its_outline_from_afar`, `a_tree_of_every_kind_has_the_next_forms_outline` (pinned where each kind was measured) | a tree that changes shape at a ring, unseen because only the oak was asked |
+| 5 | `a_far_wood_of_a_dark_kind_is_drawn_darker` | a far spruce wood lighter than the near one |
 | 6 | `the_strip_stops_where_the_land_rises`, `a_dry_bed_wets_nothing` | the green climbs out of its valley, or follows a river without water |
 | 6 | `a_desert_has_water_within_ten_km_nine_times_in_ten` (8 worlds; it sets `SPRING`) | no oasis, or one round every corner (over 99%) |
 | 6 | `a_delta_is_open_land` (a fifth of the trees beside it, at most) | `delta_at` is not read |
