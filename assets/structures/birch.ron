@@ -10,7 +10,7 @@ Structure(
         radius: 4,
         crowns: [
             (
-                share: 35, trunk: (10, 12), ragged: 450, grains: [17, 91, 204],
+                share: 35, trunk: (10, 12), ragged: 450, grains: [17, 91, 204], closed: true,
                 bunches: [
                     ((0, 4, 0), (3, 3, 3)),
                     ((0, 0, 0), (5, 5, 5)),
@@ -23,7 +23,7 @@ Structure(
                 ],
             ),
             (
-                share: 40, trunk: (13, 15), ragged: 500, grains: [24, 98, 211],
+                share: 40, trunk: (13, 15), ragged: 500, grains: [24, 98, 211], closed: true,
                 bunches: [
                     ((0, 5, 0), (3, 3, 3)),
                     ((0, 1, 0), (5, 4, 5)),
@@ -37,7 +37,7 @@ Structure(
                 ],
             ),
             (
-                share: 25, trunk: (17, 20), ragged: 500, grains: [31, 105, 218],
+                share: 25, trunk: (17, 20), ragged: 500, grains: [31, 105, 218], closed: true,
                 bunches: [
                     ((0, 6, 0), (3, 3, 3)),
                     ((0, 2, 0), (6, 4, 5)),

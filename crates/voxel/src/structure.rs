@@ -30,6 +30,15 @@ pub struct CanopyDef {
     /// has the one crown of [`tree_part_at`](crate::tree_part_at).
     #[serde(default)]
     pub crowns: Vec<CrownDef>,
+    /// The hundredths of its leaves' colour a far wood of them shows. A square of a far
+    /// wood lies in the open light; a crown near by that shades itself, as a spruce's
+    /// skirts do, is darker than its leaves. Chosen, not derived. PROVISIONAL.
+    #[serde(default = "full_colour")]
+    pub far_colour: u32,
+}
+
+fn full_colour() -> u32 {
+    100
 }
 
 /// One structure, as authored.
@@ -317,6 +326,7 @@ mod tests {
                     block: "cubara:oak_leaves".to_string(),
                     radius: 2,
                     crowns: Vec::new(),
+                    far_colour: 100,
                 },
                 grows_on: vec!["cubara:grass".to_string()],
                 density,

@@ -151,11 +151,15 @@ fn everything_can_be_made_from_nothing() {
         .collect();
     // The trees that stand in no land yet (`BIOMES.md` step 5): of each its log, its
     // planks, its leaves and its sapling. When they grow, this list goes.
-    let kinds = ["acacia", "birch", "giant", "jungle", "spruce"].map(|k| format!("cubara:{k}_"));
-    let (to_come, missing): (BTreeSet<&str>, BTreeSet<&str>) = missing
-        .into_iter()
-        .partition(|n| kinds.iter().any(|kind| n.starts_with(kind)));
-    assert_eq!(to_come.len(), 4 * kinds.len(), "{to_come:?}");
+    // By their whole names: the rainforest's turf starts like a jungle tree's.
+    let kinds = ["acacia", "birch", "giant", "jungle", "spruce"];
+    let of_a_tree: BTreeSet<String> = kinds
+        .iter()
+        .flat_map(|k| ["log", "plank", "leaves", "sapling"].map(|w| format!("cubara:{k}_{w}")))
+        .collect();
+    let (to_come, missing): (BTreeSet<&str>, BTreeSet<&str>) =
+        missing.into_iter().partition(|n| of_a_tree.contains(*n));
+    assert_eq!(to_come.len(), of_a_tree.len(), "{to_come:?}");
     // What nobody comes by, and why: a block that gives something else when
     // broken, and the iron pick, which only worlds of before still hold (§12.3).
     let never = BTreeSet::from([
