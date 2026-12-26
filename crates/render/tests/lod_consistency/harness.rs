@@ -427,7 +427,7 @@ impl Setup {
         }
     }
 
-    /// The same land under the game's giant forest (`--biomes wood`).
+    /// The same land under one giant forest of oaks.
     pub fn in_a_wood() -> Self {
         let mut setup = Self::new();
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/biomes");

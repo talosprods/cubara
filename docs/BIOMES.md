@@ -408,7 +408,7 @@ the sticks and the wooden pick need no recipe of their own for each tree.
 over, was green drums on posts. So the oak of a wood is **seven forms of crown, each written down as a few balls of leaves**: small ones on trunks of 6 or 7,
 larger ones on 8 to 12, and a giant on 15 to 17, three trees in a hundred and only in the heart of a wood. A trunk is as tall as its crown says. A form
 stands there in **three outlines**, a block more or less here and there and never more than one; a tree is turned by quarters and has one of four greens. The
-blocks and the models are grown from the same data, so another crown is another line in the file. Until step 8 only `--biomes wood` grows it.
+blocks and the models are grown from the same data, so another crown is another line in the file.
 
 ### 7.6 What grows on the ground
 
@@ -688,7 +688,7 @@ with the same blocks and pictures out of it:
 - A chunk is worked out once, for the job that draws it and for its neighbours' light.
 - The mesher passes over rows of like cells, shades a face from a table and reads a chunk a word at a time; the ways through a node are flooded by rows.
 
-**A frame** in a wood is measured with `--bench wood --biomes on` (at the place of `wood_eye`, in the lands' own wood). Pending (lead).
+**A frame** in a wood is measured with `--bench wood` (at the place of `wood_eye`, in the lands' own wood). Pending (lead).
 
 **The gate's frame, as counted** (#365: `frame_census`, at Low, 1920 x 1080, the mean along the bench's own camera path; its sums are the M3's lines to within
 0.2%). Triangles a frame hands the GPU, lands off / on:
@@ -743,10 +743,9 @@ half, the levers of §8.3 go in, in their order. If all three are used up, the r
 - **Worlds that exist.** `WORLDGEN_VERSION` goes up twice: with the climate (step 2, because the rivers read it; in one go with #569 if that is still open) and when the
   biomes go on (step 8). The lead gives the numbers. A world of an older version is set aside untouched and a new one starts, as at every change of the land.
   Blocks are saved by name, so the new ones move nothing.
-- **Until step 8 a switch**, off in the game: `--biomes off|wood|on`, for `--screenshot` and `--world <test dir>`. `on` is `WorldGen::with_biomes`, `wood` step 1's
-  forest over the game's own land (`WorldGen::with_wood`), which the benches take too. Off, no pin moves.
-  **Step 2 put the climate's own numbers behind the switch too** (the halved scale, `LAPSE` 150, the one swing, and the lapse the water's evaporation reads), so
-  nothing of it shows in the game and no pin or version moved with it. Where this section and §15 say that step 2 moves the climate, the rivers or the world's version, that happens at step 8.
+- **The ten lands are the game's only land** since step 8 (`WORLDGEN_VERSION` 19); until then they hung on a switch, `--biomes`, and that is gone. The climate's own
+  numbers are in the maps of every world (`LandRules::DECIDED`); its grounds and its trees come from the asset files. `cubara_server::assets::world` puts them
+  together, for the server that starts a world and for a client that joins one. `--bench wood` compares with the same land without its woods.
 - **Golden pictures.** Those on the game's own land change: `maps_coast`, `maps_horizon`, `maps_mountains` in the renderer, `fresh_world_before_the_far_terrain` and
   `fresh_world_with_the_far_terrain` in the app. Each is in the PR with both pictures and the reason. All others stand on the test land, which keeps one ground
   and a frozen copy of today's small oak: the forest pictures read `oak.ron` now, and without that copy they would move for no reason.
@@ -783,7 +782,7 @@ is built. 1 and 8 come from the map tool, the others from a scene made for the q
                                                                          '--> 7 the dark volcano (after #351)
 ```
 
-Step 2 as built moves nothing in the game: its numbers hang on `WorldGen::with_biomes`, off until step 8 (§13). The rivers, the pins and the version move there,
+Step 2 as built moved nothing in the game: the rivers, the pins and the version moved at step 8 (§13),
 and so does the winter bound on a world's start (§12).
 
 **The cost of step 3's grounds** (`examples/climate_map.rs -- cost 7`, one run in release on GitHub's Linux, not a laptop's speed; the grounds' own, with

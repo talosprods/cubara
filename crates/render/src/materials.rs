@@ -198,12 +198,12 @@ pub struct Palette {
     /// The colour bare soil averages to, as sRGB bytes; `None` leaves the
     /// textures as they are. See [`recolour_soil`].
     pub soil: Option<[u8; 3]>,
-    /// The trees are those of a world of woods (`--biomes wood`): the models are made of
+    /// The trees are those of a world of woods, as the game's: the models are made of
     /// [`StructureRegistry::in_a_wood`](cubara_voxel::StructureRegistry::in_a_wood), and
     /// their leaves have the shades of [`LEAF_GREENS`].
     pub wood: bool,
-    /// ...and each land has a ground of its own (`--biomes on`): the grass keeps its green,
-    /// which under the one forest of `--biomes wood` is a floor of moss.
+    /// ...and each land has a ground of its own, as the game's: the grass keeps its green,
+    /// which under one forest over all of the land is a floor of moss.
     pub lands: bool,
 }
 
