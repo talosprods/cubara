@@ -99,6 +99,79 @@ pub fn world_with(floors: Floors) -> World {
     )
 }
 
+/// `--starts 1,2,3`: what a new player of each of these worlds sees first, one picture
+/// each beside `path` (`name-<seed>.png`), and a line about the place in
+/// `name.txt`: the land, the height over the sea, how far the nearest water and tree
+/// are, and how long the world took to open.
+pub fn starts(
+    path: &str,
+    seeds: &[u64],
+    view: View,
+    paths: &crate::paths::SavePaths,
+    hours: &[crate::day::Moment],
+    biomes: crate::biomes::Biomes,
+) {
+    let lands = cubara_server::assets::load_block_registry();
+    let lands = cubara_voxel::BiomeRegistry::load(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/biomes"),
+        &lands,
+        &crate::biomes::structures(false),
+    )
+    .expect("assets/biomes must load");
+    let beside = std::path::Path::new(path);
+    let stem = beside
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("start");
+    let mut lines = String::new();
+    for &seed in seeds {
+        let began = std::time::Instant::now();
+        let mut server =
+            cubara_server::Server::over(crate::biomes::world(World::with_seed(seed), biomes));
+        server.open(std::path::Path::new("cubara-nonexistent-start-picture"));
+        let took = began.elapsed().as_millis();
+        let player = server
+            .local
+            .and_then(|who| server.sim.get(who))
+            .expect("a local player");
+        let [x, _, z] = player.pos.floor_block();
+        let look = player.look_dir_f32();
+        let (world, gen) = (&server.world, server.world.worldgen());
+        let land = gen
+            .biome_at(x, z)
+            .map_or("none", |id| lands.all()[usize::from(id.0)].name.as_str());
+        // The nearest column of water, ring after ring, four blocks apart.
+        let water = (0..=512).step_by(4).find(|&r| {
+            (-r..=r).step_by(4).any(|d| {
+                [[d, -r], [d, r], [-r, d], [r, d]]
+                    .iter()
+                    .any(|[dx, dz]| world.column(x + dx, z + dz).water_top.is_some())
+            })
+        });
+        let tree = gen.trunk_within(x, z, 512);
+        let far = |d: Option<i32>| d.map_or("over 512".into(), |d| d.to_string());
+        lines += &format!(
+            "seed {seed} | {land} | height {} | water {} | tree {} | at {x},{z} | yaw {:.0} pitch {:.0} | opened in {took} ms\n",
+            gen.surface_height(x, z) - cubara_world::SEA_LEVEL,
+            far(water),
+            far(tree),
+            f32::atan2(look.z, look.x).to_degrees(),
+            look.y.asin().to_degrees(),
+        );
+        log::info!("{}", lines.lines().last().unwrap_or(""));
+        let view = View {
+            eye: standing_eye(gen, x, z),
+            look: look.to_array(),
+            ..view
+        };
+        let name = beside.with_file_name(format!("{stem}-{seed}.png"));
+        let name = name.to_string_lossy().into_owned();
+        run(&name, Some(view), None, paths, hours, biomes, Some(world));
+        // After each, so a run that is cut short keeps what it made.
+        std::fs::write(beside.with_file_name(format!("{stem}.txt")), &lines).expect("write lines");
+    }
+}
+
 /// `--stand X,Z`: a block column, as two whole numbers.
 pub fn parse_column(text: &str) -> Option<(i32, i32)> {
     let (x, z) = text.split_once(',')?;
@@ -147,9 +220,17 @@ pub fn run(
     paths: &crate::paths::SavePaths,
     hours: &[crate::day::Moment],
     biomes: crate::biomes::Biomes,
+    given: Option<&World>,
 ) {
     let floors = view.map_or(Floors::Drawn, |v| v.floors);
-    let world = crate::biomes::world(world_with(floors), biomes);
+    let own;
+    let world = match given {
+        Some(world) => world,
+        None => {
+            own = crate::biomes::world(world_with(floors), biomes);
+            &own
+        }
+    };
     let woods = biomes.has_woods();
     let mut registry = load_registry();
     if woods {

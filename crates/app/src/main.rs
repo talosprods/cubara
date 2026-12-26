@@ -2244,7 +2244,35 @@ fn main() {
         // --menu "line one\nline two"`, `\n` unescaped since a shell arg
         // can't carry a real newline).
         let menu = value("--menu").map(|m| m.replace("\\n", "\n"));
-        screenshot::run(path, view, menu, &paths, &hours, biomes);
+        // `--starts 1,2,3`: the first sight of each of these worlds, instead.
+        if let Some(seeds) = value("--starts") {
+            let seeds: Vec<u64> = seeds
+                .split(',')
+                .map(|s| {
+                    s.trim().parse().unwrap_or_else(|_| {
+                        eprintln!("--starts takes seeds, e.g. --starts 1,2,3");
+                        std::process::exit(2);
+                    })
+                })
+                .collect();
+            let view = view.unwrap_or(screenshot::View {
+                eye: [0.0; 3],
+                look: [1.0, -0.2, 0.0],
+                radius: streaming::render_radius_chunks(),
+                size: value("--size")
+                    .and_then(bench::parse_size)
+                    .unwrap_or((640, 360)),
+                far_quad_scale,
+                far_trees,
+                floors,
+                palette,
+                water_look,
+                light,
+            });
+            screenshot::starts(path, &seeds, view, &paths, &hours, biomes);
+            return;
+        }
+        screenshot::run(path, view, menu, &paths, &hours, biomes, None);
         return;
     }
 
