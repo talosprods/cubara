@@ -639,9 +639,10 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
   it): a wall turns to stone from a fall of 0.45 blocks a block to nine tenths at 1.75, a top from 0.65 to one tenth at 1.65. PROVISIONAL: such falls are
   rare in today's land, and new land draws the lines again.
 - **Room for the id.** A face stays three words. In the second word `top` goes from 18 to 14 bits (-8,192 to 8,191; the world spans -6,500 to
-  4,096) and `rise` from 14 to 13 (8,191; a taller wall is two faces). That frees **5 bits: 32 surfaces**. Spoken for: 31, namely the seven every world has (§7.3; sand and gravel for beds,
-  beaches and patches are among them), ten biomes, mud, two lands with their patches mixed in, bare rock, the leaves of six trees and the mixed leaves of four
-  woods. Bare rock has a number in the generator's table that no face names: rock and volcano are the face's kind (`PHASE3_ARCHITECTURE.md` §12.27.2). The
+  4,096) and `rise` from 14 to 13 (8,191; a taller wall is two faces). That frees **5 bits: 32 surfaces**. Spoken for: 25, namely the seven every world has (§7.3; sand and gravel for beds
+  and beaches are among them), ten biomes, mud, the heath and the flowers, four lands with their patches mixed in, and bare rock. Of the seven that
+  are free, four are kept so: for a volcano's dark ground and for what a later land may need. Leaves take none, for the woods have a table of their
+  own (below). Bare rock has a number in the generator's table that no face names: rock and volcano are the face's kind (`PHASE3_ARCHITECTURE.md` §12.27.2). The
   table refuses the 33rd.
 - **Colours.** `far.wgsl` has one set of four colours for the whole world (top, side, soil, stone). Top, side and soil become a table of 32 rows,
   1.5 KB (the stone stays the face's kind of rock), read in the vertex stage where the four are read now. The pixel stage reads no uniform: that cost the M3 a quarter of its frames once (`BENCHMARKS.md` ⁶⁰).

@@ -842,12 +842,9 @@ fn every_ground_has_a_number_under_32() {
     let surfaces = surfaces();
     let all = surfaces.all();
     eprintln!("{} grounds", all.len());
-    // The leaves of six trees by their season want ten more (§10).
-    assert!(
-        all.len() + 10 <= super::biome::MAX_SURFACES,
-        "{}",
-        all.len()
-    );
+    // Four stay free, for a volcano's dark ground and what a later land may need (§10).
+    // The woods' leaves take none: their colours are a table of their own.
+    assert!(all.len() + 4 <= super::biome::MAX_SURFACES, "{}", all.len());
     assert_eq!(all.iter().filter(|s| s.rock).count(), 1);
     // Beside the biomes' own, which keep a number each, no ground is there twice.
     let first = usize::from(surfaces.of_biome(BiomeId(0)).0) + 10;
