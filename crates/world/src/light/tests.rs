@@ -1225,6 +1225,50 @@ fn under_trees(tops: &LandTops, height: i32) -> impl Iterator<Item = ([usize; 2]
     rows.filter(move |(_, [ground, leaf])| leaf - ground >= height)
 }
 
+/// **A chunk is worked out once**, for the job that draws it and for its neighbours', which
+/// ask what it is to light: whichever comes first. And a mesh is the same as the one of a
+/// job that finds nothing made.
+#[test]
+fn a_chunk_is_worked_out_once_for_all_that_ask() {
+    let (world, land, _) = the_lands();
+    let blocks = land.blocks;
+    let registry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
+    let registry = BlockRegistry::load(&registry).expect("assets/blocks");
+    let snapshot = world.snapshot();
+    let mesh = |nodes: Vec<NodeKey>, land: &FactsCache| {
+        crate::mesh::mesh_nodes_at_rest(&snapshot, &registry, &|_| 0, nodes, blocks, Some(land))
+    };
+    let [x, z] = TALL_WOODS[1];
+    let ground = world.surface_height(x, z).div_euclid(SIZE);
+    let [cx, cz] = [x, z].map(|v| v.div_euclid(SIZE));
+    let nodes: Vec<_> = (0..45)
+        .map(|k| NodeKey::new(0, [cx + k % 3, ground - 1 + k / 9, cz + k / 3 % 3]))
+        .collect();
+    let together = mesh(nodes, &land);
+    let mut made = land.worked_out.lock().expect("the list's lock").clone();
+    let all = made.len();
+    made.sort();
+    made.dedup();
+    assert_eq!(made.len(), all, "some were worked out again");
+    let drawn = together.iter().filter(|node| node.geometry.is_some());
+    assert!(drawn.clone().count() > 12, "a ground with crowns over it");
+    for node in drawn.step_by(5) {
+        let alone = mesh(vec![node.node], &FactsCache::new(blocks, &registry));
+        let of = |node: &crate::mesh::BuiltNode| {
+            let mesh = node
+                .geometry
+                .as_ref()
+                .map(|g| (g.mesh.vertices.clone(), g.mesh.indices.clone()));
+            (node.links, mesh)
+        };
+        assert!(
+            of(&alone[0]) == of(node),
+            "another mesh for {:?}",
+            node.node
+        );
+    }
+}
+
 /// **Under tall trees it is as light as under low ones** (`docs/BIOMES.md` §8.3): the foot
 /// of a giant is further from the sky than light goes, and its leaves let the daylight
 /// through as far down as the land. What a rule of the world reads has the dark there.

@@ -667,39 +667,28 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
 | A frame in a forest | | 0.35 to 0.5 ms more [E, §8.3] | step 1 |
 | Memory; a tick of the server | | 0.3 MB of climate, 2 KB of colours, no surface is kept; nothing a tick | step 2 |
 
-**Step 1, as measured**, the wood off and on by turns in one run, a job on one thread of GitHub's Linux (`--bench wood --turns 0`, twice, 1% apart at most):
+**What a wood costs the workers now**, without its trees / with them (times), in ms, one thread of GitHub's Linux, the fastest of three, run twice and
+by turns with the code before. "Without" is the same land with the game's lone oaks. A level 0 to 2 entry is a column of chunks (16, 32 and 64 blocks wide), its jobs
+sharing what they work out as in the game; a far entry is a whole patch of quads of that many blocks, the maps already made. Machines differ: read the factor.
 
-| A job at the wood eye, in ms | No wood | A wood | |
-|---|--:|--:|--:|
-| Level 0, a chunk that holds the surface | 1.52 | 2.51 | +65% |
-| Level 1 | 5.36 | 7.36 | +37% |
-| Level 2 | 11.03 | 12.60 | +14% |
-| Level 3 | 18.65 | 20.48 | +10% |
-| A far patch, quads of 8 / 16 / 32 / 64 | 105 / 138 / 323 / 223 | 107 / 144 / 326 / 240 | +2 / 5 / 1 / 7% |
+| | Level 0 | Level 1 | Level 2 | Quads of 8 | 16 | 32 | 64 |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| Rainforest | 0.85 / 1.25 (1.47) | 1.94 / 2.22 (1.14) | 4.49 / 5.06 (1.13) | 32 / 33 (1.04) | 54 / 58 (1.07) | 168 / 171 (1.02) | 83 / 93 (1.13) |
+| Giant forest | 1.42 / 2.08 (1.46) | 6.99 / 8.76 (1.25) | 10.83 / 12.40 (1.14) | 97 / 98 (1.02) | 145 / 152 (1.05) | 257 / 261 (1.02) | 76 / 93 (1.24) |
+| Taiga | 1.08 / 1.44 (1.33) | 3.33 / 3.74 (1.12) | 7.77 / 8.53 (1.10) | 83 / 84 (1.02) | 140 / 145 (1.03) | 360 / 368 (1.02) | 83 / 111 (1.34) |
+| Grassland | 2.14 / 2.39 (1.12) | 17.93 / 22.19 (1.24) | 30.54 / 32.33 (1.06) | 124 / 126 (1.02) | 173 / 178 (1.03) | 200 / 206 (1.03) | 82 / 99 (1.21) |
+| Savanna | 0.98 / 1.09 (1.11) | 2.45 / 2.63 (1.07) | 5.45 / 5.89 (1.08) | 52 / 53 (1.02) | 105 / 107 (1.03) | 185 / 190 (1.03) | 75 / 92 (1.22) |
 
-**A chunk in a wood is dearer than the table above guessed**, two thirds more and not a quarter, for its four times as many faces. On the land before the mountains, at
-another eye and on another of GitHub's machines, it was 0.86 to 1.36 ms (+59%), a level-1 node 1.53 to 1.73 and a level-2 node 3.94 to 4.27: why level 1 takes 2 ms more
-in a wood here was not looked into. Two things pay for part of it: a job works out the trees over its columns once, and the mesher reads each block once. Timed there beside
-the old mesher in the same program, that took 7 to 12% off the job of a chunk or a node without a wood and 8 to 13% off one in a wood; a far patch meshes no blocks and
-gains nothing. What is left at level 0 is leaves; the third lever, fewer trees, would take it off.
+The aim of 1.5 at level 0 is met. Quads of 64 are above the 1.15 that was aimed at in four of five: the bare ground under them became twice as cheap. What was done,
+with the same blocks and pictures out of it:
 
-**Step 5, as counted**: the woods of five lands beside the same ground without trees and beside the oak wood of step 1, on one thread of GitHub's Linux, the fastest of
-three. (The giant forest had 650 trees in 1,000 squares then, and has 360 now.) A column is what stands over 16 x 16 blocks at level 0, 32 x 32 at level 1 and 64 x 64 at level 2, the mean of 25.
+- A far patch asks of a whole quad which lands can stand in it, and of a single square only where that leaves it open.
+- It works out the air once a quad from its own view, and a wide quad keeps the columns and fits it has asked for.
+- A world keeps the trees its jobs have worked out, by chunk column, and a chunk is made with its trees in one pass.
+- A chunk is worked out once, for the job that draws it and for its neighbours' light.
+- The mesher passes over rows of like cells, shades a face from a table and reads a chunk a word at a time; the ways through a node are flooded by rows.
 
-| ms for a column (its faces): bare / oaks / its own | Level 0 | Level 1 | Level 2 |
-|---|--:|--:|--:|
-| Rainforest | 1.2 / 1.2 / **2.3** (182 / 242 / 534) | 2.4 / 2.0 / **2.7** (279 / 328 / 352) | 5.8 / 4.4 / **6.1** (519 / 589 / 580) |
-| Giant forest | 3.0 / 6.2 / **7.8** (303 / 746 / 1,125) | 9.3 / 11.2 / **11.2** (415 / 467 / 468) | 14.6 / 16.0 / **16.3** (589 / 645 / 649) |
-| Taiga | 1.9 / 1.7 / **3.5** (317 / 510 / 709) | 4.4 / 2.4 / **4.9** (394 / 445 / 444) | 10.3 / 5.8 / **10.9** (574 / 636 / 633) |
-| Grassland, a grove | 6.2 / 13.2 / **9.4** (231 / 808 / 323) | 21.8 / 28.1 / **25.9** (388 / 463 / 410) | 37.6 / 41.6 / **41.5** (541 / 659 / 568) |
-| Savanna | 1.6 / 2.5 / **2.5** (325 / 914 / 397) | 3.3 / 3.1 / **3.5** (444 / 482 / 445) | 7.1 / 6.9 / **7.6** (576 / 645 / 578) |
-
-- **At level 0 a wood of a land costs 1.9 to 2.6 times its bare ground**, above the 1.5 that was aimed at, and above the 1.65 of the oaks at the wood eye: the crowns are
-  larger and the trees two to four times as tall, so more chunks hold leaves. From level 1 on it is 1.05 to 1.2 times. The lever is the third of §8.3, fewer trees.
-- **A far patch** of quads of 8, 16 and 32 costs what it did (within a tenth, the savanna's a quarter more at 32). **One of quads of 64 with open land in it takes 0.5 s and not
-  0.14**: of 262,144 squares four in five ask for the land they stand in, at 1.4 µs each, since a land with a rainforest somewhere has room for 800 trees in 1,000 squares.
-  There are some five of those round an eye. The lever is to know of a whole quad which lands can stand in it (`Biomes::certain`), and not to ask square by square.
-- **A frame** is measured with `--bench wood --biomes on` (at the place of `wood_eye`, in the lands' own wood). Pending (lead).
+**A frame** in a wood is measured with `--bench wood --biomes on` (at the place of `wood_eye`, in the lands' own wood). Pending (lead).
 
 **The gate's frame, as counted** (#365: `frame_census`, at Low, 1920 x 1080, the mean along the bench's own camera path; its sums are the M3's lines to within
 0.2%). Triangles a frame hands the GPU, lands off / on:

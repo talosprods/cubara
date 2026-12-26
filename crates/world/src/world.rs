@@ -1107,13 +1107,23 @@ impl WorldSnapshot {
     /// to disk). A player's edit is only ever visible in the always-present
     /// full-resolution near field the ring schedule keeps around them.
     pub fn node_at(&self, node: NodeKey, blocks: TerrainBlocks) -> Option<NodeChunk> {
+        self.node_over(node, blocks, |chunk| self.unedited_chunk(chunk, blocks))
+    }
+
+    /// [`node_at`](Self::node_at), a chunk of level 0 laid over the `unedited` one.
+    pub(crate) fn node_over(
+        &self,
+        node: NodeKey,
+        blocks: TerrainBlocks,
+        unedited: impl FnOnce(ChunkCoord) -> Chunk,
+    ) -> Option<NodeChunk> {
         if self.is_certainly_sky(node, blocks) {
             return None;
         }
         if node.level == 0 {
-            return self
-                .chunk_at(node.chunk_origin(), blocks)
-                .map(NodeChunk::Uniform);
+            let coord = node.chunk_origin();
+            let chunk = self.with_its_edits(coord, unedited(coord));
+            return (!chunk.is_empty()).then_some(NodeChunk::Uniform(chunk));
         }
         let chunk = self.worldgen.generate_aniso(
             node.world_origin(),
@@ -1220,7 +1230,7 @@ impl WorldSnapshot {
     }
 
     fn build_chunk(&self, coord: ChunkCoord, blocks: TerrainBlocks) -> Chunk {
-        self.chunk_with(coord, blocks, true)
+        self.with_its_edits(coord, self.unedited_chunk(coord, blocks))
     }
 
     /// The chunk at `coord` as it is before any player touches it: terrain
@@ -1235,43 +1245,23 @@ impl WorldSnapshot {
     /// [`build_chunk`]: Self::build_chunk
     /// [`load_chunk_edits`]: World::load_chunk_edits
     pub fn unedited_chunk(&self, coord: ChunkCoord, blocks: TerrainBlocks) -> Chunk {
-        self.chunk_with(coord, blocks, false)
+        // The whole chunk at once: one tile, one river query for its 16 x 16
+        // columns (issue #354), its trees resolved once, not one per block.
+        self.worldgen.chunk_with_trees(coord.world_block(), blocks)
     }
 
-    fn chunk_with(&self, coord: ChunkCoord, blocks: TerrainBlocks, overlay_edits: bool) -> Chunk {
-        let size = Chunk::SIZE as i32;
-        // In a wood one tile for the job, wide enough for the trees that reach in.
-        let gen = &*self.worldgen.for_a_chunk_of_trees([coord.x, coord.z]);
-        // Resolved once for the whole chunk. Which trees can reach a voxel
-        // depends only on its chunk column, so this is the hoist the structure
-        // pass was designed around -- doing it per voxel instead costs nine
-        // hashes 8,192 times over and takes radius-64 from ~3,500 FPS to ~500.
-        let trees = gen.trees_of_chunk([coord.x, coord.z], blocks);
-
-        // The terrain of the whole chunk at once: one tile, one river query for
-        // its 16 x 16 columns (issue #354), not one per block.
-        let terrain = gen.generate([coord.x * size, coord.y * size, coord.z * size], 1, blocks);
-        let edits = if overlay_edits {
-            self.edits.chunk(coord)
-        } else {
-            &[]
-        };
+    /// The `unedited` chunk at `coord` with what the players changed there.
+    fn with_its_edits(&self, coord: ChunkCoord, unedited: Chunk) -> Chunk {
+        let edits = self.edits.chunk(coord);
+        if edits.is_empty() {
+            return unedited;
+        }
         Chunk::from_fn(|lx, ly, lz| {
-            let wx = coord.x * size + lx as i32;
-            let wy = coord.y * size + ly as i32;
-            let wz = coord.z * size + lz as i32;
-            if !edits.is_empty() {
-                let cell = ChunkCoord::local_index([wx, wy, wz]);
-                if let Ok(at) = edits.binary_search_by_key(&cell, |&(cell, _)| cell) {
-                    return edits[at].1;
-                }
+            let cell = ChunkCoord::local_index([lx, ly, lz].map(|v| v as i32));
+            match edits.binary_search_by_key(&cell, |&(cell, _)| cell) {
+                Ok(at) => edits[at].1,
+                Err(_) => unedited.get(lx, ly, lz),
             }
-            if let Some(oak) = blocks.oak {
-                if let Some(block) = gen.tree_block_at(&trees, wx, wy, wz, oak) {
-                    return block;
-                }
-            }
-            terrain.get(lx, ly, lz)
         })
     }
 

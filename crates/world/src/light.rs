@@ -92,13 +92,14 @@ impl LightFacts {
         let mut opaque: ChunkRows = [0; Chunk::SIZE * Chunk::SIZE];
         let mut dim: ChunkRows = [0; Chunk::SIZE * Chunk::SIZE];
         let mut lamps: Vec<(u8, ChunkRows)> = Vec::new();
-        let first = class(chunk.get(0, 0, 0));
-        let (mut block, mut kind, mut uniform) = (chunk.get(0, 0, 0), first, true);
+        let blocks = chunk.blocks();
+        let first = class(blocks[0]);
+        let (mut block, mut kind, mut uniform) = (blocks[0], first, true);
         for y in 0..Chunk::SIZE {
             for z in 0..Chunk::SIZE {
                 let row = y * Chunk::SIZE + z;
-                for x in 0..Chunk::SIZE {
-                    let here = chunk.get(x, y, z);
+                let cells = &blocks[(z * Chunk::SIZE + y) * Chunk::SIZE..][..Chunk::SIZE];
+                for (x, &here) in cells.iter().enumerate() {
                     if here != block {
                         (block, kind) = (here, class(here));
                         uniform &= kind == first;
@@ -173,6 +174,10 @@ impl LightFacts {
 /// to walk. 512 bytes each and a little more, so 6 MB. PROVISIONAL.
 const KEEP_FACTS: usize = 12_288;
 
+/// How many of the chunks themselves: those a neighbour has asked the light of before their
+/// own job came by, the shell round what is drawn. 2 KB each at most, so 4 MB. PROVISIONAL.
+const KEEP_CHUNKS: usize = 2048;
+
 /// How many chunk columns' tops: 23 x 23 for the finest level, and as many
 /// again. 2 KB each. PROVISIONAL.
 const KEEP_TOPS: usize = 1024;
@@ -191,6 +196,12 @@ pub struct FactsCache {
     /// edit can be a lamp, and no chunk has to be made to know that.
     land_has_lamps: bool,
     facts: Keep<ChunkCoord, LightFacts>,
+    /// The chunks those were read from, until the job comes by that draws them
+    /// ([`unedited`](Self::unedited)).
+    chunks: Keep<ChunkCoord, Chunk>,
+    /// Every chunk worked out for either, for the test that none is twice.
+    #[cfg(test)]
+    worked_out: std::sync::Mutex<Vec<ChunkCoord>>,
     tops: Keep<[i32; 2], LandTops>,
     /// How often a chunk column's tops were worked out for an edit
     /// ([`EditLight`]). Counted so that a test can hold a batch to the few
@@ -218,14 +229,14 @@ pub(crate) struct LandTops {
     bare: SkyTops,
     highest: i32,
     /// What the trees of a wood fill of the column; `None` where none reaches it.
-    canopy: Option<Canopy>,
+    canopy: Option<Arc<Canopy>>,
     roofs: Option<SkyTops>,
 }
 
 impl LandTops {
     /// The wood over the column, if one is.
     pub(crate) fn canopy(&self) -> Option<&Canopy> {
-        self.canopy.as_ref()
+        self.canopy.as_deref()
     }
 
     /// The top of the bare land in the column `(x, z)`, 0 to 15 each.
@@ -276,6 +287,9 @@ impl FactsCache {
             classes: registry.ids().map(|id| registry.light(id)).collect(),
             land_has_lamps: land.any(|id| registry.light(id).1 > 0),
             facts: Keep::new(facts),
+            chunks: Keep::new(KEEP_CHUNKS),
+            #[cfg(test)]
+            worked_out: Default::default(),
             tops: Keep::new(tops),
             edit_walks: AtomicU64::new(0),
         }
@@ -305,7 +319,7 @@ impl FactsCache {
     pub(crate) fn land_tops(&self, world: &WorldSnapshot, [cx, cz]: [i32; 2]) -> Arc<LandTops> {
         let make = || {
             let (x0, z0) = (cx * SIZE, cz * SIZE);
-            let land = world.worldgen.for_a_chunk_of_trees([cx, cz]);
+            let land = &world.worldgen;
             let land = land.tiled([x0, z0], [x0 + SIZE - 1, z0 + SIZE - 1]);
             let trees = land.trees_near(cx, cz, self.blocks);
             // Each column's top with its trees, and without.
@@ -336,15 +350,37 @@ impl FactsCache {
             return Arc::new(LightFacts::Uniform(LightPass::Clear, 0));
         }
         let make = || {
-            let chunk = world.unedited_chunk(coord, self.blocks);
-            let facts = LightFacts::of(&chunk, |block| self.class(block));
-            debug_assert!(
-                self.land_has_lamps || facts.has_no_lamp(),
-                "the land has a lamp at {coord:?} of a block `keeping` does not list"
-            );
-            facts
+            let chunk = || self.work_out(world, coord);
+            self.facts_of(coord, &self.chunks.get(coord, chunk).0)
         };
         self.facts.get(coord, make).0
+    }
+
+    fn facts_of(&self, coord: ChunkCoord, unedited: &Chunk) -> LightFacts {
+        let facts = LightFacts::of(unedited, |block| self.class(block));
+        debug_assert!(
+            self.land_has_lamps || facts.has_no_lamp(),
+            "the land has a lamp at {coord:?} of a block `keeping` does not list"
+        );
+        facts
+    }
+
+    /// **The chunk at `coord` as the land has it, for the job that draws it.** The job of a
+    /// neighbour that stands in its light has mostly made it to know what it is to light, and
+    /// else this one says so for those that come after: no chunk is worked out twice.
+    pub(crate) fn unedited(&self, world: &WorldSnapshot, coord: ChunkCoord) -> Arc<Chunk> {
+        let made = self.chunks.take(coord);
+        made.unwrap_or_else(|| {
+            let chunk = self.work_out(world, coord);
+            self.facts.get(coord, || self.facts_of(coord, &chunk));
+            Arc::new(chunk)
+        })
+    }
+
+    fn work_out(&self, world: &WorldSnapshot, coord: ChunkCoord) -> Chunk {
+        #[cfg(test)]
+        self.worked_out.lock().expect("the list's lock").push(coord);
+        world.unedited_chunk(coord, self.blocks)
     }
 
     /// The highest block that is not clear in each column of a chunk column,

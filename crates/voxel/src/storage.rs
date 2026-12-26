@@ -108,22 +108,28 @@ impl ChunkStorage {
         if ids.iter().all(|&id| id == first) {
             return ChunkStorage::Uniform(first);
         }
-        let mut palette: Vec<BlockId> = Vec::new();
+        let mut palette: Vec<BlockId> = vec![first];
         let mut indices: Vec<u32> = Vec::with_capacity(ids.len());
+        // Neighbours are mostly the same block.
+        let mut last = (first, 0);
         for &id in ids {
-            let pi = match palette.iter().position(|&p| p == id) {
-                Some(pi) => pi,
-                None => {
+            if id != last.0 {
+                let there = palette.iter().position(|&p| p == id);
+                let pi = there.unwrap_or_else(|| {
                     palette.push(id);
                     palette.len() - 1
-                }
-            };
-            indices.push(pi as u32);
+                });
+                last = (id, pi as u32);
+            }
+            indices.push(last.1);
         }
         let bits = bits_for_len(palette.len());
         let mut data = zero_words(bits, ids.len());
-        for (idx, &pi) in indices.iter().enumerate() {
-            set_packed(&mut data, bits, idx, pi);
+        // Word by word what `set_packed` writes one by one.
+        let words = indices.chunks(values_per_word(bits));
+        for (word, values) in data.iter_mut().zip(words) {
+            let packed = values.iter().rev();
+            *word = packed.fold(0, |word, &pi| word << bits | u64::from(pi));
         }
         ChunkStorage::Palette {
             palette,
@@ -142,6 +148,28 @@ impl ChunkStorage {
                 data,
             } => palette[get_packed(data, *bits, idx) as usize],
         }
+    }
+
+    /// The blocks of all `volume` cells in their order, for who reads every one: a word at
+    /// a time, where [`get`](Self::get) finds each by itself.
+    pub(crate) fn ids(&self, volume: usize) -> Vec<BlockId> {
+        let (palette, bits, data) = match self {
+            ChunkStorage::Uniform(id) => return vec![*id; volume],
+            ChunkStorage::Palette {
+                palette,
+                bits,
+                data,
+            } => (palette, *bits, data),
+        };
+        let mut ids = Vec::with_capacity(volume);
+        for &word in data {
+            let mut left = word;
+            for _ in 0..values_per_word(bits).min(volume - ids.len()) {
+                ids.push(palette[(left & ((1 << bits) - 1)) as usize]);
+                left >>= bits;
+            }
+        }
+        ids
     }
 
     /// Write `id` at `idx`, promoting `Uniform -> Palette` on the first

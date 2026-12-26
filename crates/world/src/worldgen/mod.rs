@@ -1220,6 +1220,9 @@ pub struct WorldGen {
     skies: wears::Skies,
     /// The woods on the land ([`with_wood`](Self::with_wood)). Off in the game.
     wood: Option<wood::Wood>,
+    /// Their trees that the jobs of this world have worked out. Of this land with these
+    /// woods: who changes either begins with none.
+    grown: std::sync::Arc<wood::Grown>,
     /// Set by [`over_test_land`](Self::over_test_land): the height is the old
     /// land's frozen formula (`test_land.rs`), the maps are not asked.
     #[cfg(feature = "test-land")]
@@ -1259,6 +1262,10 @@ const TILED_LOD_QUAD: i32 = map::maps::TILED_QUAD;
 struct LodGround {
     q: i32,
     view: map::maps::View<'static>,
+    /// The fits its columns were last mixed of: many are asked beside each other.
+    last: map::maps::LastFits,
+    /// The columns it was made for.
+    area: ([i32; 2], [i32; 2]),
 }
 
 impl std::fmt::Debug for LodGround {
@@ -1322,6 +1329,7 @@ impl WorldGen {
             surfaces: None,
             skies: Default::default(),
             wood: None,
+            grown: Default::default(),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -1369,6 +1377,7 @@ impl WorldGen {
     /// maps stay as they are, for the trees move no ground.
     pub fn with_wood(mut self, wood: wood::Wood) -> Self {
         self.wood = Some(wood);
+        self.grown = Default::default();
         self
     }
 
@@ -1379,6 +1388,7 @@ impl WorldGen {
     pub fn without_grounds(&self) -> Self {
         let mut bare = self.clone();
         bare.surfaces = None;
+        bare.grown = Default::default();
         bare
     }
 
@@ -1387,6 +1397,7 @@ impl WorldGen {
     #[cfg(test)]
     pub(crate) fn with_grounds_only(mut self, surfaces: std::sync::Arc<biome::Surfaces>) -> Self {
         self.surfaces = Some(surfaces);
+        self.grown = Default::default();
         self
     }
 
@@ -1502,7 +1513,12 @@ impl WorldGen {
         WorldGen {
             seed: self.seed,
             maps: self.maps.clone(),
-            lod: Some(std::sync::Arc::new(LodGround { q, view })),
+            lod: Some(std::sync::Arc::new(LodGround {
+                q,
+                view,
+                last: Default::default(),
+                area: (min, max),
+            })),
             tile: None,
             rivers: lakes.filter(|l| !l.is_empty()).map(std::sync::Arc::new),
             scratch: self.scratch.clone(),
@@ -1519,6 +1535,7 @@ impl WorldGen {
             surfaces: self.surfaces.clone(),
             skies: self.skies_of_patch(q, min, max),
             wood: self.wood.clone(),
+            grown: self.grown.clone(),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -1556,8 +1573,11 @@ impl WorldGen {
     /// The maps' plane at a column, 1/256 block above the sea: the land no river has cut
     /// and no canyon lifted, the same from every generator of the world.
     fn plane_before_rivers(&self, x: i32, z: i32) -> i32 {
-        match self.lod {
-            Some(_) => self.maps.ground(x, z),
+        match &self.lod {
+            Some(lod) => {
+                let here = lod.view.land_here(x, z, &lod.last);
+                here.unwrap_or_else(|| self.maps.ground(x, z))
+            }
             None => self.plane_at(x, z).0,
         }
     }
@@ -1620,6 +1640,7 @@ impl WorldGen {
             surfaces: self.surfaces.clone(),
             skies: self.skies_of_tile(min, max),
             wood: self.wood.clone(),
+            grown: self.grown.clone(),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -1630,8 +1651,14 @@ impl WorldGen {
     /// columns again and again. Without a tile it has no area to remember and
     /// is returned as it is; with one it remembers already, what is there is
     /// kept, and every clone of it shares it ([`tiled`](Self::tiled) over an
-    /// area inside is one).
+    /// area inside is one). The generator of a wide far quad remembers the columns its
+    /// quads are judged on: their tops ask them, and then what those wear.
     pub fn remembering(mut self) -> WorldGen {
+        if let Some(lod) = self.lod.as_ref().filter(|_| self.columns.is_none()) {
+            let (_, step, lead) = Self::sampling(lod.q, crate::far::TOP_SAMPLES);
+            let columns = columns::Columns::of_quads(lod.area.0, lod.area.1, [step, lead]);
+            self.columns = Some(std::sync::Arc::new(columns));
+        }
         if self.columns.is_none() {
             self.columns = self.tile.as_ref().map(|tile| {
                 let (min, max) = tile.area();
@@ -1839,7 +1866,7 @@ impl WorldGen {
     /// cuts it ([`ground_at`](Self::ground_at)'s first step).
     fn plane_at(&self, x: i32, z: i32) -> (i32, bool) {
         match (&self.lod, &self.tile) {
-            (Some(l), _) => (l.view.ground_lod(x, z), false),
+            (Some(l), _) => (l.view.ground_lod_beside(x, z, &l.last), false),
             (None, Some(t)) => match t.get(x, z) {
                 Some(g) => (g, true),
                 None => (self.maps.ground(x, z), false),
@@ -3850,17 +3877,10 @@ impl WorldGen {
         self.rock.as_ref()
     }
 
-    /// The block at a world position given an already-known
-    /// `surface_height(x, z)`, or `None` for air: one block of level 0.
+    /// The block at a world position in a column of that ground, or `None` for
+    /// air: one block of level 0.
     /// (A coarse cell is [`coarse_block`](Self::coarse_block).)
-    fn block_at_on_surface(
-        &self,
-        [x, y, z]: [i32; 3],
-        surface: i32,
-        rocks: &Rocks,
-    ) -> Option<BlockId> {
-        let own = self.ground_at(x, z);
-        debug_assert_eq!(own.surface, surface, "the surface of this column");
+    fn block_on(&self, [x, y, z]: [i32; 3], own: Ground, rocks: &Rocks) -> Option<BlockId> {
         let wears = if own.surface - y <= self.deepest_loose() {
             self.wears_over(x, z, own)
         } else {
@@ -3997,7 +4017,7 @@ impl WorldGen {
         blocks: TerrainBlocks,
     ) -> Option<BlockId> {
         let rocks = Rocks::alone(self, blocks);
-        self.block_at_on_surface([x, y, z], self.surface_height(x, z), &rocks)
+        self.block_on([x, y, z], self.ground_at(x, z), &rocks)
     }
 
     pub fn block_at(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> Option<BlockId> {
@@ -4016,16 +4036,25 @@ impl WorldGen {
 
     fn block_of_rocks(&self, [x, y, z]: [i32; 3], rocks: &Rocks) -> Option<BlockId> {
         let blocks = rocks.blocks;
+        // The ground is asked once, and a job has the heights of its columns.
+        let known = self.columns.is_some().then(|| self.column(x, z));
+        let ground = std::cell::OnceCell::new();
+        let own = || *ground.get_or_init(|| self.ground_at(x, z));
+        let surface = || known.map_or_else(|| own().surface, |column| column.surface);
         if let Some(oak) = blocks.oak {
             let trees = self.trees_over(x, z, blocks);
             // Trees sit *on* the terrain, so they win where they overlap air
             // and lose to nothing -- a trunk is never inside solid ground,
             // because it starts one block above the surface.
-            if let Some(block) = self.tree_block_at(&trees, x, y, z, oak) {
+            if let Some(block) = self.tree_block_at(&trees, [x, y, z], surface, oak) {
                 return Some(block);
             }
         }
-        self.block_at_on_surface([x, y, z], self.surface_height(x, z), rocks)
+        let over = |column: Column| y > column.surface.max(column.water_top.unwrap_or(i32::MIN));
+        if known.is_some_and(over) {
+            return None;
+        }
+        self.block_on([x, y, z], own(), rocks)
     }
 
     /// Whether `(x, y, z)` is solid **including trees**, given the ids that
@@ -4038,7 +4067,9 @@ impl WorldGen {
     pub fn is_solid_with_trees(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> bool {
         if let Some(oak) = blocks.oak {
             let trees = self.trees_over(x, z, blocks);
-            if !trees.is_empty() && self.tree_block_at(&trees, x, y, z, oak).is_some() {
+            let surface = || self.surface_height(x, z);
+            let block = || self.tree_block_at(&trees, [x, y, z], surface, oak);
+            if !trees.is_empty() && block().is_some() {
                 return true;
             }
         }
@@ -4094,21 +4125,46 @@ impl WorldGen {
             let cells = self.coarse_cells(origin, [N; 3], [step; 2], &ground, &rocks);
             return Chunk::from_fn(|lx, ly, lz| cells[lx + N * (ly + N * lz)]);
         }
+        self.chunk_among(origin, blocks, |_, _| None)
+    }
+
+    /// The chunk whose lowest block is `origin`, with its trees: what
+    /// [`block_at`](Self::block_at) gives block by block.
+    pub(crate) fn chunk_with_trees(&self, origin: [i32; 3], blocks: TerrainBlocks) -> Chunk {
+        let Some(oak) = blocks.oak else {
+            return self.generate(origin, 1, blocks);
+        };
+        // Which trees can reach a block is up to its chunk column alone: asked once.
+        let trees = self.trees_of_chunk(columns::chunk_of([origin[0], origin[2]]), blocks);
+        if trees.is_empty() {
+            return self.generate(origin, 1, blocks);
+        }
+        self.chunk_among(origin, blocks, |block, own| {
+            self.tree_block_at(&trees, block, || own.surface, oak)
+        })
+    }
+
+    /// The land's blocks of a chunk where `other` has none, which is told each block and
+    /// the ground of its column.
+    fn chunk_among(
+        &self,
+        origin: [i32; 3],
+        blocks: TerrainBlocks,
+        other: impl Fn([i32; 3], &Ground) -> Option<BlockId>,
+    ) -> Chunk {
         let cells = ChunkCells::over(self, origin);
         let rocks = Rocks::chunk(&cells.gen, blocks, origin);
         let wears = cells.wears();
         Chunk::from_fn(|lx, ly, lz| {
             let l = [lx, ly, lz];
+            let block = cells.block(l);
+            if let Some(other) = other(block, &cells.columns[lz + 1][lx + 1]) {
+                return other;
+            }
             let (cell, own) = cells.at(l);
-            cells
-                .gen
-                .block_of(
-                    cell,
-                    cells.block(l),
-                    own,
-                    wears[lz * Chunk::SIZE + lx],
-                    &rocks,
-                )
+            let wears = wears[lz * Chunk::SIZE + lx];
+            (cells.gen)
+                .block_of(cell, block, own, wears, &rocks)
                 .unwrap_or(BlockId::AIR)
         })
     }
@@ -4795,7 +4851,9 @@ pub(crate) mod tests {
                     for z in cz * 16..(cz + 1) * 16 {
                         let surface = gen.surface_height(x, z);
                         for y in surface..surface + 10 {
-                            if gen.tree_block_at(&trees, x, y, z, oak) == Some(oak.log) {
+                            if gen.tree_block_at(&trees, [x, y, z], || surface, oak)
+                                == Some(oak.log)
+                            {
                                 return (x, y, z);
                             }
                         }
