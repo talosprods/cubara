@@ -2016,7 +2016,7 @@ impl Streamed {
         )
         .with_rings(flight.rings)
         .with_transition(flight.transition);
-        let world = Arc::new(crate::biomes::the_games_world());
+        let world = Arc::new(crate::lands::the_games_world());
         let far = FarStreaming::new(world.worldgen(), flight.quality, threads)
             .with_quad_scale(flight.far_quad_scale)
             .with_trees(nodes.blocks());

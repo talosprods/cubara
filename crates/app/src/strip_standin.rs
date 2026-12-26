@@ -222,8 +222,8 @@ impl View {
             Self {
                 renderer,
                 slots: Vec::new(),
-                materials: crate::biomes::far_materials(
-                    crate::biomes::the_games_world().worldgen(),
+                materials: crate::lands::far_materials(
+                    crate::lands::the_games_world().worldgen(),
                     &Default::default(),
                 ),
             },
@@ -659,7 +659,7 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
         );
         return;
     };
-    let world = crate::biomes::the_games_world();
+    let world = crate::lands::the_games_world();
     let before = covered_box_3d(at_offset(BEFORE), DEFAULT_RING_SCHEDULE);
     let want = covered_box_3d(at_offset(AFTER), DEFAULT_RING_SCHEDULE);
     let voxels = VoxelBox {
@@ -846,7 +846,7 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
         );
         return;
     };
-    let world = crate::biomes::the_games_world();
+    let world = crate::lands::the_games_world();
     let before = covered_box_3d(at_offset(BEFORE), DEFAULT_RING_SCHEDULE);
     let want = covered_box_3d(at_offset(AFTER), DEFAULT_RING_SCHEDULE);
     let moved = VoxelBox {
@@ -1024,7 +1024,7 @@ fn the_cut_draws_the_region_as_the_whole_scene_does() {
 fn standin_cost_report() {
     use cubara_render::far::{runs_of_roles, FarCulling, FarRole};
     let flight = low_flight(OFFSET);
-    let gen = crate::biomes::the_games_world().worldgen().fresh();
+    let gen = crate::lands::the_games_world().worldgen().fresh();
     let before = covered_box_3d(at_offset(BEFORE), DEFAULT_RING_SCHEDULE);
     let want = covered_box_3d(at_offset(AFTER), DEFAULT_RING_SCHEDULE);
     let voxels = VoxelBox {
@@ -1143,7 +1143,7 @@ fn the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do() {
         return;
     };
     let camera = pose(&flight, eye);
-    let world = crate::biomes::the_games_world();
+    let world = crate::lands::the_games_world();
     let gen = world.worldgen().fresh();
     let registry = assets.registry;
     let layers = assets.layers;

@@ -74,7 +74,7 @@ fn bucket(px: f64) -> usize {
 #[test]
 #[ignore]
 fn far_trees_census() {
-    let gen = crate::biomes::the_games_world().worldgen().fresh();
+    let gen = crate::lands::the_games_world().worldgen().fresh();
     let blocks = blocks();
     let k = px_per_block_at_one();
     let aspect = SIZE.0 as f32 / SIZE.1 as f32;
@@ -172,7 +172,7 @@ fn far_trees_census() {
 #[ignore]
 fn far_trees_drawn() {
     use cubara_render::far_trees::{px_per_block, stand_ins, Fade, FarTreeSet, TreesInReach};
-    let gen = crate::biomes::the_games_world().worldgen().fresh();
+    let gen = crate::lands::the_games_world().worldgen().fresh();
     let blocks = blocks();
     let registry = cubara_render::load_registry();
     let layers = cubara_render::materials::TextureLayers::from_registry(&registry);

@@ -2052,7 +2052,7 @@ impl FarStreaming {
     fn show(&mut self, world: &WorldGen) {
         self.gen = world.fresh();
         self.plan.gen = Some(world.fresh());
-        self.materials = crate::biomes::far_materials(world, &Default::default());
+        self.materials = crate::lands::far_materials(world, &Default::default());
         self.seed = world.seed();
     }
 
@@ -2690,7 +2690,7 @@ mod tests {
     fn the_far_pool_hands_over_each_patch_with_its_upload_made_ready() {
         let pool = Pool::new(1, 1);
         let gen = WorldGen::new(7);
-        let world = crate::biomes::the_games_world().worldgen().fresh();
+        let world = crate::lands::the_games_world().worldgen().fresh();
         let registry = cubara_render::load_registry();
         let blocks = TerrainBlocks::from_registry(&registry)
             .with_oak(&crate::game::load_structure_registry(), &registry);
@@ -2897,20 +2897,22 @@ mod tests {
     /// in its colours.
     #[test]
     fn the_far_terrain_wears_the_worlds_ground() {
-        use crate::biomes::Biomes;
-        for biomes in [Biomes::Off, Biomes::Wood, Biomes::On] {
-            let world = crate::biomes::world(cubara_world::World::new(), biomes);
+        let worlds = [
+            (cubara_world::World::new(), [false, false]),
+            (crate::lands::world_of_the_bench(false), [true, false]),
+            (crate::lands::the_games_world(), [true, true]),
+        ];
+        for (world, asked) in worlds {
             let far = FarStreaming::new(
                 world.worldgen(),
                 FarQuality::High,
                 ThreadBudget::for_cores(4),
             );
             let has = |gen: &WorldGen| [gen.surfaces().is_some(), gen.wood().is_some()];
-            let asked = [biomes == Biomes::On, biomes.has_woods()];
             assert_eq!(has(&far.gen), asked, "its workers'");
             assert_eq!(far.plan.gen.as_ref().map(has), Some(asked), "its plan's");
             let own = far.materials != far_materials();
-            assert_eq!(own, biomes != Biomes::Off, "its colours");
+            assert_eq!(own, asked[0], "its colours");
         }
     }
 
@@ -3377,7 +3379,7 @@ mod tests {
     /// `wanted` (or the whole [`far::ground_range`]) calls it impossible.
     #[test]
     fn a_strip_over_low_ground_stands_in_with_a_mountain_elsewhere_under_the_box() {
-        let gen = crate::biomes::the_games_world().worldgen().fresh();
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let voxels = strip_place(&gen, |(lo, hi), rest| {
             let taller = rest.iter().any(|b| b.1 > hi + 100.0);
             taller.then_some((lo - 1.0, hi, lo - 1.0, hi))
@@ -3397,7 +3399,7 @@ mod tests {
     /// will not draw that ground's top.
     #[test]
     fn a_strip_whose_ground_sticks_out_of_the_box_has_no_stand_in() {
-        let gen = crate::biomes::the_games_world().worldgen().fresh();
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let voxels = strip_place(&gen, |(lo, hi), _| {
             (hi > lo + 2.0).then_some((lo - 1.0, hi, lo - 1.0, hi))
         });
@@ -3440,7 +3442,7 @@ mod tests {
     /// box's floor. With that ground inside, it stands in.
     #[test]
     fn boxes_that_differ_in_height_judge_the_ground_away_from_the_strip() {
-        let gen = crate::biomes::the_games_world().worldgen().fresh();
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let voxels = strip_place(&gen, |(lo, hi), rest| {
             let lowest = rest.iter().map(|b| b.0).fold(f64::MAX, f64::min);
             (lowest < lo - 20.0).then_some((lowest - 1.0, hi, lo - 1.0, hi))
@@ -3474,7 +3476,7 @@ mod tests {
     /// ([`far_stand`] falls back), and the maps hold the regions they held.
     #[test]
     fn a_strip_over_regions_not_made_has_no_stand_in_and_makes_none() {
-        let gen = crate::biomes::the_games_world().worldgen().fresh();
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let voxels = low_flight_move();
         let before = gen.maps().census();
         let bound = far::maps_bound(&gen);
@@ -3500,7 +3502,7 @@ mod tests {
     #[test]
     fn the_stand_in_is_the_finest_patches_over_the_strip() {
         let voxels = low_flight_move();
-        let gen = crate::biomes::the_games_world().worldgen().fresh();
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         assert_eq!(
             (voxels.wanted.max[0], voxels.drawn.max[0]),
             (1280.0, 1152.0),
@@ -3527,7 +3529,7 @@ mod tests {
     #[test]
     fn a_box_whose_floor_cuts_the_ground_has_no_stand_in() {
         let voxels = low_flight_move();
-        let gen = crate::biomes::the_games_world().worldgen().fresh();
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let (lo, hi) = strip_ground(&gen, voxels);
         let with_floor = |b: Hole, y: f64| Hole {
             min: [b.min[0], y, b.min[2]],
@@ -3586,7 +3588,7 @@ mod tests {
     #[test]
     fn the_far_terrain_is_the_finished_frames_once_the_stand_in_is_generated() {
         let voxels = low_flight_move();
-        let gen = crate::biomes::the_games_world().worldgen().fresh();
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let keys = standin_keys(voxels, made_bound(&gen)).unwrap();
         assert_eq!(
             far_stand(voxels, made_bound(&gen), |_| true),
@@ -3613,7 +3615,7 @@ mod tests {
     #[test]
     fn the_ring_holds_every_strip_a_move_can_gain() {
         let voxels = low_flight_move();
-        let gen = crate::biomes::the_games_world().worldgen().fresh();
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let ring: HashSet<PatchKey> = standin_ring(voxels.wanted).into_iter().collect();
         let node = coarsest_node_blocks();
         let mut needed = 0;
@@ -3682,7 +3684,7 @@ mod tests {
     /// sliver looked through.
     #[test]
     fn the_stand_in_draws_each_face_the_strips_nodes_will_draw() {
-        let gen = crate::biomes::the_games_world().worldgen().fresh();
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         // The first place (a move of the low flight's box by whole patches
         // of 256 blocks, `dx`, `dz`) where the strip's patch has walls of its
         // own on both its sides, the drawn voxels never standing higher than
@@ -3830,7 +3832,7 @@ mod tests {
         let registry = cubara_render::load_registry();
         let blocks = TerrainBlocks::from_registry(&registry)
             .with_oak(&crate::game::load_structure_registry(), &registry);
-        let world = crate::biomes::the_games_world();
+        let world = crate::lands::the_games_world();
         let gen = world.worldgen().fresh();
         let snapshot = world.snapshot();
         let node_blocks = 16i64 << STANDIN_NODE_LEVEL;
@@ -3921,7 +3923,7 @@ mod tests {
         let registry = cubara_render::load_registry();
         let bare = TerrainBlocks::from_registry(&registry);
         let blocks = bare.with_oak(&crate::game::load_structure_registry(), &registry);
-        let gen = crate::biomes::the_games_world().worldgen().fresh();
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let finest = PatchKey::new(far::FINEST_LEVEL, 4, -1);
         assert!(!patch_trees(&gen, finest, blocks).is_empty());
         assert!(patch_trees(&gen, finest, bare).is_empty());
@@ -4217,7 +4219,7 @@ mod tests {
         pool: PoolModel,
         cap: usize,
     ) -> JumpRun {
-        let gen = crate::biomes::the_games_world().worldgen().fresh();
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let (home, off) = jump_eyes(&gen, away);
         let mut sim = Sim::at_scale(radius, voxel_hole(off.map(|v| v as f32)), pool, scale);
         sim.settle(off);
@@ -6269,7 +6271,7 @@ mod tests {
     fn the_far_terrain_closes_the_seam_to_the_voxels_on_every_side() {
         use cubara_render::far::{hidden_height, lowest_over, patch_box, place, QUAD_INDICES};
         use glam::Vec3;
-        let world = crate::biomes::the_games_world();
+        let world = crate::lands::the_games_world();
         let gen = world.worldgen().fresh();
         // (x, z) of the stand, the eye a player's standing one: the twelve
         // places of the 2026-11-27 player-view tour (spawn, the highest peak

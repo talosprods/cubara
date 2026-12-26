@@ -146,19 +146,15 @@ pub fn run(
     menu: Option<String>,
     paths: &crate::paths::SavePaths,
     hours: &[crate::day::Moment],
-    biomes: crate::biomes::Biomes,
 ) {
     let floors = view.map_or(Floors::Drawn, |v| v.floors);
-    let world = crate::biomes::world(world_with(floors), biomes);
-    let woods = biomes.has_woods();
-    let mut registry = load_registry();
-    if woods {
-        registry = registry.with_the_leaves_of(&crate::biomes::structures(woods));
-    }
+    let world = cubara_server::assets::with_the_lands(world_with(floors));
+    let structures = crate::lands::structures(true);
+    let registry = load_registry().with_the_leaves_of(&structures);
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
     let blocks = cubara_world::TerrainBlocks::from_registry(&registry)
-        .with_oak(&crate::biomes::structures(woods), &registry)
+        .with_oak(&structures, &registry)
         .with_ores(&crate::game::load_ore_registry(), &registry);
     // This PC's quality, as the game would draw it: the far terrain's, and
     // whether the sky has clouds.
@@ -171,7 +167,7 @@ pub fn run(
     let mut far = Vec::new();
     let mut far_params = None;
     let mut far_trees = false;
-    let mut palette = biomes.palette();
+    let mut palette = cubara_render::materials::Palette::GAME;
     let mut water_look = cubara_voxel::WaterLook::GAME;
     let (shot, built) = match view {
         None => {
@@ -246,7 +242,7 @@ pub fn run(
             }
             far_params = Some(crate::far_streaming::to_far_params(
                 hole,
-                crate::biomes::far_materials(world.worldgen(), &v.palette),
+                crate::lands::far_materials(world.worldgen(), &v.palette),
             ));
             palette = v.palette;
             water_look = v.water_look;

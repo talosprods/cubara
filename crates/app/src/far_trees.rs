@@ -131,7 +131,7 @@ mod tests {
             cubara_render::headless::skip_or_require_gpu("a_patchs_trees_come_and_go_with_it");
             return;
         };
-        let world = crate::biomes::the_games_world();
+        let world = crate::lands::the_games_world();
         let mut far = FarStreaming::new(
             world.worldgen(),
             FarQuality::Medium,

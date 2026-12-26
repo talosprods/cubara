@@ -478,7 +478,7 @@ fn run(
     morph: bool,
     focus: [Option<usize>; 3],
 ) -> Run {
-    let gen = crate::biomes::the_games_world().worldgen().fresh();
+    let gen = crate::lands::the_games_world().worldgen().fresh();
     let path = approach(&gen);
     let params = if morph {
         morph_params_for(schedule, VERTICAL_LOD_SQUASH)
@@ -753,7 +753,7 @@ fn edge_name(level: u32, schedule: &RingSchedule) -> String {
 
 /// The study's report for one schedule, and its pictures.
 fn study(name: &str, schedule: &RingSchedule) -> String {
-    let world = crate::biomes::the_games_world();
+    let world = crate::lands::the_games_world();
     let camera = CameraPose {
         eye: glam::DVec3::ZERO,
         look_dir: glam::Vec3::X,
@@ -1100,7 +1100,7 @@ mod tests {
             .filter_map(|p| p.trim().parse().ok())
             .collect();
         let (frame, px, py) = (at[0], at[1], at[2]);
-        let world = crate::biomes::the_games_world();
+        let world = crate::lands::the_games_world();
         let snapshot = world.snapshot();
         let gen = world.worldgen().fresh();
         let (start, look) = toward_peak(&gen);
@@ -1249,7 +1249,7 @@ mod tests {
             .filter_map(|p| p.trim().parse().ok())
             .collect();
         let (frame, px, py) = (at[0], at[1], at[2]);
-        let world = crate::biomes::the_games_world();
+        let world = crate::lands::the_games_world();
         let snapshot = world.snapshot();
         let gen = world.worldgen().fresh();
         let (start, look) = toward_peak(&gen);

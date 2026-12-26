@@ -1253,7 +1253,7 @@ pub(crate) fn reload_walking_on(
     let control = reload.overlap.then(|| {
         s.renderer.set_far_params(cubara_render::FarParams {
             hole: None,
-            materials: crate::biomes::far_materials(s.world.worldgen(), &Default::default()),
+            materials: crate::lands::far_materials(s.world.worldgen(), &Default::default()),
         });
         probe_overlap(&mut s, flight, home)
     });
@@ -1970,7 +1970,7 @@ mod tests {
         // 170 over the ground it walks over, as it was over the land the
         // test was made for (200 over about 30): a fixed height is in the
         // rock where the new land rises (#350).
-        let world = crate::biomes::the_games_world();
+        let world = crate::lands::the_games_world();
         let eye_at = |t: f32| {
             let p = glam::Vec3::from(home) + along * (pace * t.min(WALK));
             [

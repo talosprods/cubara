@@ -1276,7 +1276,7 @@ impl Game {
             // With the trees and ores, as the server has it: the outline aims
             // through this, and a joined client walks into it.
             terrain: TerrainBlocks::from_registry(&registry)
-                .with_oak(&crate::biomes::structures(in_a_wood), &registry)
+                .with_oak(&crate::lands::structures(in_a_wood), &registry)
                 .with_ores(&load_ore_registry(), &registry),
             blocks: Arc::clone(&registry),
             smelting: cubara_server::assets::load_smelt_book(&items),

@@ -634,7 +634,7 @@ fn print_table(title: &str, rows: &[(String, Row)], frames: f64, all: f64) {
 #[test]
 #[ignore]
 fn far_census() {
-    let gen = crate::biomes::the_games_world().worldgen().fresh();
+    let gen = crate::lands::the_games_world().worldgen().fresh();
     println!(
         "{}x{}, 60 deg vertical; {YAWS} directions along the bench's path.",
         SIZE.0, SIZE.1
@@ -682,7 +682,7 @@ fn far_census() {
 #[test]
 #[ignore]
 fn far_census_water() {
-    let gen = crate::biomes::the_games_world().worldgen().fresh();
+    let gen = crate::lands::the_games_world().worldgen().fresh();
     println!(
         "| eye | quality | patches | quads of water | faces, dry | faces, with water | \
          triangles a frame, dry | with water | change |"
@@ -735,7 +735,7 @@ fn far_census_water() {
 #[test]
 #[ignore]
 fn far_census_equal_cost() {
-    let gen = crate::biomes::the_games_world().worldgen().fresh();
+    let gen = crate::lands::the_games_world().worldgen().fresh();
     println!("| eye | quality | quads drawn | patches | triangles, facing the eye | against today's smooth |");
     println!("|---|---|---|--:|--:|--:|");
     for gate_eye in &GATE_EYES {
@@ -765,7 +765,7 @@ fn far_census_equal_cost() {
 #[test]
 #[ignore]
 fn far_census_detail() {
-    let gen = crate::biomes::the_games_world().worldgen().fresh();
+    let gen = crate::lands::the_games_world().worldgen().fresh();
     for gate_eye in &GATE_EYES {
         let (hole, patches) = select_at(&gen, gate_eye, FarQuality::High, 1.0);
         let c = census_of(gate_eye, hole, &patches, true);
@@ -961,7 +961,7 @@ fn merged_counts(p: &PatchHeights) -> [[usize; 2]; MERGE_RULES.len()] {
 #[test]
 #[ignore]
 fn far_census_by_kind() {
-    let gen = crate::biomes::the_games_world().worldgen().fresh();
+    let gen = crate::lands::the_games_world().worldgen().fresh();
     let scales: Vec<f64> = std::env::var("FAR_CENSUS_SCALES")
         .ok()
         .map(|s| s.split(',').filter_map(|v| v.parse().ok()).collect())
@@ -1235,7 +1235,7 @@ fn voxel_stand_in(
 #[ignore]
 fn far_census_visible() {
     use cubara_render::far::{facing_runs, group_counts, groups_facing};
-    let gen = crate::biomes::the_games_world().worldgen().fresh();
+    let gen = crate::lands::the_games_world().worldgen().fresh();
     let scales: Vec<f64> = std::env::var("FAR_CENSUS_SCALES")
         .ok()
         .map(|s| s.split(',').filter_map(|v| v.parse().ok()).collect())
@@ -1416,7 +1416,7 @@ fn far_census_visible() {
 #[test]
 #[ignore]
 fn far_census_scale_scan() {
-    let gen = crate::biomes::the_games_world().worldgen().fresh();
+    let gen = crate::lands::the_games_world().worldgen().fresh();
     let scales: Vec<f64> = std::env::var("FAR_CENSUS_SCALES")
         .ok()
         .map(|s| s.split(',').filter_map(|v| v.parse().ok()).collect())
@@ -1466,7 +1466,7 @@ fn far_census_scale_scan() {
 fn the_open_sea_at_a_grazing_angle_shows_no_hole_and_no_wall() {
     use cubara_render::far::{facing_runs, group_counts, groups_facing};
     use cubara_world::SEA_LEVEL;
-    let gen = crate::biomes::the_games_world().worldgen().fresh();
+    let gen = crate::lands::the_games_world().worldgen().fresh();
     let wet = |x: i32, z: i32| gen.surface_height(x, z) < SEA_LEVEL - 20;
     // An eye over open sea, found by rule: the first of a lattice outward
     // with sea on a 5 x 5 lattice of 1,500 blocks round it, and a heading
