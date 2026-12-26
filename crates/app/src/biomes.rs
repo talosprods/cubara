@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use cubara_render::aggregate::Materials;
 use cubara_render::materials::Palette;
-use cubara_voxel::{BiomeRegistry, Face, StructureRegistry};
+use cubara_voxel::{BiomeRegistry, StructureRegistry};
 use cubara_world::biome::Surfaces;
 use cubara_world::wood::Wood;
 use cubara_world::{World, WorldGen, SOIL_DEPTH};
