@@ -471,7 +471,10 @@ fn a_biome_is_the_same_from_every_question() {
     // The game's maps have the lands' climate already, and are the same ones; the land as
     // it was before them has its own.
     assert_eq!(gen.maps().climate_rules(), ClimateRules::BIOMES);
-    assert!(Arc::ptr_eq(plain.maps(), gen.maps()), "the game's maps made twice");
+    assert!(
+        Arc::ptr_eq(plain.maps(), gen.maps()),
+        "the game's maps made twice"
+    );
     let before = gen.maps().before_the_lands();
     assert_eq!(before.climate_rules(), ClimateRules::AS_BUILT);
     // A chunk's generator, one column alone and a far patch's, over squares whose edge
