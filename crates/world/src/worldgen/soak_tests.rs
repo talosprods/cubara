@@ -834,3 +834,64 @@ fn a_tree_by_the_water_is_the_same_from_every_question() {
         );
     }
 }
+
+/// **Weighing a draw under the dry air loses no tree** (`Wood::room_under`): by rivers, ponds
+/// and a swamp, in every land found there, each square has the tree it has when its water is
+/// asked whatever the draw.
+#[test]
+fn a_draw_weighed_under_the_dry_air_loses_no_tree() {
+    let world = grown(crate::DEFAULT_SEED);
+    let gen = &world.gen;
+    let biomes = gen.surfaces().expect("a world of biomes").biomes();
+    let land = |at: [i32; 2]| biomes.pick(&gen.dry_air_over(at, 1));
+
+    // Places by rivers, at most six of a land, then ponds and a swamp.
+    let hydro = Hydro::new(gen.maps().clone());
+    let mut near = Near::default();
+    let mut places: Vec<([i32; 2], BiomeId)> = Vec::new();
+    for (i, j) in places::rings(2048, 12) {
+        let corner = [i, j].map(f64::from);
+        hydro.near_area(corner, corner.map(|v| v + 512.0), 0, &mut near);
+        let mut points = near.pieces().flat_map(|(_, pts)| pts.iter().copied());
+        let wet = |p: &PiecePoint| p.state == wet_state::WET && p.half_width >= 3.0;
+        if let Some(p) = points.find(wet) {
+            let at = [p.x, p.z].map(|v| v as i32);
+            let of = land(at);
+            if places.iter().filter(|p| p.1 == of).count() < 6 {
+                places.push((at, of));
+            }
+        }
+        if places.len() >= 36 {
+            break;
+        }
+    }
+    let ponds = oases(gen, 3).into_iter().map(|l| [l.x as i32, l.z as i32]);
+    let swamp = places::heart_of_a_swamp(gen, 100).map(|(at, _)| at);
+    for at in ponds.chain(swamp) {
+        places.push((at, land(at)));
+    }
+
+    let (mut squares, mut trees) = (0, 0);
+    let mut lands = std::collections::BTreeSet::new();
+    for &(at, of) in &places {
+        lands.insert(of.0);
+        let tile = gen.tiled(at.map(|v| v - 128), at.map(|v| v + 128));
+        let tile = tile.remembering();
+        for square in squares_round(at, 96) {
+            let [weighed, asked] = [true, false].map(|weighed| {
+                let drawn = tile.drawn(square, weighed);
+                drawn.map(|tree| format!("{tree:?}"))
+            });
+            assert_eq!(weighed, asked, "{square:?} in land {}", of.0);
+            squares += 1;
+            trees += u32::from(asked.is_some());
+        }
+    }
+    println!(
+        "{squares} squares, {trees} trees, lands {lands:?} round {} places",
+        places.len()
+    );
+    let dry = ["cubara:desert", "cubara:savanna", "cubara:steppe"];
+    let all_dry = dry.iter().all(|name| lands.contains(&named(gen, name).0));
+    assert!(squares >= 15_000 && trees >= 500 && lands.len() >= 6 && all_dry);
+}

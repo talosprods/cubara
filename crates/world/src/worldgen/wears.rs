@@ -312,20 +312,31 @@ impl WorldGen {
     /// ground there goes by: near by to the bit ([`soaked_air`](Self::soaked_air)), and in
     /// a far patch of wide quads by the waters its own ground is drawn from
     /// ([`sky_of_quad`](Self::sky_of_quad)).
-    pub(super) fn air_over(&self, [x0, z0]: [i32; 2], w: i32) -> (Air, Option<Wetted>) {
-        let at @ [x, z] = [x0 + w / 2, z0 + w / 2];
-        let air = if w <= PICKED_GROUND {
+    pub(super) fn air_over(&self, square: [i32; 2], w: i32) -> (Air, Option<Wetted>) {
+        let air = self.dry_air_over(square, w);
+        (air, self.water_over(square, w, air))
+    }
+
+    /// The first half of [`air_over`](Self::air_over): the air as if there were no water,
+    /// which costs a small part of the whole.
+    pub(super) fn dry_air_over(&self, [x0, z0]: [i32; 2], w: i32) -> Air {
+        let [x, z] = [x0 + w / 2, z0 + w / 2];
+        if w <= PICKED_GROUND {
             self.air_at(x, z)
         } else {
             let still = self.still_air(x, z, self.plane_at(x, z).0);
             still.bent(bend_at(self.maps.seed(), x, z))
-        };
-        let wetted = if w > PICKED_GROUND || self.lod.is_some() {
+        }
+    }
+
+    /// The second half: what water makes of that air; `None` where none wets the ground.
+    pub(super) fn water_over(&self, [x0, z0]: [i32; 2], w: i32, air: Air) -> Option<Wetted> {
+        let at = [x0 + w / 2, z0 + w / 2];
+        if w > PICKED_GROUND || self.lod.is_some() {
             self.wetted_from_afar(at, air)
         } else {
             self.wetted(at, air)
-        };
-        (air, wetted)
+        }
     }
 
     /// What water makes of the ground of a column whose own `air` is known; `None` where none

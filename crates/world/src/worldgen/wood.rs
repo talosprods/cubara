@@ -286,6 +286,23 @@ impl Wood {
         Some((land, stocked.thinned(at.thin)))
     }
 
+    /// The most squares in 1,000 that can hold a tree under a dry `air` with this `grove`,
+    /// **whatever the water does**: where a land's file names the trees by its water, water
+    /// leaves it its own, or those across its border, or gives it a mean of its own and
+    /// those ([`stands_by_water`](Self::stands_by_water)). `None` for any other land, which
+    /// water can turn into a wood: there the most of all lands bounds it.
+    fn room_under(&self, biomes: &biome::Biomes, air: &biome::Air, grove: i32) -> Option<i32> {
+        let own = biomes.pick(air);
+        let by = (*self.by_water.get(usize::from(own.0))?)?;
+        let across = biomes.among(air).across;
+        let dry = [own, across].map(|land| self.lands[usize::from(land.0)].stocked());
+        let wet = self.lands[usize::from(by)].stocked_by_water(true);
+        dry.into_iter()
+            .chain([wet])
+            .map(|stocked| stocked.in_a(grove))
+            .max()
+    }
+
     /// The tallest trunk, and how far the widest crown reaches: what bounds a tree.
     pub fn largest(&self) -> (i32, i32) {
         self.largest
@@ -604,11 +621,22 @@ impl WorldGen {
     /// ([`biome::Biomes::among`]): those of the land its ground is, water and all.
     pub(super) fn among(&self, square: [i32; 2], w: i32) -> Option<biome::Among> {
         let biomes = self.surfaces()?.biomes();
-        let (air, wetted) = self.air_over(square, w);
-        Some(wetted.map_or_else(
+        let air = self.dry_air_over(square, w);
+        Some(self.among_under(biomes, square, w, air))
+    }
+
+    /// [`among`](Self::among) of a square whose dry `air` is known.
+    fn among_under(
+        &self,
+        biomes: &biome::Biomes,
+        square: [i32; 2],
+        w: i32,
+        air: biome::Air,
+    ) -> biome::Among {
+        self.water_over(square, w, air).map_or_else(
             || biomes.among(&air),
             |by| biomes.among_by_water(&air, &by.air, by.in_1000(), by.lake),
-        ))
+        )
     }
 
     /// How thickly a square of `w` blocks is stocked with trees, before the grove is
@@ -655,7 +683,12 @@ impl WorldGen {
     /// The land whose trees a square of `w` blocks follows, by a `draw` of its own: near a
     /// border now and then the one across it.
     fn standing(&self, wood: &Wood, square: [i32; 2], w: i32, draw: u64) -> Standing {
-        let Some(at) = self.among(square, w) else {
+        Self::standing_at(wood, self.among(square, w), draw)
+    }
+
+    /// [`standing`](Self::standing) of a place whose lands are known.
+    fn standing_at(wood: &Wood, at: Option<biome::Among>, draw: u64) -> Standing {
+        let Some(at) = at else {
             return Standing {
                 land: 0,
                 stocked: wood.lands[0].stocked(),
@@ -696,7 +729,14 @@ impl WorldGen {
 
     /// The tree of the square, before anybody has looked at the ground: `None` where
     /// the draw leaves the square empty.
-    pub(super) fn drawn_in(&self, [i, j]: [i32; 2]) -> Option<Drawn> {
+    pub(super) fn drawn_in(&self, square: [i32; 2]) -> Option<Drawn> {
+        self.drawn(square, true)
+    }
+
+    /// [`drawn_in`](Self::drawn_in). With `weighed` a draw that the dry air already rules
+    /// out does not ask the water; without it, as the tests hold beside that, every draw
+    /// that any land has room for does.
+    pub(super) fn drawn(&self, [i, j]: [i32; 2], weighed: bool) -> Option<Drawn> {
         let wood = self.wood.as_ref()?;
         let middle = [i, j].map(|v| v * SQUARE + SQUARE / 2);
         let h = crate::noise::hash(self.seed ^ 0x300D, i, 0, j);
@@ -718,7 +758,19 @@ impl WorldGen {
             return None;
         }
         let own = self.look_drawn([i, j]);
-        let standing = self.standing(wood, [x, z], 1, own >> 32);
+        let at = match self.surfaces() {
+            None => None,
+            Some(surfaces) => {
+                let biomes = surfaces.biomes();
+                let air = self.dry_air_over([x, z], 1);
+                let room = wood.room_under(biomes, &air, grove);
+                if weighed && room.is_some_and(|room| draw >= room) {
+                    return None;
+                }
+                Some(self.among_under(biomes, [x, z], 1, air))
+            }
+        };
+        let standing = Self::standing_at(wood, at, own >> 32);
         let land = &wood.lands[standing.land];
         let thick = standing.stocked.in_a(grove);
         if draw >= thick {
