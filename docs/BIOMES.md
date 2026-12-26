@@ -343,10 +343,10 @@ grassland keeps today's grass; the swamp shares it, and is known by its mud. Not
 | `sand` | (219, 202, 148). Quiet: three or four faint wavy lines a shade darker, a few light grains. The same on all sides | soil: 45 ticks, by hand | itself |
 | `gravel` | (134, 126, 116). Pebbles of 3 to 5 pixels in warm grey, light grey and two or three brown ones, dark gaps. Finer and warmer than cobble | 54 ticks, by hand | itself |
 | `dry_grass` | the steppe. (172, 166, 92). Hay: short upright strokes, well away from the desert's sand, with a few blades still green | as grass | soil, as grass does |
-| `savanna_grass` | (201, 149, 73). The same strokes in a warm gold, clearly redder than straw | as grass | soil |
+| `savanna_grass` | (189, 152, 73). The same strokes in a warm gold, redder than straw, but not so red that a low sun makes orange of it | as grass | soil |
 | `jungle_grass` | the rainforest. (57, 118, 44). A deep emerald, longer blades, little contrast from pixel to pixel: more of it flickered near by | as grass | soil |
 | `forest_moss` | the giant forest. (81, 104, 49). Deep moss, short strokes every way, with a few fallen leaves in dull brown | as grass | soil |
-| `tundra_lichen` | (147, 152, 132). Cool light lichen with two small cushions of rust red and a few crumbs, none at a block's upper edge: there they stood in rows along every terrace | as grass | soil |
+| `tundra_lichen` | (147, 152, 133). Cool light lichen with two small cushions of a soft rust and a few crumbs, none at a block's upper edge: there they stood in rows along every terrace | as grass | soil |
 | `alpine_grass` | (141, 174, 136). Pale and cool, with tiny flowers in white and yellow, hardly lighter than the grass | as grass | soil |
 | `mud` | (74, 62, 53). Smooth and dark, greyer than soil, with flat short streaks where water stands, lighter and cooler. Not two or three large spots: in a field those were dots in rows | soil | itself |
 | `podzol` | (98, 72, 50). A floor of needles: short crossing strokes in two dark browns, a rare green one. Darker and cooler than the orange brown of the first try. Sides: soil with a thin fringe of it | soil | soil |
@@ -779,7 +779,19 @@ the switch on, against the same world with nothing worn):
 - **A chunk** on level land and at a beach: the shore asks the climate and the bend a column.
 - **A far patch with trees at level 3** asks each tree candidate what it stands on; the widest patches pay for their climate (2.9 ms at level 12).
 
-**The cost of step 4** (the air at the lattice's points, the patches) is not measured yet: the numbers above are step 3's.
+**The cost of step 4** (the air at the lattice's points, the patches), with the switch on, beside step 3's grounds: `cost 7` of both by turns, twice, on one
+of GitHub's machines. The two turns lie within 4% of each other. With the switch off not one block differs and none of this is paid.
+
+| Microseconds, step 3 and step 4 | level land | a border | a beach | a bare flank | §11 allows |
+|---|--:|--:|--:|--:|--:|
+| A chunk at the surface | 79 and 82 | 80 and 102 | 580 and 586 | 472 and 478 | 5 µs more |
+| A node of level 1, made | 674 and 1,429 | 692 and 3,060 | 4,004 and 5,280 | 2,487 and 3,552 | |
+| A node of level 2, made | 1,636 and 2,412 | 1,151 and 3,626 | 6,504 and 7,730 | 4,375 and 5,233 | 2% |
+| A node of level 3, made | 2,512 and 2,762 | 4,547 and 5,678 | 14,744 and 15,248 | 10,194 and 10,599 | |
+
+**Over what §11 allows, and by much in the coarse nodes of levels 1 and 2**: at a border a node of level 1 takes four times as long to make, one of level 2 three
+times. A node is made and meshed on a worker, so it costs no frame, only how soon the land stands. Not looked into yet. A far patch costs the same as before
+(within 2%).
 
 Each step is one PR. Every new test is seen red once, with a table "injected, caught by" in the PR. A step that touches the world's making ends with
 `--bench worldgen` against §11, two runs, by the lead.

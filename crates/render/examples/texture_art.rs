@@ -877,14 +877,15 @@ const STRAW: Floor = Floor {
     seed: 0xD3,
 };
 
-/// The savanna's grass: a warm gold, redder than straw.
+/// The savanna's grass: a warm gold, redder than straw and not so red that a low sun
+/// makes orange of it.
 const SAVANNA: Floor = Floor {
-    ground: [[204, 152, 74], [195, 143, 69]],
+    ground: [[192, 155, 74], [183, 146, 69]],
     tones: &[
-        [221, 171, 92],
-        [215, 163, 84],
-        [181, 130, 62],
-        [189, 137, 66],
+        [209, 174, 92],
+        [203, 166, 84],
+        [169, 133, 62],
+        [177, 140, 66],
     ],
     seed: 0xD7,
     ..STRAW
@@ -934,13 +935,13 @@ const LICHEN: Floor = Floor {
     seed: 0x64,
     ..STRAW
 };
-/// Two cushions with a softer rim and a few crumbs, none in a block's corner: many bright
-/// ones stood in rows along every terrace.
+/// Two cushions with a softer rim and a few crumbs, none in a block's corner, and each a
+/// quarter of the way to the lichen: bright ones stood in rows along every terrace.
 const RUST: &[Fleck] = &[
-    Fleck(2, [3, 2], [136, 100, 82], 0x35),
-    Fleck(2, [2, 1], [132, 72, 52], 0x35),
-    Fleck(5, [1, 1], [142, 90, 68], 0xD8),
-    Fleck(3, [2, 1], [154, 108, 84], 0xF3),
+    Fleck(2, [3, 2], [140, 114, 96], 0x35),
+    Fleck(2, [2, 1], [136, 94, 74], 0x35),
+    Fleck(5, [1, 1], [144, 107, 86], 0xD8),
+    Fleck(3, [2, 1], [153, 120, 98], 0xF3),
 ];
 
 /// The meadow above the trees: a pale, cool green, with tiny white and yellow flowers
