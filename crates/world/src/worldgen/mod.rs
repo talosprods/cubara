@@ -3847,17 +3847,10 @@ impl WorldGen {
         self.rock.as_ref()
     }
 
-    /// The block at a world position given an already-known
-    /// `surface_height(x, z)`, or `None` for air: one block of level 0.
+    /// The block at a world position in a column of that ground, or `None` for
+    /// air: one block of level 0.
     /// (A coarse cell is [`coarse_block`](Self::coarse_block).)
-    fn block_at_on_surface(
-        &self,
-        [x, y, z]: [i32; 3],
-        surface: i32,
-        rocks: &Rocks,
-    ) -> Option<BlockId> {
-        let own = self.ground_at(x, z);
-        debug_assert_eq!(own.surface, surface, "the surface of this column");
+    fn block_on(&self, [x, y, z]: [i32; 3], own: Ground, rocks: &Rocks) -> Option<BlockId> {
         let wears = if own.surface - y <= self.deepest_loose() {
             self.wears_over(x, z, own)
         } else {
@@ -3994,7 +3987,7 @@ impl WorldGen {
         blocks: TerrainBlocks,
     ) -> Option<BlockId> {
         let rocks = Rocks::alone(self, blocks);
-        self.block_at_on_surface([x, y, z], self.surface_height(x, z), &rocks)
+        self.block_on([x, y, z], self.ground_at(x, z), &rocks)
     }
 
     pub fn block_at(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> Option<BlockId> {
@@ -4013,17 +4006,25 @@ impl WorldGen {
 
     fn block_of_rocks(&self, [x, y, z]: [i32; 3], rocks: &Rocks) -> Option<BlockId> {
         let blocks = rocks.blocks;
+        // The ground is asked once, and a job has the heights of its columns.
+        let known = self.columns.is_some().then(|| self.column(x, z));
+        let ground = std::cell::OnceCell::new();
+        let own = || *ground.get_or_init(|| self.ground_at(x, z));
+        let surface = || known.map_or_else(|| own().surface, |column| column.surface);
         if let Some(oak) = blocks.oak {
             let trees = self.trees_over(x, z, blocks);
             // Trees sit *on* the terrain, so they win where they overlap air
             // and lose to nothing -- a trunk is never inside solid ground,
             // because it starts one block above the surface.
-            let surface = || self.surface_height(x, z);
             if let Some(block) = self.tree_block_at(&trees, [x, y, z], surface, oak) {
                 return Some(block);
             }
         }
-        self.block_at_on_surface([x, y, z], self.surface_height(x, z), rocks)
+        let over = |column: Column| y > column.surface.max(column.water_top.unwrap_or(i32::MIN));
+        if known.is_some_and(over) {
+            return None;
+        }
+        self.block_on([x, y, z], own(), rocks)
     }
 
     /// Whether `(x, y, z)` is solid **including trees**, given the ids that
