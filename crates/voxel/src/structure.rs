@@ -176,8 +176,10 @@ impl std::error::Error for StructureError {}
 #[derive(Debug, Default)]
 pub struct StructureRegistry {
     by_name: HashMap<String, StructureDef>,
-    /// The crowns of its woods ([`in_a_wood`](Self::in_a_wood)).
+    /// The crowns of its woods ([`in_a_wood`](Self::in_a_wood)), and the name of each kind
+    /// of tree they are of, by [`Crown::kind`](crate::Crown::kind).
     woods: Option<Arc<Crowns>>,
+    kinds: Vec<String>,
 }
 
 impl StructureRegistry {
@@ -250,6 +252,7 @@ impl StructureRegistry {
         Ok(Self {
             by_name,
             woods: None,
+            kinds: Vec::new(),
         })
     }
 
@@ -261,18 +264,32 @@ impl StructureRegistry {
         self.by_name.is_empty()
     }
 
-    /// These structures for a world of woods (`--biomes wood`): its oak is the
-    /// larger one of the woods ([`FOREST_OAK`]), under the oak's own name. So
-    /// whoever draws "the oak" draws the one that grows there.
+    /// These structures for a world of woods: its oak is the larger one of the woods
+    /// ([`FOREST_OAK`]), under the oak's own name. So whoever draws "the oak" draws the
+    /// one that grows there. Every other structure with crowns is a kind of tree beside
+    /// it: the oak first, the rest by name.
     pub fn in_a_wood(mut self) -> Self {
-        let forest_oak = self.by_name.get(FOREST_OAK);
-        let crowns = forest_oak.and_then(|oak| Crowns::of(&[oak.species()]));
-        if let (Some(crowns), Some(mut oak)) = (crowns, self.by_name.remove(FOREST_OAK)) {
-            oak.name = "cubara:oak".to_string();
-            self.by_name.insert(oak.name.clone(), oak);
-            self.woods = Some(Arc::new(crowns));
-        }
+        let Some(mut oak) = self.by_name.remove(FOREST_OAK) else {
+            return self;
+        };
+        oak.name = "cubara:oak".to_string();
+        let own = oak.name.clone();
+        self.by_name.insert(own.clone(), oak);
+        let others = self.by_name.values().filter(|def| def.name != own);
+        let others = others.filter(|def| !def.canopy.crowns.is_empty());
+        let mut kinds: Vec<String> = others.map(|def| def.name.clone()).collect();
+        kinds.sort_unstable();
+        kinds.insert(0, own);
+        let species: Vec<_> = kinds.iter().map(|k| self.by_name[k].species()).collect();
+        self.woods = Crowns::of(&species).map(Arc::new);
+        self.kinds = kinds;
         self
+    }
+
+    /// The kinds of tree of a world of woods, each its structure, in the order of
+    /// [`Crown::kind`](crate::Crown::kind); none for any other world.
+    pub fn kinds(&self) -> impl Iterator<Item = &StructureDef> {
+        self.kinds.iter().map(|name| &self.by_name[name])
     }
 
     /// The crowns of the trees of a world of woods; `None` for any other.
@@ -337,8 +354,8 @@ mod tests {
         let r = r.in_a_wood();
         let (oak, crowns) = (r.get("cubara:oak").expect("an oak"), r.woods());
         let crowns = crowns.expect("the crowns of a wood");
-        assert_eq!(oak.trunk.height, crowns.trunks());
-        assert_eq!(oak.canopy.radius, crowns.reach());
+        let (trunks, reach, _) = crowns.bounds_of(0);
+        assert_eq!((oak.trunk.height, oak.canopy.radius), (trunks, reach));
     }
 
     #[test]

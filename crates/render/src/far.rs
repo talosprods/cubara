@@ -146,7 +146,9 @@ const ROCKS: usize = cubara_voxel::rock::ROCKS.len();
 
 /// The colours of a wood: its leaves in every shade, and the dark under them. Which one a
 /// face has is its [`mean`](FarFace::mean).
-pub const WOODS: usize = cubara_voxel::LEAF_SHADES + 1;
+pub const WOODS: usize = KINDS_OF_TREE * (cubara_voxel::LEAF_SHADES + 1) + cubara_voxel::MAX_BIOMES;
+/// The kinds of tree among them (`cubara_world::far_wood::KINDS`).
+pub const KINDS_OF_TREE: usize = 6;
 
 /// [`FarFace::mean`] of a face that shows the mean of all rock and nothing of its own
 /// (`cubara_world::far_rock`'s, which this crate cannot name).
@@ -259,6 +261,41 @@ pub struct GroundBlocks {
     /// Of a land seen from too far to tell its patches apart: the block they are made of,
     /// all the way down, and the share of the land they lie over, per-mille.
     pub patches: Option<(BlockId, u32)>,
+}
+
+/// `materials` with the leaves of the kinds of tree `structures` has, and for each land
+/// the mean of its own mix: `lands` names the row of [`WOODS`] each is, and its kinds with
+/// how much of the leaves are theirs.
+pub fn with_woods(
+    mut materials: Materials,
+    structures: &cubara_voxel::StructureRegistry,
+    registry: &BlockRegistry,
+    lands: impl IntoIterator<Item = (u8, Vec<(usize, f32)>)>,
+    palette: &Palette,
+) -> Materials {
+    let of_a_kind = cubara_voxel::LEAF_SHADES + 1;
+    for (kind, tree) in structures.kinds().enumerate().take(KINDS_OF_TREE) {
+        let leaves = registry.id_of(&tree.canopy.block);
+        let texture = leaves.and_then(|leaves| registry.texture_for_face(leaves, Face::PosY));
+        let Some(texture) = texture else { continue };
+        for shade in 0..of_a_kind {
+            let name = match shade {
+                0 => texture.to_string(),
+                _ => format!("{texture}~{shade}"),
+            };
+            if let Some(mean) = crate::materials::mean_color_in(&name, palette) {
+                materials.wood[kind * of_a_kind + shade] = Vec3::from(mean);
+            }
+        }
+    }
+    for (row, mix) in lands {
+        let all: f32 = mix.iter().map(|(_, share)| share).sum();
+        if all > 0.0 {
+            let part = |&(kind, share): &(usize, f32)| materials.wood[kind * of_a_kind] * share;
+            materials.wood[row as usize] = mix.iter().map(part).sum::<Vec3>() / all;
+        }
+    }
+    materials
 }
 
 /// `materials` with the grounds of a world's biomes: of each the number a face names it
@@ -695,7 +732,8 @@ pub fn ground_materials_in(soil_depth: f32, palette: &crate::materials::Palette)
         water: mean("water", p.water),
         rock,
         rock_mean: rock_mean(&rock),
-        wood: std::array::from_fn(|k| match k {
+        // (Those of the other kinds and of the lands come with them: `with_woods`.)
+        wood: std::array::from_fn(|k| match k % (cubara_voxel::LEAF_SHADES + 1) {
             0 => mean("oak_leaves", p.wood[0]),
             k => mean(&format!("oak_leaves~{k}"), p.wood[k]),
         }),

@@ -36,7 +36,7 @@ struct Params {
     // What the stone of a face of coloured rock shows, by colour
     // (`cubara_voxel::rock::ROCKS`): the means of the textures the voxels'
     // rock wears. After them a wood's colours (`far.rs`'s `WOODS`).
-    rock_color: array<vec4<f32>, 16>,
+    rock_color: array<vec4<f32>, 73>,
     // The mean of all rock, of which a face of rock has its share.
     rock_mean: vec4<f32>,
     // What a top shows of the trees not drawn one by one (issue #433 item 1,

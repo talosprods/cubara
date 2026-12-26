@@ -1001,39 +1001,6 @@ const MUD: Floor = Floor {
     seed: 0xF5,
 };
 
-/// A sapling: a thin trunk and a small crown of leaves on a transparent tile.
-/// The block draws it as two crossed pictures; the item shows it flat.
-fn sapling() -> Vec<Rgba> {
-    let mut s = Sprite::new();
-    const LEAF: [u8; 3] = [76, 140, 52];
-    const LEAF_LIGHT: [u8; 3] = [112, 176, 72];
-    const LEAF_DARK: [u8; 3] = [48, 98, 40];
-    // The trunk, from the ground up.
-    for y in 9..16 {
-        s.set(7, y, WOOD_LIGHT);
-        s.set(8, y, WOOD_DARK);
-    }
-    // The crown: a rough round of leaves, lit at the top, shaded below.
-    for y in 2..10 {
-        let half = match y {
-            2 | 9 => 2,
-            3 | 8 => 4,
-            _ => 5,
-        };
-        for x in (8 - half)..(8 + half) {
-            let c = if y <= 4 && (x + y) % 3 != 0 {
-                LEAF_LIGHT
-            } else if y >= 7 && (x + y) % 2 == 0 {
-                LEAF_DARK
-            } else {
-                LEAF
-            };
-            s.set(x, y, c);
-        }
-    }
-    s.0.to_vec()
-}
-
 /// A torch as an item: the stick, the charred cloth round its end, and a flame
 /// that points up out of it, hot in the middle.
 fn torch_icon() -> Vec<Rgba> {

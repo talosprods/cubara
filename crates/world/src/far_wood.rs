@@ -2,15 +2,26 @@
 //! that stands up wears its leaves, and at the wood's edge the dark under them shows.
 
 use crate::far::{Face, FaceDir, PatchKey, PATCH_QUADS, TOPS_SIDE};
-use crate::worldgen::wood::{Stand, SQUARE};
+use crate::worldgen::wood::{Stand, Whose, SQUARE};
 use cubara_voxel::{rock::ROCKS, LEAF_SHADES};
 
 /// The colour of a wood's face, as [`Face::rock`] counts them: the one after the rocks.
-/// Which of its greens the face has is then its [`mean`](Face::mean): the shade of its
-/// tree, or [`UNDER_THE_CROWNS`].
+/// Which of the woods' colours it has is then its [`mean`](Face::mean): a [`row_of`] them.
 pub const LEAVES: u8 = ROCKS.len() as u8 + 1;
-/// The dark that is seen under a wood's crowns, from outside it.
-pub const UNDER_THE_CROWNS: u8 = LEAF_SHADES as u8;
+/// The colours a kind of tree has there: its greens, and the dark that is seen under its
+/// crowns from outside the wood.
+pub const OF_A_KIND: u8 = LEAF_SHADES as u8 + 1;
+/// How many kinds of tree there is room for. After theirs come the colours of the lands,
+/// each the mean of its own mix of trees.
+pub const KINDS: u8 = 6;
+
+/// Which of the woods' colours the leaves of `whose` in that `shade` are.
+pub fn row_of(whose: Whose, shade: u8) -> u8 {
+    match whose {
+        Whose::Kind(kind) => kind.min(KINDS - 1) * OF_A_KIND + shade,
+        Whose::Land(land) => KINDS * OF_A_KIND + land,
+    }
+}
 
 /// How open the side of a crown is to the sky, in 255ths. PROVISIONAL.
 const CROWN_SIDE: u8 = 200;
@@ -21,7 +32,7 @@ pub struct Wooded {
     pub stand: Stand,
     /// The top of the ground under it.
     pub ground: i32,
-    /// How green it is: as its tree, or where it holds more than one the leaves' own.
+    /// Which of the woods' colours its leaves are ([`row_of`]).
     pub shade: u8,
 }
 
@@ -96,7 +107,7 @@ pub(crate) fn clad(
             };
             out.push(match part {
                 0 => of(wooded.shade, CROWN_SIDE, cut),
-                1 => of(UNDER_THE_CROWNS, CROWN_SIDE, cut),
+                1 => of(row_of(stand.whose, OF_A_KIND - 1), CROWN_SIDE, cut),
                 _ => cut,
             });
         }

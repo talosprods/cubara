@@ -947,10 +947,13 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
                 stands.push(stand.map(|stand| Wooded {
                     stand,
                     ground: top,
-                    shade: match q == i64::from(SQUARE) {
-                        true => gen.shade_in(square),
-                        false => 0,
-                    },
+                    shade: crate::far_wood::row_of(
+                        stand.whose,
+                        match q == i64::from(SQUARE) {
+                            true => gen.shade_in(square),
+                            false => 0,
+                        },
+                    ),
                 }));
             }
         }

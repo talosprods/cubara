@@ -175,7 +175,7 @@ pub fn load_mesh_assets_in(
     if palette.wood {
         structures = structures.in_a_wood();
         // The mesher's own: a chunk of a wood has its leaves in several shades.
-        registry = registry.with_leaf_shades(WOOD_LEAVES);
+        registry = registry.with_the_leaves_of(&structures);
     }
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let textures_dir = repo_root.join("assets/textures");

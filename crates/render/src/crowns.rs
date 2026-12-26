@@ -59,7 +59,7 @@ struct Shown {
 /// The crown on its tallest trunk, as `boxes` and the trunk.
 fn shown(
     registry: &BlockRegistry,
-    [log, leaves, ground]: [BlockId; 3],
+    [log, bough, leaves, ground]: [BlockId; 4],
     layer_of: &dyn Fn(&str) -> u32,
     crown: &Crown,
     boxes: Vec<CrownBox>,
@@ -70,7 +70,8 @@ fn shown(
     let bounds = ([-r, 0, -r], [r, topmost + crown.rows().1, r]);
     // The tree as it stands in blocks, for how open it is.
     let whole = tree_mesh(registry, layer_of, bounds, [log, leaves, ground], |p| {
-        if p[0] == 0 && p[2] == 0 && p[1] <= topmost {
+        let wide = 0..crown.width();
+        if wide.contains(&p[0]) && wide.contains(&p[2]) && p[1] <= topmost {
             return Some(TreePart::Trunk);
         }
         let leaf = crown.is_leaf(0, [p[0], p[1] - topmost, p[2]]);
@@ -142,20 +143,41 @@ fn shown(
     let height = (0..=topmost).take_while(under).count() as i32;
     let trunk = CrownBox {
         lo: [0; 3],
-        hi: [1, height, 1],
+        hi: [crown.width(), height, crown.width()],
         seen: [true, true, false, false, true, true],
     };
     out.push(show(&trunk, log));
+    // Its boughs, where no leaves take them in: what holds a flat crown beside its trunk.
+    let held =
+        |b: &CrownBox| (0..3).any(|a| b.hi[a] <= b.lo[a]) || boxes.iter().any(|of| of.holds(b.lo));
+    let near = tops_open > 0.0 && tops_open < TOPS_OPEN[1];
+    for b in crown.bough_boxes().into_iter().filter(|_| near) {
+        let b = CrownBox {
+            lo: on_its_trunk(b.lo),
+            hi: on_its_trunk(b.hi),
+            ..b
+        };
+        if !held(&b) {
+            out.push(show(&b, bough));
+        }
+    }
     out
 }
 
-/// The blocks an oak is made of: its log, its leaves and what it stands on.
-fn blocks_of(registry: &BlockRegistry, structures: &StructureRegistry) -> Option<[BlockId; 3]> {
-    let oak = structures.get("cubara:oak")?;
-    let ground = oak.grows_on.first()?;
-    let [log, leaves, ground] =
-        [&oak.trunk.block, &oak.canopy.block, ground].map(|name| registry.id_of(name));
-    Some([log?, leaves?, ground?])
+/// The blocks each kind of tree is made of: its log, its boughs, its leaves and what it
+/// stands on.
+fn blocks_of(
+    registry: &BlockRegistry,
+    structures: &StructureRegistry,
+) -> Option<Vec<[BlockId; 4]>> {
+    let of = |tree: &cubara_voxel::StructureDef| {
+        let log = &tree.trunk.block;
+        let bough = tree.trunk.bough.as_ref().unwrap_or(log);
+        let [log, bough, leaves, ground] = [log, bough, &tree.canopy.block, tree.grows_on.first()?]
+            .map(|name| registry.id_of(name));
+        Some([log?, bough?, leaves?, ground?])
+    };
+    structures.kinds().map(of).collect()
 }
 
 /// Every crown of the wood as a model of the fewest boxes whose outline is off by no more
@@ -175,7 +197,14 @@ pub fn models(
         let mut out = TreeModelMesh::default();
         let boxes = crown.boxes_within(hundredths);
         let tops_open = TOPS_OPEN[usize::from(hundredths >= cubara_voxel::WIDE_BY)];
-        for part in shown(registry, blocks, layer_of, crown, boxes, tops_open) {
+        for part in shown(
+            registry,
+            blocks[crown.kind()],
+            layer_of,
+            crown,
+            boxes,
+            tops_open,
+        ) {
             for (d, light) in part.faces.iter().enumerate() {
                 if let Some(light) = *light {
                     push_face(&mut out, &part, d, light);
@@ -244,19 +273,26 @@ pub fn stand_ins(
         return Vec::new();
     };
     let stand_in = |crown: &Crown| StandIn {
-        boxes: shown(registry, blocks, layer_of, crown, crown.boxes(FAR), 0.0)
-            .into_iter()
-            .map(|part| StandInBox {
-                min: part.lo.map(|v| v as f32),
-                max: part.hi.map(|v| v as f32),
-                faces: std::array::from_fn(|d| {
-                    part.faces[d].map(|[open, day]| StandInFace {
-                        colour: colour_of(part.layers[d]).map(|c| c * day),
-                        open,
-                    })
-                }),
-            })
-            .collect(),
+        boxes: shown(
+            registry,
+            blocks[crown.kind()],
+            layer_of,
+            crown,
+            crown.boxes(FAR),
+            0.0,
+        )
+        .into_iter()
+        .map(|part| StandInBox {
+            min: part.lo.map(|v| v as f32),
+            max: part.hi.map(|v| v as f32),
+            faces: std::array::from_fn(|d| {
+                part.faces[d].map(|[open, day]| StandInFace {
+                    colour: colour_of(part.layers[d]).map(|c| c * day),
+                    open,
+                })
+            }),
+        })
+        .collect(),
         tall: (crown.trunk().1 + crown.rows().1) as f32,
         seen: SEEN_AS,
     };

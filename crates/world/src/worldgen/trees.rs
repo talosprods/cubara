@@ -212,12 +212,22 @@ impl TerrainBlocks {
             // missing block is caught by the registry tests long before here.
             return self;
         };
+        // In a world of woods they bound every kind of tree there is (its own trees have
+        // their heights from their crowns).
+        let (mut height, mut canopy_radius) = (def.trunk.height, def.canopy.radius);
+        if let Some(crowns) = structures.woods() {
+            for kind in 0..structures.kinds().count() {
+                let ((least, most), reach, over) = crowns.bounds_of(kind);
+                height = (height.0.min(least), height.1.max(most + over - reach));
+                canopy_radius = canopy_radius.max(reach);
+            }
+        }
         self.oak = Some(Oak {
             log,
             leaves,
             grows_on: GrowsOn::of(grows_on),
-            height: def.trunk.height,
-            canopy_radius: def.canopy.radius,
+            height,
+            canopy_radius,
             density: def.density,
             leaf_reach: def.leaf_reach,
         });
@@ -556,12 +566,20 @@ impl WorldGen {
         oak: Oak,
     ) -> Option<BlockId> {
         if let Some(canopy) = &trees.canopy {
-            return match canopy.part([x, y, z])? {
-                cubara_voxel::TreePart::Trunk | cubara_voxel::TreePart::Bough => Some(oak.log),
-                cubara_voxel::TreePart::Canopy => {
-                    (!self.keeps_its_ground([x, y, z])).then_some(oak.leaves)
-                }
+            let (part, kind) = canopy.part([x, y, z])?;
+            let own = self.wood().filter(|_| kind > 0);
+            let own = own.and_then(|wood| wood.blocks.get(kind as usize));
+            let [log, bough, leaves] = own.map_or([oak.log, oak.log, oak.leaves], |tree| {
+                [tree.log, tree.bough, tree.leaves]
+            });
+            let block = match part {
+                cubara_voxel::TreePart::Trunk => log,
+                cubara_voxel::TreePart::Bough => bough,
+                cubara_voxel::TreePart::Canopy => leaves,
             };
+            // (An oak's trunk begins on its ground.)
+            let is_out = kind == 0 && part == cubara_voxel::TreePart::Trunk;
+            return (is_out || !self.keeps_its_ground([x, y, z])).then_some(block);
         }
         let mut leaves = false;
         for t in trees.iter() {

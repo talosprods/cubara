@@ -90,7 +90,7 @@ fn main() {
         let biomes =
             cubara_voxel::BiomeRegistry::load(&dir, &registry, &structures).expect("assets/biomes");
         let structures = structures.in_a_wood();
-        let wood = Wood::giant_forest(&biomes, &structures).expect("a giant forest");
+        let wood = Wood::giant_forest(&registry, &biomes, &structures).expect("a giant forest");
         let blocks = [blocks, blocks.with_oak(&structures, &registry)];
         // (As the renderer meshes them: a tree's leaves in its own green.)
         let registry = registry.with_leaf_shades("cubara:oak_leaves");
@@ -549,10 +549,10 @@ fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBl
                     let mut lo = [b.min.x, b.min.y, b.min.z].map(f64::from);
                     let mut hi = [b.max.x, b.max.y, b.max.z].map(f64::from);
                     if !node.trees.is_empty() {
-                        let r = f64::from(wood.crowns.reach());
+                        let r = f64::from(wood.largest().1);
                         (lo[0], lo[2]) = (lo[0] - r, lo[2] - r);
                         (hi[0], hi[2]) = (hi[0] + r, hi[2] + r);
-                        hi[1] += f64::from(wood.crowns.trunks().1 + cubara_voxel::CROWN_REACH);
+                        hi[1] += f64::from(wood.largest().0 + cubara_voxel::CROWN_REACH);
                     }
                     let mut of = [0u64; 5];
                     for triangle in geometry.mesh.indices.chunks(3) {

@@ -9773,7 +9773,7 @@ impl Wooded {
             cubara_voxel::BiomeRegistry::load(&assets.join("biomes"), &registry, &structures)
                 .expect("assets/biomes");
         let structures = structures.in_a_wood();
-        let wood = cubara_world::wood::Wood::giant_forest(&biomes, &structures);
+        let wood = cubara_world::wood::Wood::giant_forest(&registry, &biomes, &structures);
         Self {
             world: old_land().with_wood(wood.expect("a giant forest of oaks")),
             blocks: TerrainBlocks::from_registry(&registry).with_oak(&structures, &registry),

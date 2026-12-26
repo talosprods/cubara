@@ -14,14 +14,14 @@ pub(super) fn forest() -> Wood {
         StructureRegistry::load(&assets.join("structures")).expect("assets/structures");
     let biomes =
         BiomeRegistry::load(&assets.join("biomes"), &registry, &structures).expect("assets/biomes");
-    Wood::giant_forest(&biomes, &structures.in_a_wood()).expect("a giant forest of oaks")
+    Wood::giant_forest(&registry, &biomes, &structures.in_a_wood()).expect("a giant forest of oaks")
 }
 
 fn blocks() -> TerrainBlocks {
     let mut blocks = super::tests::tree_blocks();
     if let Some(oak) = blocks.oak.as_mut() {
         let crowns = forest().crowns;
-        (oak.height, oak.canopy_radius) = (crowns.trunks(), crowns.reach());
+        (oak.height, oak.canopy_radius, _) = crowns.bounds_of(0);
     }
     blocks
 }
@@ -345,7 +345,9 @@ fn a_canopy_is_its_trees() {
                     _ => None,
                 };
                 let canopy = set.canopy();
-                let there = canopy.and_then(|canopy| canopy.part([x, y, z]));
+                let there = canopy
+                    .and_then(|canopy| canopy.part([x, y, z]))
+                    .map(|p| p.0);
                 assert_eq!(there, want, "at {x} {y} {z}");
                 let shade = canopy.and_then(|canopy| canopy.shade([x, y, z]));
                 assert_eq!(shade.is_some(), !of.is_empty(), "at {x} {y} {z}");

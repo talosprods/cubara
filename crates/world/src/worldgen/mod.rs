@@ -111,9 +111,17 @@ pub struct TerrainBlocks {
 impl TerrainBlocks {
     /// The block a wood standing on a wide cell shows at the block row `y`: leaves in
     /// its crowns, trunks under them.
-    fn of_a_stand(self, stand: wood::Stand, y: i32) -> BlockId {
+    fn of_a_stand(self, stand: wood::Stand, wood: Option<&wood::Wood>, y: i32) -> BlockId {
         let plain = (self.grass, self.grass);
-        let (log, leaves) = self.oak.map_or(plain, |oak| (oak.log, oak.leaves));
+        let kind = match stand.whose {
+            wood::Whose::Kind(kind) if kind > 0 => wood.and_then(|w| w.blocks.get(kind as usize)),
+            _ => None,
+        };
+        let (log, leaves) = match (kind, self.oak) {
+            (Some(tree), _) => (tree.log, tree.leaves),
+            (None, Some(oak)) => (oak.log, oak.leaves),
+            (None, None) => plain,
+        };
         if y < stand.from {
             log
         } else {
@@ -2075,7 +2083,7 @@ impl WorldGen {
             ground.stands = (0..cells * cells)
                 .map(|k| {
                     let [x, z] = [x0 + k % cells * step, z0 + k / cells * step];
-                    let share = || woods.wooded(x + step / 2, z + step / 2);
+                    let share = || woods.wooded_over([x, z], step);
                     woods.stand_over([x, z], step, ground.tops[k as usize], share)
                 })
                 .collect();
@@ -2183,7 +2191,8 @@ impl WorldGen {
         // ground's top stores ground, and the wood over that top is kept beside it
         // (`AnisoChunk::with_stands`).
         if let Some(stand) = ground.stand(at).filter(|_| y > top) {
-            return (y <= stand.top).then(|| rocks.blocks.of_a_stand(stand, y + v - 1));
+            return (y <= stand.top)
+                .then(|| rocks.blocks.of_a_stand(stand, self.wood(), y + v - 1));
         }
         if y > top {
             return None;
@@ -2527,7 +2536,7 @@ impl WorldGen {
         });
         let mut trees = grows as f32 / columns.len() as f32;
         if self.wood.is_some() {
-            trees *= self.wooded(x0 + w / 2, z0 + w / 2) as f32 / 1000.0;
+            trees *= self.wooded_over([x0, z0], w) as f32 / 1000.0;
         }
         columns.sort_unstable_by_key(|&(c, z, x)| (c.top, z, x));
         let worn = |&(c, z, x): &(Column, i32, i32)| wears(x, z, biome::Place::from(&c));
@@ -3023,7 +3032,7 @@ impl WorldGen {
             .max()
             .flatten();
         let (ground, water_top) = this.river_cell_top(x0, z0, w, top, dry_water);
-        let share = || this.wooded(x0 + w / 2, z0 + w / 2);
+        let share = || this.wooded_over([x0, z0], w);
         let top = this
             .stand_over([x0, z0], w, ground, share)
             .map_or(ground, |stand| stand.top);
@@ -3394,6 +3403,12 @@ impl WorldGen {
         let side = w.max(1);
         // How thickly a cell is wooded that goes by its share: summed over its samples.
         let by_share = self.wood.is_some() && w > 2 * wood::SQUARE;
+        // (The land is asked once, in the middle: the widest cells are narrower than it.)
+        let stocked = if by_share {
+            self.stocked_over([x0, z0], w)
+        } else {
+            0
+        };
         let wooded = std::cell::Cell::new(0);
         let water = std::cell::Cell::new(None);
         // Inland water (over the sea) in a sampled cell: how many of the cell's samples
@@ -3414,7 +3429,7 @@ impl WorldGen {
                 if (x0..x0 + side).contains(&x) && (z0..z0 + side).contains(&z) {
                     inside.set(inside.get() + 1);
                     if by_share && self.carries_a_wood(&column) {
-                        wooded.set(wooded.get() + self.wooded(x, z));
+                        wooded.set(wooded.get() + self.grown_in(stocked, x, z));
                     }
                     // A river's water is the cell's as a whole, below.
                     if side == 1 || column.flow == 0 || n < w {

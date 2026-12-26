@@ -168,6 +168,17 @@ impl WorldGen {
         air_between(x, z, |i, j| self.air_node(i, j))
     }
 
+    /// The air over a square of `w` blocks: over its middle, and for one so wide that the
+    /// points of its columns are not worked out as [`sky_of_quad`](Self::sky_of_quad) has it.
+    pub(super) fn air_over(&self, [x0, z0]: [i32; 2], w: i32) -> Air {
+        let [x, z] = [x0 + w / 2, z0 + w / 2];
+        if w <= PICKED_GROUND {
+            return self.air_at(x, z);
+        }
+        let still = self.still_air(x, z, self.plane_at(x, z).0);
+        still.bent(bend_at(self.maps.seed(), x, z))
+    }
+
     /// The biome of a column. The bend costs more than all the rest together, and is asked
     /// only where it can matter.
     fn biome_here(&self, biomes: &Biomes, x: i32, z: i32) -> BiomeId {

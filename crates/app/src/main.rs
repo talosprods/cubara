@@ -742,10 +742,7 @@ impl ApplicationHandler for App {
             // out of scope).
             window_use == present::WindowUse::Play,
             arena_capacity::capacity_for(rings.schedule(), streaming::VERTICAL_LOD_SQUASH),
-            &cubara_render::materials::Palette {
-                wood: self.biomes.has_woods(),
-                ..Default::default()
-            },
+            &self.biomes.palette(),
         );
         if let Some(m) = wanted.filter(|m| Some(*m) != renderer.present_mode()) {
             log::warn!("--present {m:?} is not offered here");
@@ -2196,7 +2193,7 @@ fn main() {
                         std::process::exit(2);
                     })
             }),
-            wood: biomes.has_woods(),
+            ..biomes.palette()
         };
         if palette.soil.is_some() && eye.is_none() {
             eprintln!("--dirt-color needs an eye: give --eye X,Y,Z or --stand X,Z");

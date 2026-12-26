@@ -541,15 +541,20 @@ pub struct FarTreeTint {
 impl FarTreeTint {
     /// `densities` (per trunk height, in order: trees per square block,
     /// from the world's placement -- `cubara_world::far_trees::density`)
-    /// with the stand-ins of the same heights.
+    /// with the stand-ins of the same heights. In a world of more kinds than it has room
+    /// for, those that stand thickest, for the rest too.
     pub fn new(densities: &[f32], stand_ins: &[StandIn]) -> Self {
+        let mut all: Vec<_> = densities.iter().copied().zip(stand_ins).collect();
+        let whole: f32 = all.iter().map(|(density, _)| density).sum();
+        if all.len() > MAX_HEIGHTS {
+            all.sort_by(|a, b| b.0.total_cmp(&a.0));
+            all.truncate(MAX_HEIGHTS);
+        }
+        let kept: f32 = all.iter().map(|(density, _)| density).sum();
+        let more = if kept > 0.0 { whole / kept } else { 1.0 };
+        let own = |(density, stand_in): (f32, &StandIn)| (density * more, stand_in.clone());
         Self {
-            heights: densities
-                .iter()
-                .copied()
-                .zip(stand_ins.iter().cloned())
-                .take(MAX_HEIGHTS)
-                .collect(),
+            heights: all.into_iter().map(own).collect(),
             fade: Fade::GAME,
             view: TintView::LineOfSight,
             area: TintArea::default(),

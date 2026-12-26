@@ -977,15 +977,21 @@ fn in_their_greens(
     land: &FactsCache,
 ) -> Option<NodeChunk> {
     let oak = blocks.oak.filter(|_| registry.has_leaf_shades())?;
-    let (leaves, log) = (oak.leaves, oak.log);
+    let wood = world.worldgen().wood()?;
+    // (The first kind is the oak, whose blocks the job has.)
+    let leaves = |kind: usize| match kind {
+        0 => oak.leaves,
+        _ => wood.blocks[kind].leaves,
+    };
     let [x0, y0, z0] = node.world_origin();
     match (chunk, node.level) {
         (NodeChunk::Uniform(cells), _) => {
             let tops = land.land_tops(world, [node.pos[0], node.pos[2]]);
             let canopy = tops.canopy().filter(|canopy| canopy.reaches(y0))?;
             let mut told = None;
-            canopy.greens(y0, |[x, y, z], shade| {
-                let green = registry.leaves_of_shade(shade);
+            canopy.greens(y0, |[x, y, z], kind, shade| {
+                let leaves = leaves(kind.into());
+                let green = registry.leaves_of_shade(leaves, shade);
                 // (Somebody may have built there, or taken the leaf away.)
                 if let Some(green) = green.filter(|_| cells.get(x, y, z) == leaves) {
                     let cells = told.get_or_insert_with(|| cells.clone());
@@ -999,9 +1005,12 @@ fn in_their_greens(
             let [i0, j0] = [x0, z0].map(|v| v.div_euclid(SQUARE));
             let of = |x: usize, z: usize| gen.shade_in([i0 + x as i32, j0 + z as i32]);
             let told = cells.with_others(|[x, _, z], block| match block {
-                _ if block == leaves => registry.leaves_of_shade(of(x, z)),
-                _ if block == log => registry.under_the_crowns(),
-                _ => None,
+                _ if block == oak.leaves => registry.leaves_of_shade(block, of(x, z)),
+                _ if block == oak.log => registry.under_the_crowns(oak.leaves),
+                _ => match wood.is_of(block)? {
+                    (_, true) => registry.leaves_of_shade(block, of(x, z)),
+                    (kind, false) => registry.under_the_crowns(leaves(kind)),
+                },
             });
             told.map(NodeChunk::Aniso)
         }

@@ -812,7 +812,7 @@ pub fn wood_run(eye: [f32; 3]) -> WoodReport {
         let structures = crate::biomes::structures(wood);
         let mut registry = cubara_render::load_registry();
         if wood {
-            registry = registry.with_leaf_shades(cubara_render::WOOD_LEAVES);
+            registry = registry.with_the_leaves_of(&crate::biomes::structures(true));
         }
         let blocks = TerrainBlocks::from_registry(&registry)
             .with_oak(&structures, &registry)

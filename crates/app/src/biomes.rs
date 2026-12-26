@@ -1,6 +1,6 @@
 //! `--biomes off|wood|on`: the lands of `docs/BIOMES.md` before the game has them. `wood`
 //! is the land under one giant forest of oaks (that design's step 1), `on` the land with
-//! the biomes and what their ground wears (its steps 2 and 3). With `--screenshot`, and
+//! the biomes, what their ground wears and their own trees (its steps 2 to 5). With `--screenshot`, and
 //! for the window with a test world (`--world <dir>`); the wood with the benches too. It
 //! goes with step 8.
 
@@ -22,14 +22,23 @@ pub enum Biomes {
     Off,
     /// The game's own under one giant forest.
     Wood,
-    /// The biomes, each on its own ground.
+    /// The biomes, each on its own ground with its own trees.
     On,
 }
 
 impl Biomes {
     /// Whether woods grow there: other trees than the game's, in colours of their own.
     pub fn has_woods(self) -> bool {
-        self == Self::Wood
+        self != Self::Off
+    }
+
+    /// The colours it is drawn in.
+    pub fn palette(self) -> Palette {
+        Palette {
+            wood: self.has_woods(),
+            lands: self == Self::On,
+            ..Palette::default()
+        }
     }
 }
 
@@ -66,20 +75,28 @@ pub fn structures(woods: bool) -> StructureRegistry {
     }
 }
 
-/// The forest: the oaks of `assets/biomes`' giant forest, over all of the land.
-fn forest() -> Wood {
+/// The trees of a world: one forest of the oaks of `assets/biomes`' giant forest over all
+/// of the land, or with `lands` those each land names.
+fn forest(lands: bool) -> Wood {
     let registry = cubara_server::assets::load_block_registry();
     let biomes = BiomeRegistry::load(&assets().join("biomes"), &registry, &structures(false))
         .expect("assets/biomes must load");
-    Wood::giant_forest(&biomes, &structures(true)).expect("a giant forest of oaks")
+    let of = if lands {
+        Wood::of_the_lands
+    } else {
+        Wood::giant_forest
+    };
+    of(&registry, &biomes, &structures(true)).expect("the trees the biomes name")
 }
 
 /// `world` on the land asked for, or as it is.
 pub fn world(world: World, biomes: Biomes) -> World {
     match biomes {
         Biomes::Off => world,
-        Biomes::Wood => world.with_wood(forest()),
-        Biomes::On => world.with_biomes(Arc::new(surfaces())),
+        Biomes::Wood => world.with_wood(forest(false)),
+        Biomes::On => world
+            .with_biomes(Arc::new(surfaces()))
+            .with_wood(forest(true)),
     }
 }
 
@@ -95,9 +112,22 @@ pub fn world_of_the_bench(wood: bool) -> World {
 pub fn far_materials(gen: &WorldGen, palette: &Palette) -> Materials {
     let palette = &Palette {
         wood: gen.wood().is_some(),
+        lands: gen.surfaces().is_some(),
         ..*palette
     };
-    let materials = cubara_render::far::ground_materials_in(SOIL_DEPTH as f32, palette);
+    let mut materials = cubara_render::far::ground_materials_in(SOIL_DEPTH as f32, palette);
+    if let Some(wood) = gen.wood() {
+        let registry = cubara_render::load_registry();
+        let trees = structures(true);
+        // (A kind counts by its weight and by how much of the sky its crowns take.)
+        let lands = (0u8..).zip(wood.lands.iter()).map(|(land, stock)| {
+            let wide = |kind: u8| wood.crowns.bounds_of(kind.into()).1.pow(2) as f32;
+            let of = |&(kind, weight): &(u8, u32)| (kind.into(), weight as f32 * wide(kind));
+            let row = cubara_world::far_wood::row_of(cubara_world::wood::Whose::Land(land), 0);
+            (row, stock.mix.iter().map(of).collect())
+        });
+        materials = cubara_render::far::with_woods(materials, &trees, &registry, lands, palette);
+    }
     let Some(surfaces) = gen.surfaces() else {
         return materials;
     };
@@ -225,7 +255,7 @@ mod tests {
             let items = crate::game::load_item_registry();
             let recipes = crate::game::load_recipe_book(&items);
             game.set_assets(Arc::new(cubara_render::load_registry()), items, recipes);
-            let wood = biomes.has_woods().then(forest);
+            let wood = biomes.has_woods().then(|| forest(biomes == Biomes::On));
             let is_so = |game: &crate::game::Game, when: &str| {
                 let land = game.world().worldgen();
                 assert_eq!(land.surfaces().is_some(), biomes == Biomes::On, "{when}");

@@ -49,7 +49,7 @@ pub use bounds::{
 pub use connectivity::FaceLinks;
 pub use coord::ChunkCoord;
 pub use crowns::{
-    leaf_light, turned, under_a_roof, Crown, CrownBox, CrownDef, Crowns, Species, TreeLook,
+    leaf_light, turned, under_a_roof, Crown, CrownBox, CrownDef, Crowns, Species, Stature, TreeLook,
     CROWN_REACH, LEAF_SHADES, NEAR_BY, ROOF, UNDER_LEAVES, WIDE_BY,
 };
 pub use face_light::{sky_share, CellLight, MeshLight};

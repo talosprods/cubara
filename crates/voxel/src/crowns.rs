@@ -76,6 +76,31 @@ pub struct TreeLook {
     pub shade: u8,
 }
 
+/// **How a tree stands among others**, which says how large it may be: the crowns of a kind
+/// are listed from small to large.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stature {
+    /// In a wood so many in 1,000 thick: every crown in the thick of it, only the small
+    /// ones at its edge.
+    Wooded(u32),
+    /// Alone in open land: broad, and now and then the largest there is. PROVISIONAL.
+    Alone,
+    /// Where trees hardly live, at the line they end at: the smallest. PROVISIONAL.
+    Stunted,
+}
+
+impl Stature {
+    /// From where to where in the list it draws, in thousandths of the trees.
+    fn part(self) -> [u32; 2] {
+        match self {
+            // Half of it at the very edge, all of it from 600 on.
+            Self::Wooded(thick) => [0, 500 + thick.min(600) * 500 / 600],
+            Self::Alone => [300, 1000],
+            Self::Stunted => [0, 250],
+        }
+    }
+}
+
 /// One crown, grown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Crown {
@@ -552,6 +577,39 @@ impl Crown {
         })
     }
 
+    /// Its boughs as boxes one log wide, from the trunk's topmost block: each row of logs
+    /// that lie end to end is one.
+    pub fn bough_boxes(&self) -> Vec<CrownBox> {
+        let (low, high) = self.bough_rows;
+        let r = CROWN_REACH;
+        let cells = (low..=high).flat_map(|y| (-r..=r).map(move |z| (y, z)));
+        let is_log = |[x, y, z]: [i32; 3]| self.boughs(0, y, z) >> (x + r) & 1 == 1;
+        let logs = cells.flat_map(|(y, z)| (-r..=r).map(move |x| [x, y, z]));
+        let mut left: BTreeSet<[i32; 3]> = logs.filter(|&cell| is_log(cell)).collect();
+        let mut boxes = Vec::new();
+        while let Some(&lo) = left.first() {
+            let run = |axis: usize| {
+                let cell = |n: i32| std::array::from_fn(|a| lo[a] + if a == axis { n } else { 0 });
+                (0..)
+                    .map(cell)
+                    .take_while(|c| left.contains(c))
+                    .collect::<Vec<[i32; 3]>>()
+            };
+            let logs = [run(0), run(2)].into_iter().max_by_key(Vec::len);
+            let logs = logs.expect("two runs");
+            let hi = logs[logs.len() - 1].map(|v| v + 1);
+            logs.iter().for_each(|cell| {
+                left.remove(cell);
+            });
+            boxes.push(CrownBox {
+                lo,
+                hi,
+                seen: [true; 6],
+            });
+        }
+        boxes
+    }
+
     /// How far the outline of the boxes is off the crown's, looked at along each axis: the
     /// squares of a block only one of the two fills, and how many the crown fills.
     pub fn outline_off(&self, boxes: &[CrownBox]) -> (u32, u32) {
@@ -698,42 +756,64 @@ impl Crowns {
         &self.0[(look.crown as usize).min(self.0.len() - 1)]
     }
 
-    /// Which crown a draw from 0 to 999 gives in a wood `thick` in 1,000: every one
-    /// where it is thick, and only the small ones at its edge.
-    pub fn drawn(&self, draw: u32, thick: u32) -> u8 {
-        let mut left = draw * self.drawn_from(thick) / 1000;
-        for (k, crown) in self.0.iter().enumerate() {
+    /// The crowns of one kind of tree, each with its place in the list.
+    fn of_kind(&self, kind: usize) -> impl Iterator<Item = (usize, &Crown)> {
+        let all = self.0.iter().enumerate();
+        all.filter(move |(_, crown)| crown.kind() == kind)
+    }
+
+    /// Which crown a draw from 0 to 999 gives a tree of the kind that stands so.
+    pub fn drawn(&self, kind: usize, draw: u32, stature: Stature) -> u8 {
+        let all: u32 = self.of_kind(kind).map(|(_, c)| c.own_share).sum();
+        let [first, end] = stature.part().map(|part| all / 1000 * part);
+        let mut left = first + draw * (end - first) / 1000;
+        let mut last = 0;
+        for (k, crown) in self.of_kind(kind) {
             if left < crown.own_share {
                 return k as u8;
             }
             left -= crown.own_share;
+            last = k;
         }
-        self.0.len() as u8 - 1
-    }
-
-    /// How far down the list a wood `thick` in 1,000 draws from, in their own shares: half
-    /// of it at the very edge, all of it from 600 on.
-    fn drawn_from(&self, thick: u32) -> u32 {
-        let all: u32 = self.0.iter().map(|c| c.own_share).sum();
-        all / 1000 * (500 + thick.min(600) * 500 / 600)
+        last as u8
     }
 
     /// **How high a wood `thick` in 1,000 stands in the mean**, and where its leaves
-    /// begin, in blocks from the ground's top block: as [`drawn`](Self::drawn) draws its
-    /// trees, each with the middle of its trunk's heights.
-    pub fn mean_stand(&self, thick: u32) -> (i32, i32) {
-        let all = self.drawn_from(thick) as i32;
-        let (mut left, mut top, mut from) = (all, 0, 0);
-        for crown in &self.0 {
-            let n = left.min(crown.own_share as i32);
-            // Twice the trunk's topmost block over the ground's.
-            let topmost = crown.trunk.0 + crown.trunk.1;
-            top += n * (topmost + 2 * crown.mean_top);
-            from += n * (topmost + 2 * crown.rows.0);
-            left -= n;
+    /// begin, in blocks from the ground's top block, its kinds of tree by their weights:
+    /// as [`drawn`](Self::drawn) draws its trees, each with the middle of its trunk's
+    /// heights.
+    pub fn mean_stand(&self, mix: &[(u8, u32)], thick: u32) -> (i32, i32) {
+        let (mut all, mut top, mut from) = (0i64, 0i64, 0i64);
+        for &(kind, weight) in mix {
+            let shares: u32 = self.of_kind(kind.into()).map(|(_, c)| c.own_share).sum();
+            let mut left = shares / 1000 * Stature::Wooded(thick).part()[1];
+            for (_, crown) in self.of_kind(kind.into()) {
+                let n = left.min(crown.own_share);
+                left -= n;
+                let n = i64::from(n * weight);
+                // Twice the trunk's topmost block over the ground's.
+                let topmost = i64::from(crown.trunk.0 + crown.trunk.1);
+                top += n * (topmost + 2 * i64::from(crown.mean_top));
+                from += n * (topmost + 2 * i64::from(crown.rows.0));
+                all += n;
+            }
         }
-        let mean = |sum: i32| (sum + all).div_euclid(2 * all);
+        let all = all.max(1);
+        let mean = |sum: i64| (sum + all).div_euclid(2 * all) as i32;
         (mean(top), mean(from))
+    }
+
+    /// The least and the greatest height of the kind's trunks, how far its widest crown
+    /// reaches from them, and how far its highest stands over them.
+    pub fn bounds_of(&self, kind: usize) -> ((i32, i32), i32, i32) {
+        let trunks = self.of_kind(kind).map(|(_, c)| c.trunk);
+        let ends = trunks.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        let most = |of: fn(&Crown) -> i32| self.of_kind(kind).map(|(_, c)| of(c)).max();
+        (
+            ends.unwrap_or((0, 0)),
+            most(Crown::reach).unwrap_or(0),
+            most(Crown::highest).unwrap_or(0),
+        )
     }
 
     /// How far the widest reaches from its trunk, in blocks.
@@ -971,7 +1051,7 @@ mod tests {
         let (defs, crowns) = (shipped(), oaks(&shipped()).expect("crowns"));
         let count = |thick: u32| {
             let mut n = vec![0u32; defs.len()];
-            for crown in (0..1000).map(|draw| crowns.drawn(draw, thick)) {
+            for crown in (0..1000).map(|draw| crowns.drawn(0, draw, Stature::Wooded(thick))) {
                 let look = TreeLook {
                     crown,
                     ..TreeLook::default()

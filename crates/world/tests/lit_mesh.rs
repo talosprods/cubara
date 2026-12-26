@@ -1154,7 +1154,8 @@ fn a_wood() -> (World, BlockRegistry, TerrainBlocks) {
     let biomes = cubara_voxel::BiomeRegistry::load(&assets.join("biomes"), &registry, &structures)
         .expect("assets/biomes");
     let structures = structures.in_a_wood();
-    let wood = cubara_world::wood::Wood::giant_forest(&biomes, &structures).expect("oaks");
+    let wood =
+        cubara_world::wood::Wood::giant_forest(&registry, &biomes, &structures).expect("oaks");
     let blocks = TerrainBlocks::from_registry(&registry).with_oak(&structures, &registry);
     let registry = registry.with_leaf_shades("cubara:oak_leaves");
     (world.with_wood(wood), registry, blocks)

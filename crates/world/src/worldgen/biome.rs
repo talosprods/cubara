@@ -180,6 +180,29 @@ pub fn patch_over(share: u32) -> i32 {
     }
 }
 
+/// How far from a border the trees of both lands stand together, on either side of it, and
+/// over how much warmth they thin out below the line where trees end ([`FINE`]).
+/// PROVISIONAL.
+const BELT: i32 = 240 * FINE;
+/// Over that line some low ones stand yet, fewer and fewer over so much colder air: 80
+/// blocks up. PROVISIONAL.
+const LAST_TREES: i32 = 120 * FINE;
+/// How many of a land's trees are left at that line, in 1,000. PROVISIONAL.
+const AT_THE_LINE: i32 = 150;
+
+/// Whose trees stand at a place ([`Biomes::among`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Among {
+    pub own: BiomeId,
+    /// The land across the nearest border, and how many of 1,000 squares are its.
+    pub across: BiomeId,
+    pub strays: i32,
+    /// How many of a land's trees there are, in 1,000 of them.
+    pub thin: i32,
+    /// Over the line where trees end.
+    pub stunted: bool,
+}
+
 /// The table a column is looked up in.
 #[derive(Clone, Debug)]
 pub struct Biomes {
@@ -220,6 +243,51 @@ impl Biomes {
             };
         }
         self.nearest(air.t, air.wet)
+    }
+
+    /// **Whose trees stand at a place** (§6.3): its own land's, and now and then those of
+    /// the land across the nearest border, more often the nearer that is. Below the line
+    /// where trees end they thin out, and a few low ones stand over it.
+    pub fn among(&self, air: &Air) -> Among {
+        let own = self.pick(air);
+        let warm = air.t + air.swing - TREES_NEED * FINE;
+        let part = |of: i32, whole: i32| (i64::from(of) * 1000 / i64::from(whole)) as i32;
+        if warm < 0 {
+            let over = part((-warm).min(LAST_TREES), LAST_TREES);
+            let thin = if own == self.above_the_trees {
+                1000 - over
+            } else {
+                1000
+            };
+            return Among {
+                own,
+                across: own,
+                strays: 0,
+                thin,
+                stunted: true,
+            };
+        }
+        let thin = AT_THE_LINE + part(warm.min(BELT), BELT) * (1000 - AT_THE_LINE) / 1000;
+        let distance = |&(pt, pw, _): &(i32, i32, BiomeId)| {
+            let (dt, dw) = (i64::from(air.t - pt), i64::from(air.wet - pw));
+            dt * dt + WET_WEIGHT * dw * dw
+        };
+        let of = |id: BiomeId| self.points.iter().find(|p| p.2 == id);
+        let others = self.points.iter().filter(|p| p.2 != own);
+        let (mut across, mut strays) = (own, 0);
+        if let (Some(near), Some(next)) = (of(own), others.min_by_key(|p| distance(p))) {
+            let (dt, dw) = (i64::from(near.0 - next.0), i64::from(near.1 - next.1));
+            let apart = (dt * dt + WET_WEIGHT * dw * dw).isqrt().max(1);
+            let margin = ((distance(next) - distance(near)) / (2 * apart)).min(i64::from(BELT));
+            (across, strays) = (next.2, 500 - part(margin as i32, BELT) / 2);
+        }
+        Among {
+            own,
+            across,
+            strays,
+            thin,
+            stunted: false,
+        }
     }
 
     /// The nearest of the points to `t` and `wet` ([`FINE`]).
