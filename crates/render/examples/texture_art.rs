@@ -825,14 +825,14 @@ const BLADES: &[[i32; 2]] = &[[0, -1], [0, -1], [1, -1], [-1, -1]];
 /// Strokes that lie every way.
 const CROSSED: &[[i32; 2]] = &[[1, 0], [0, 1], [1, 1], [1, -1]];
 
-/// The steppe's straw, light and dark yellow.
+/// The steppe's straw: pale, between the savanna's gold and sand.
 const STRAW: Floor = Floor {
-    ground: [[190, 166, 90], [180, 158, 86]],
+    ground: [[198, 182, 120], [189, 174, 114]],
     tones: &[
-        [206, 184, 106],
-        [200, 176, 99],
-        [168, 145, 76],
-        [175, 151, 81],
+        [212, 197, 136],
+        [206, 191, 129],
+        [177, 161, 102],
+        [184, 168, 108],
     ],
     strokes: 42,
     lengths: &[2, 2, 3],
@@ -844,12 +844,12 @@ const STRAW: Floor = Floor {
 
 /// The savanna's grass: a warm gold, redder than straw.
 const SAVANNA: Floor = Floor {
-    ground: [[206, 149, 68], [196, 139, 64]],
+    ground: [[204, 152, 74], [195, 143, 69]],
     tones: &[
-        [222, 168, 86],
-        [216, 160, 78],
-        [182, 125, 56],
-        [189, 132, 60],
+        [221, 171, 92],
+        [215, 163, 84],
+        [181, 130, 62],
+        [189, 137, 66],
     ],
     seed: 0xD7,
     ..STRAW
@@ -867,28 +867,29 @@ const JUNGLE: Floor = Floor {
 
 /// The floor of the giant forest: deep moss, with leaves that fell ([`LITTER`]).
 const MOSS: Floor = Floor {
-    ground: [[90, 116, 50], [83, 108, 46]],
-    tones: &[[101, 127, 56], [97, 122, 54], [77, 101, 43], [81, 105, 45]],
-    strokes: 44,
+    ground: [[80, 108, 50], [72, 99, 46]],
+    tones: &[[92, 121, 56], [87, 115, 54], [65, 91, 43], [70, 96, 45]],
+    strokes: 48,
     lengths: &[2, 3],
     ways: CROSSED,
     seed: 0xA5,
     ..STRAW
 };
+/// Few and dull: more and brighter ones were confetti, the same on every block.
 const LITTER: &[Fleck] = &[
-    Fleck(7, [2, 1], [134, 100, 48], 0x97),
-    Fleck(6, [1, 2], [120, 84, 44], 0x98),
-    Fleck(4, [1, 1], [150, 128, 62], 0x99),
+    Fleck(4, [2, 1], [122, 94, 48], 0x9A),
+    Fleck(3, [1, 2], [108, 80, 42], 0x9B),
+    Fleck(5, [1, 1], [112, 112, 56], 0x9C),
 ];
 
 /// The tundra's lichen: a grey olive, with rusty flecks ([`RUST`]).
 const LICHEN: Floor = Floor {
-    ground: [[138, 140, 110], [128, 131, 102]],
+    ground: [[136, 139, 108], [127, 131, 101]],
     tones: &[
-        [154, 156, 127],
-        [147, 149, 120],
+        [152, 155, 126],
+        [145, 148, 118],
         [114, 118, 90],
-        [120, 123, 95],
+        [120, 124, 95],
     ],
     strokes: 30,
     lengths: &[1, 2, 2],
@@ -897,9 +898,11 @@ const LICHEN: Floor = Floor {
     seed: 0x64,
     ..STRAW
 };
+/// Soft, and none in a block's corner: bright ones stood in rows along every terrace.
 const RUST: &[Fleck] = &[
-    Fleck(6, [1, 1], [166, 102, 60], 0x65),
-    Fleck(3, [2, 1], [152, 88, 54], 0x66),
+    Fleck(3, [2, 2], [148, 126, 92], 0x35),
+    Fleck(4, [2, 1], [156, 114, 78], 0xD8),
+    Fleck(3, [1, 1], [158, 104, 68], 0xF3),
 ];
 
 /// The meadow above the trees: a pale, cool green, with tiny white and yellow flowers
