@@ -225,10 +225,11 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // takes to reach three trees and back.
 //
 // Updated for #365 (the ten grounds of the lands; `0x1C9B_2F91_0D13_F2D2` before it): **ids
-// only, again.** `cubara:dry_grass`, `cubara:podzol` and `cubara:mud` are blocks and items
-// now, and none of them is in a world without biomes. Without their six files this test
-// gives the old value, with every line of code as it is now (run so, 2026-12).
-const KNOWN_SURVIVAL_HASH: u64 = 0x1C9B_2F91_0D13_F2D2;
+// only, again.** The grounds of the lands are eight blocks and items more (dry grass, podzol,
+// mud and a turf of its own for five lands), and none of them is in a world without biomes.
+// Without their sixteen files this test gives the old value, with every line of code as it
+// is now (run so, 2026-12).
+const KNOWN_SURVIVAL_HASH: u64 = 0x70EE_87D0_1324_D718;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
