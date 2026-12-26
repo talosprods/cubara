@@ -4139,26 +4139,6 @@ impl WorldGen {
         if trees.is_empty() {
             return self.generate(origin, 1, blocks);
         }
-        let size = Chunk::SIZE as i32;
-        let (_, highest) = self.surface_bound(
-            [origin[0], origin[2]],
-            [origin[0] + size - 1, origin[2] + size - 1],
-        );
-        let bare = TerrainBlocks {
-            oak: None,
-            ..blocks
-        };
-        let ground = SEA_LEVEL + highest.div_euclid(256) + 1;
-        let highest = Self::highest_generated_over(ground, bare);
-        if origin[1] > highest.max(self.water_bound()) {
-            // Over the land there is nothing but them, and nobody has to work it out.
-            return Chunk::from_fn(|lx, ly, lz| {
-                let [x, y, z] = [lx, ly, lz].map(|v| v as i32);
-                let block = [origin[0] + x, origin[1] + y, origin[2] + z];
-                self.tree_block_at(&trees, block, || i32::MIN, oak)
-                    .unwrap_or(BlockId::AIR)
-            });
-        }
         self.chunk_among(origin, blocks, |block, own| {
             self.tree_block_at(&trees, block, || own.surface, oak)
         })

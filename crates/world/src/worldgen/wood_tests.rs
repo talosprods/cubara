@@ -264,35 +264,14 @@ fn a_job_works_its_trees_out_once() {
 }
 
 /// **The chunk of a wood holds what its blocks say one by one**, from the ground to over
-/// the crowns: a chunk is made in one go, and leaves the land alone over the top of it.
+/// the crowns: a chunk is made in one go, with its trees.
 #[test]
 fn a_chunk_of_a_wood_is_its_blocks_one_by_one() {
     let size = Chunk::SIZE as i32;
     let (world, blocks) = (wood(), blocks());
     let oak = blocks.oak.expect("an oak");
     let (mut in_land, mut in_trees) = (0, 0);
-    // What a chunk is told the land may reach lies well over the ground, and a mistake of
-    // less than that room is none: take the columns with the least of it.
-    let gen = world.worldgen();
-    let tight = |&[cx, cz]: &[i32; 2]| {
-        let [x0, z0] = [cx, cz].map(|c| c * size);
-        let (_, high) = gen.surface_bound([x0, z0], [x0 + size - 1, z0 + size - 1]);
-        let bound = SEA_LEVEL + high.div_euclid(256) + 1;
-        let columns = (0..size * size).map(|k| gen.surface_height(x0 + k % size, z0 + k / size));
-        let top = columns.max().expect("columns");
-        let origin = top.div_euclid(size) * size;
-        top > SEA_LEVEL + size
-            && origin + 44 > bound.max(gen.water_bound())
-            && !gen.trees_near(cx, cz, blocks).is_empty()
-    };
-    println!("water may stand up to {}", gen.water_bound());
-    let columns: Vec<_> = (0..4_000)
-        .map(|k| [k % 50 * 7 - 170, k / 50 * 5 - 200])
-        .filter(tight)
-        .take(4)
-        .collect();
-    assert_eq!(columns.len(), 4, "columns with the land nearest its bound");
-    for [cx, cz] in columns {
+    for [cx, cz] in (0..6).map(|k| [k * 7 - 20, 17 - k * 5]) {
         let [x0, z0] = [cx, cz].map(|c| c * size);
         let job = world.worldgen();
         let job = job.tiled([x0, z0], [x0 + size - 1, z0 + size - 1]);
