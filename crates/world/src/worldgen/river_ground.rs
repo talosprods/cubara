@@ -1601,8 +1601,7 @@ impl Rivers {
         self.soaks.get_or_init(|| {
             let ([x, z], [w, h]) = self.area;
             let last = [x + w as i32 - 1, z + h as i32 - 1];
-            let wet = |x, z| self.maps.climate_square(x, z).at(x, z).wet;
-            Soaks::over(&self.reach, [x, z], last, 1, wet)
+            Soaks::over(&self.reach, [x, z], last, 1, self.maps.wet_by_squares())
         })
     }
 

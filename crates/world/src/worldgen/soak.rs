@@ -10,6 +10,8 @@
 //! biome. Of every water in reach the one that gives a column the most counts, so what a
 //! column gets does not step where one river ends and the next begins.
 
+use std::sync::OnceLock;
+
 use super::map::lakes::{Lake, LAKE_REACH};
 use super::river_ground::{bank, Reach, BANK_RISE, PAD, SUB};
 
@@ -96,9 +98,15 @@ impl Lies {
             return 0.0;
         }
         let far = self.off.max(0.0) / self.reach;
-        let far = far - RAGGED * ragged * 4.0 * far * (1.0 - far);
-        (1.0 - far * far - PER_BLOCK_UP * self.up.max(0.0)).max(0.0)
+        (1.0 - lost(far, ragged) - PER_BLOCK_UP * self.up.max(0.0)).max(0.0)
     }
+}
+
+/// How much of its soak water has lost `far` of its reach away from it (0 to 1), where the
+/// edge of the wet ground is as `ragged` as [`Lies::soaks`] says. More with every step.
+fn lost(far: f64, ragged: f64) -> f64 {
+    let far = far - RAGGED * ragged * 4.0 * far * (1.0 - far);
+    far * far
 }
 
 /// A soak of 0 to 1 as it is counted.
@@ -118,66 +126,232 @@ fn reach_of([least, more]: [f64; 2], size: f64, wet: i32) -> f64 {
     (least + more * size + farther * bog).min(REACH_MOST)
 }
 
+/// How one water lies to a place, whatever the ground there: how far off its edge, how far it
+/// wets the ground, how high its water stands and, of a river, how far its bank rises slowly.
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    off: f64,
+    reach: f64,
+    level: f64,
+    slow: Option<f64>,
+}
+
+impl Seen {
+    /// How it lies to ground that stands `ground` blocks above the sea. Where the ground is
+    /// one no river has cut yet, `steep` is how steep the land is there: the ground is then
+    /// taken for what the river's bank would make of it.
+    fn lies(self, ground: f64, steep: Option<f64>) -> Lies {
+        let mut up = (ground - self.level).max(0.0);
+        if let Some((steep, slow)) = steep.zip(self.slow) {
+            up = up.min(bank(BANK_RISE * steep, self.off.max(0.0), slow));
+        }
+        Lies {
+            off: self.off,
+            reach: self.reach,
+            up,
+        }
+    }
+}
+
+impl Stretch {
+    /// How far off its edge a place is, and how far along it the place lies.
+    fn off(&self, [x, z]: [f64; 2]) -> (f64, f64) {
+        let (px, pz) = (x - self.at[0], z - self.at[1]);
+        let along = (px * self.way[0] + pz * self.way[1]).clamp(0.0, self.len);
+        let (ex, ez) = (px - along * self.way[0], pz - along * self.way[1]);
+        ((ex * ex + ez * ez).sqrt() - self.half, along)
+    }
+
+    /// The box round it, its width left out.
+    fn along(&self) -> Square {
+        let end = [0, 1].map(|a| self.at[a] + self.way[a] * self.len);
+        [f64::min, f64::max].map(|f| [0, 1].map(|a| f(self.at[a], end[a])))
+    }
+}
+
+/// (Aslant to a lake its shore is taken for up to a fifth nearer than it is.)
+const ASLANT: f64 = 0.8;
+
 impl Water {
-    /// A lower bound of how far off its edge a column of the rectangle lies.
-    fn off_at_least(&self, lo: [f64; 2], hi: [f64; 2]) -> f64 {
-        let apart = |a: usize, from: f64, to: f64| (lo[a] - to).max(from - hi[a]).max(0.0);
+    /// A lower bound of how far off its edge a column of the square lies.
+    fn off_at_least(&self, [lo, hi]: Square) -> f64 {
+        let off = |[from, to]: Square| {
+            let [x, z] = [0, 1].map(|a| (lo[a] - to[a]).max(from[a] - hi[a]).max(0.0));
+            (x * x + z * z).sqrt()
+        };
         match &self.kind {
-            Kind::River(s) => {
-                let [x, z] = [0, 1].map(|a| {
-                    let (from, to) = (s.at[a], s.at[a] + s.way[a] * s.len);
-                    apart(a, from.min(to), from.max(to))
-                });
-                (x * x + z * z).sqrt() - s.half
-            }
-            Kind::Lake(l, _) => {
-                let (x, z) = (apart(0, l.x, l.x), apart(1, l.z, l.z));
-                // (Aslant to a lake its shore is taken for up to a fifth nearer than it is.)
-                0.8 * (x * x + z * z).sqrt() - LAKE_REACH * l.r
-            }
+            Kind::River(s) => off(s.along()) - s.half,
+            Kind::Lake(l, _) => ASLANT * off([[l.x, l.z]; 2]) - LAKE_REACH * l.r,
         }
     }
 
-    /// How it lies to the column `(x, z)`, whose ground stands `ground` blocks above the sea.
-    /// Where the ground is one no river has cut yet, `steep` is how steep the land is there:
-    /// the ground is then taken for what the river's bank would make of it.
-    fn lies(&self, [x, z]: [f64; 2], ground: f64, steep: Option<f64>) -> Option<Lies> {
-        let reach = self.reach;
-        let (off, level, bank) = match &self.kind {
+    /// The box round every column it can reach.
+    fn wets(&self) -> Square {
+        let ([from, to], by) = match &self.kind {
+            Kind::River(s) => (s.along(), s.half + self.reach),
+            Kind::Lake(l, _) => ([[l.x, l.z]; 2], (LAKE_REACH * l.r + self.reach) / ASLANT),
+        };
+        [from.map(|v| v - by), to.map(|v| v + by)]
+    }
+
+    /// How it lies to a place it reaches.
+    fn seen(&self, at: [f64; 2]) -> Option<Seen> {
+        let (off, level, slow) = match &self.kind {
             Kind::River(s) => {
-                let (px, pz) = (x - s.at[0], z - s.at[1]);
-                let along = (px * s.way[0] + pz * s.way[1]).clamp(0.0, s.len);
-                let (ex, ez) = (px - along * s.way[0], pz - along * s.way[1]);
-                let off = (ex * ex + ez * ez).sqrt() - s.half;
-                let bank = steep.map(|sv| bank(BANK_RISE * sv, off.max(0.0), s.slow));
-                (off, s.level - s.fall * along, bank)
+                let (off, along) = s.off(at);
+                (off, s.level - s.fall * along, Some(s.slow))
             }
             Kind::Lake(l, level) => {
                 let far = LAKE_REACH * l.r + PAD;
-                if (x - l.x).abs() >= far || (z - l.z).abs() >= far {
+                if (at[0] - l.x).abs() >= far || (at[1] - l.z).abs() >= far {
                     return None;
                 }
-                (l.off_shore(x, z), *level, None)
+                (l.off_shore(at[0], at[1]), *level, None)
             }
         };
-        let up = (ground - level).max(0.0);
-        (off < reach).then_some(Lies {
+        let reach = self.reach;
+        (off < reach).then_some(Seen {
             off,
             reach,
-            up: bank.map_or(up, |bank| up.min(bank)),
+            level,
+            slow,
+        })
+    }
+
+    /// What it can do for the columns of a square, if it reaches one; `water` is its number.
+    fn within(&self, water: u32, square: Square) -> Option<Within> {
+        let [lo, hi] = square;
+        let ([nearest, farthest], level) = match &self.kind {
+            Kind::River(s) => {
+                let (off, _) = s.off([0, 1].map(|a| 0.5 * (lo[a] + hi[a])));
+                let [x, z] = [0, 1].map(|a| 0.5 * (hi[a] - lo[a]));
+                let corner = (x * x + z * z).sqrt();
+                let end = s.level - s.fall * s.len;
+                let level = [s.level.min(end), s.level.max(end)];
+                ([off - corner, off + corner], level)
+            }
+            // (Its shore winds: how far off it may be at the most is not asked.)
+            Kind::Lake(_, level) => ([self.off_at_least(square), f64::INFINITY], [*level; 2]),
+        };
+        let at_both_ends = |off: f64| {
+            let far = off.max(0.0) / self.reach;
+            [-1.0, 1.0].map(|ragged| match far < 1.0 {
+                true => lost(far, ragged),
+                false => f64::INFINITY,
+            })
+        };
+        (nearest < self.reach).then(|| Within {
+            water,
+            least: at_both_ends(nearest),
+            most: at_both_ends(farthest),
+            level: level.map(|level| PER_BLOCK_UP * level),
         })
     }
 }
 
+/// Squares of `side` blocks over the columns `[from, to]`.
+#[derive(Clone, Copy, Debug, Default)]
+struct Squares {
+    from: [i32; 2],
+    to: [i32; 2],
+    side: i32,
+    many: [i32; 2],
+}
+
+impl Squares {
+    fn over(from: [i32; 2], to: [i32; 2], side: i32) -> Self {
+        let many = [0, 1].map(|a| (to[a] - from[a]) / side + 1);
+        Self {
+            from,
+            to,
+            side,
+            many,
+        }
+    }
+
+    fn count(&self) -> usize {
+        (self.many[0] * self.many[1]) as usize
+    }
+
+    /// The one the column `(x, z)` lies in.
+    fn of(&self, x: i32, z: i32) -> Option<usize> {
+        let [i, j] = [x - self.from[0], z - self.from[1]];
+        let held = i >= 0 && j >= 0 && x <= self.to[0] && z <= self.to[1];
+        held.then(|| (j / self.side * self.many[0] + i / self.side) as usize)
+    }
+
+    /// The first and the last column of the `k`th.
+    fn corners(&self, k: usize) -> Square {
+        let (k, across) = (k as i32, self.many[0]);
+        let lo = [k % across, k / across];
+        let lo = [0, 1].map(|a| self.from[a] + lo[a] * self.side);
+        let hi = [0, 1].map(|a| (lo[a] + self.side - 1).min(self.to[a]));
+        [lo, hi].map(|v| v.map(f64::from))
+    }
+
+    /// Those that a box from `lo` to `hi` touches.
+    fn touched(&self, [lo, hi]: Square) -> impl Iterator<Item = usize> {
+        let at = |v: f64, a: usize| {
+            let k = (v - f64::from(self.from[a])) / f64::from(self.side);
+            k.floor().clamp(-1.0, f64::from(self.many[a])) as i32
+        };
+        let across = self.many[0];
+        let [i, j] = [0, 1].map(|a| at(lo[a], a).max(0)..=at(hi[a], a).min(self.many[a] - 1));
+        j.flat_map(move |j| i.clone().map(move |i| (j * across + i) as usize))
+    }
+}
+
+/// The first and the last column of a square, blocks.
+type Square = [[f64; 2]; 2];
+
+/// What one water can do for the columns of a square, whatever their ground and their
+/// patches: a bound on both sides of the soak it gives.
+#[derive(Clone, Copy, Debug)]
+struct Within {
+    water: u32,
+    /// How much of its soak is [`lost`] at the least on the way there, with the edge drawn in
+    /// as far as it goes and moved out as far as it goes; and the same at the most.
+    least: [f64; 2],
+    most: [f64; 2],
+    /// Between what heights its water stands, in blocks of soak ([`PER_BLOCK_UP`]).
+    level: [f64; 2],
+}
+
+impl Within {
+    /// Whether every column of the square gets as much from `other` as from this one.
+    ///
+    /// Of ground `g` high this one's soak is `1 - lost - up`, `up` a tenth of the blocks `g`
+    /// stands over its water and never under 0. So `other` gives as much wherever it loses
+    /// less on the way by at least what this one's water stands higher; and between the two
+    /// ends of the ragged edge the difference of the losses is never less than at the ends
+    /// (it is a parabola in the edge's place whose own lowest point lies outside of them).
+    fn is_beaten_by(&self, other: &Self) -> bool {
+        // (A hair more than it need be: then no rounding can turn them round.)
+        const HAIR: f64 = 1e-9;
+        let higher = (self.level[1] - other.level[0]).max(0.0) + HAIR;
+        (0..2).all(|end| self.least[end] - other.most[end] >= higher)
+    }
+}
+
+/// Which waters of a square the others are held against: those that lose the least on the way,
+/// where the height of their water counts for nothing, for half and for all it is worth.
+/// (Between them they beat nearly all that is beaten at all.)
+const RIVALS: [f64; 3] = [0.0, 0.5, 1.0];
+
 /// **The waters that wet the ground of an area**, filed by squares of it: for each square
-/// those that can reach a column in it.
+/// those that can reach a column in it. A river is a chain of hundreds of short stretches,
+/// and a column asks every water of its square: so where columns are asked one by one a
+/// square keeps only those of which no other gives all of its columns as much. That moves no
+/// column by a bit (`the_waters_left_out_give_no_column_more`).
 #[derive(Debug, Default)]
 pub(super) struct Soaks {
     waters: Vec<Water>,
-    from: [i32; 2],
-    side: i32,
-    cells: [i32; 2],
+    squares: Squares,
     lists: Vec<Vec<u32>>,
+    /// Where columns are asked one by one: what the small squares keep of those lists, worked
+    /// out when a column of one is first asked.
+    small: Squares,
+    kept: Vec<OnceLock<Vec<u32>>>,
 }
 
 impl Soaks {
@@ -190,78 +364,126 @@ impl Soaks {
         min: [i32; 2],
         max: [i32; 2],
         width: i32,
-        wet: impl Fn(i32, i32) -> i32,
+        mut wet: impl FnMut(i32, i32) -> i32,
     ) -> Self {
-        let (lo, hi) = (min.map(f64::from), max.map(f64::from));
+        let area = [min, max].map(|v| v.map(f64::from));
         let half_a_quad = f64::from(width - 1) * std::f64::consts::FRAC_1_SQRT_2;
+        // (Its green ends at some six tenths of its reach.)
+        let is_whole = |half: f64, reach: f64| 0.6 * reach + half >= half_a_quad;
         // (The farthest any reaches comes first: the air is asked only where it can matter.)
         let near = |kind| {
             let reach = REACH_MOST;
             let water = Water { kind, reach };
-            (water.off_at_least(lo, hi) < reach).then_some(water)
+            (water.off_at_least(area) < reach).then_some(water)
         };
-        let rivers = reach.stretches().filter_map(|s| {
-            let wet = |_: &Water| wet(s.at[0] as i32, s.at[1] as i32);
-            near(Kind::River(s)).map(|w| Water {
-                reach: reach_of(RIVER_REACH, s.half, wet(&w)),
-                ..w
-            })
-        });
-        let rivers = rivers.filter(|w| match &w.kind {
-            // (Its green ends at some six tenths of its reach.)
-            Kind::River(s) => 0.6 * w.reach + s.half >= half_a_quad,
-            Kind::Lake(..) => true,
-        });
-        let lakes = reach.lakes().iter().filter_map(|l| {
-            let level = f64::from(super::hydro::lake_top(l)?) / 256.0;
-            near(Kind::Lake(*l, level)).map(|w| Water {
-                reach: reach_of(LAKE_SOAKS, l.r, wet(l.x as i32, l.z as i32)),
-                ..w
-            })
-        });
-        let waters: Vec<Water> = (rivers.chain(lakes))
-            .filter(|w| w.off_at_least(lo, hi) < w.reach)
-            .collect();
+        let mut waters = Vec::new();
+        for s in reach.stretches() {
+            if !is_whole(s.half, REACH_MOST) {
+                continue;
+            }
+            if let Some(water) = near(Kind::River(s)) {
+                let reach = reach_of(RIVER_REACH, s.half, wet(s.at[0] as i32, s.at[1] as i32));
+                if is_whole(s.half, reach) {
+                    waters.push(Water { reach, ..water });
+                }
+            }
+        }
+        for l in reach.lakes() {
+            let Some(top) = super::hydro::lake_top(l) else {
+                continue;
+            };
+            if let Some(water) = near(Kind::Lake(*l, f64::from(top) / 256.0)) {
+                let reach = reach_of(LAKE_SOAKS, l.r, wet(l.x as i32, l.z as i32));
+                waters.push(Water { reach, ..water });
+            }
+        }
+        Self::of(waters, min, max, width)
+    }
+
+    /// [`over`](Self::over), of `waters` that are known.
+    fn of(mut waters: Vec<Water>, min: [i32; 2], max: [i32; 2], width: i32) -> Self {
+        let area = [min, max].map(|v| v.map(f64::from));
+        waters.retain(|w| w.off_at_least(area) < w.reach);
         if waters.is_empty() {
             return Self::default();
         }
         let wide = (0..2).map(|a| max[a] - min[a] + 1).max().unwrap_or(1);
-        let side = ((wide + CELLS - 1) / CELLS).max(width).max(SUB);
-        let from = min.map(|v| v.div_euclid(side));
-        let cells = [0, 1].map(|a| max[a].div_euclid(side) - from[a] + 1);
-        let mut lists = vec![Vec::new(); (cells[0] * cells[1]) as usize];
+        let alone = width == 1;
+        let small = (wide / (4 * CELLS)).max(SUB);
+        let side = if alone {
+            4 * small
+        } else {
+            (wide / CELLS).max(width)
+        };
+        let squares = Squares::over(min, max, side);
+        let mut lists = vec![Vec::new(); squares.count()];
         for (n, water) in (0..).zip(&waters) {
-            for (k, list) in (0..).zip(&mut lists) {
-                let cell = [k % cells[0], k / cells[0]];
-                let lo = [0, 1].map(|a| f64::from((from[a] + cell[a]) * side));
-                let hi = lo.map(|v| v + f64::from(side - 1));
-                if water.off_at_least(lo, hi) < water.reach {
-                    list.push(n);
+            for k in squares.touched(water.wets()) {
+                if water.off_at_least(squares.corners(k)) < water.reach {
+                    lists[k].push(n);
                 }
             }
         }
-        Self {
+        let mut soaks = Self {
             waters,
-            from,
-            side,
-            cells,
+            squares,
             lists,
+            ..Self::default()
+        };
+        if alone {
+            soaks.lists = (soaks.lists.iter().enumerate())
+                .map(|(k, list)| soaks.unbeaten(list, squares.corners(k)))
+                .collect();
+            soaks.small = Squares::over(min, max, small);
+            soaks.kept = (0..soaks.small.count()).map(|_| OnceLock::new()).collect();
         }
+        soaks
     }
 
-    /// The waters that can reach the square the column `(x, z)` lies in.
+    /// Of the waters `among` those that reach a column of `square` and of which no other gives
+    /// all of its columns as much ([`Within::is_beaten_by`]).
+    fn unbeaten(&self, among: &[u32], square: Square) -> Vec<u32> {
+        let within = |&n: &u32| self.waters[n as usize].within(n, square);
+        let all: Vec<Within> = among.iter().filter_map(within).collect();
+        let rivals = RIVALS.map(|high| {
+            let gives = |w: &Within| high * w.level[0] - 0.5 * (w.most[0] + w.most[1]);
+            (all.iter()).max_by(|a, b| gives(a).total_cmp(&gives(b)))
+        });
+        let beaten = |w: &Within| rivals.iter().flatten().any(|r| w.is_beaten_by(r));
+        (all.iter().filter(|w| !beaten(w)).map(|w| w.water)).collect()
+    }
+
+    /// The waters a column of the square `(x, z)` lies in may get its soak from.
     fn near(&self, x: i32, z: i32) -> &[u32] {
         if self.waters.is_empty() {
             return &[];
         }
-        let [i, j] = [(x, 0), (z, 1)].map(|(v, a)| v.div_euclid(self.side) - self.from[a]);
-        let held = (0..self.cells[0]).contains(&i) && (0..self.cells[1]).contains(&j);
-        debug_assert!(held, "({x}, {z}) lies outside the waters' area");
-        if held {
-            &self.lists[(j * self.cells[0] + i) as usize]
-        } else {
-            &[]
+        let square = self.squares.of(x, z);
+        debug_assert!(square.is_some(), "({x}, {z}) lies outside the waters' area");
+        let Some(list) = square.map(|k| &self.lists[k]) else {
+            return &[];
+        };
+        if self.kept.is_empty() {
+            return list;
         }
+        match self.small.of(x, z) {
+            Some(k) => self.kept[k].get_or_init(|| self.unbeaten(list, self.small.corners(k))),
+            None => list,
+        }
+    }
+
+    /// How many waters the column `(x, z)` asks, and how many there are.
+    #[cfg(test)]
+    pub(super) fn asks(&self, x: i32, z: i32) -> [usize; 2] {
+        [self.near(x, z).len(), self.waters.len()]
+    }
+
+    /// [`winner`](Self::winner) out of all the waters, none left out.
+    #[cfg(test)]
+    pub(super) fn winner_of_all(&self, at: [i32; 2], ground: f64, patch: i32) -> Option<f64> {
+        let all: Vec<u32> = (0..self.waters.len() as u32).collect();
+        let winner = self.winner_among(&all, at, || ground, patch, || None);
+        winner.map(|(soak, _)| soak)
     }
 
     /// Whether some water may wet the column `(x, z)`.
@@ -269,54 +491,85 @@ impl Soaks {
         !self.near(x, z).is_empty()
     }
 
-    /// **The water that soaks the column the most** and how it lies to it; `None` where none
-    /// reaches it. The arguments are those of [`at`](Self::at).
+    /// **The water that soaks the column the most**: by how much (0 to 1), and how it lies to
+    /// it; `None` where none does. The arguments are those of [`at`](Self::at).
     pub(super) fn winner(
         &self,
-        [x, z]: [i32; 2],
-        ground: f64,
+        at @ [x, z]: [i32; 2],
+        ground: impl FnOnce() -> f64,
         patch: i32,
         steep: impl FnOnce() -> Option<f64>,
-    ) -> Option<Lies> {
-        let near = self.near(x, z);
-        if near.is_empty() {
-            return None;
+    ) -> Option<(f64, Lies)> {
+        self.winner_among(self.near(x, z), at, ground, patch, steep)
+    }
+
+    fn winner_among(
+        &self,
+        among: &[u32],
+        at: [i32; 2],
+        ground: impl FnOnce() -> f64,
+        patch: i32,
+        steep: impl FnOnce() -> Option<f64>,
+    ) -> Option<(f64, Lies)> {
+        let at = at.map(f64::from);
+        let seen = |&n: &u32| self.waters[n as usize].seen(at);
+        let mut seen = among.iter().filter_map(seen).peekable();
+        seen.peek()?;
+        let (ground, steep, ragged) = (ground(), steep(), ragged(patch));
+        let mut best = None;
+        let mut most = 0.0;
+        for lies in seen.map(|seen| seen.lies(ground, steep)) {
+            let soak = lies.soaks(ragged);
+            if soak > most {
+                most = soak;
+                best = Some((soak, lies));
+            }
         }
-        let (at, steep, ragged) = ([f64::from(x), f64::from(z)], steep(), ragged(patch));
-        near.iter()
-            .filter_map(|&n| self.waters[n as usize].lies(at, ground, steep))
-            .filter(|lies| lies.soaks(ragged) > 0.0)
-            .max_by(|a, b| a.soaks(ragged).total_cmp(&b.soaks(ragged)))
+        best
     }
 
     /// How soaked the column `(x, z)` is, whose ground stands `ground` blocks above the sea
     /// and whose patches' value is `patch`: of [`WHOLE`]. `steep` is asked where the ground is
-    /// one no river has cut ([`Water::lies`]).
+    /// one no river has cut ([`Seen::lies`]). Both are asked only where some water reaches the
+    /// column.
     pub(super) fn at(
         &self,
         at: [i32; 2],
-        ground: f64,
+        ground: impl FnOnce() -> f64,
         patch: i32,
         steep: impl FnOnce() -> Option<f64>,
     ) -> i32 {
         self.winner(at, ground, patch, steep)
-            .map_or(0, |lies| counted(lies.soaks(ragged(patch))))
+            .map_or(0, |(soak, _)| counted(soak))
     }
 
     /// The most any column of the square from `(x0, z0)`, `w` wide, can be soaked, whose
     /// ground lies no lower than `lowest` blocks above the sea: with every bay a tongue.
     pub(super) fn most_within(&self, [x0, z0]: [i32; 2], w: i32, lowest: f64) -> i32 {
-        let lo = [x0, z0].map(f64::from);
-        let hi = lo.map(|v| v + f64::from(w - 1));
-        let soaks = |water: &Water| {
+        if self.waters.is_empty() {
+            return 0;
+        }
+        let last = [x0, z0].map(|v| v + w - 1);
+        debug_assert!(
+            self.squares.of(x0, z0).is_some() && self.squares.of(last[0], last[1]).is_some(),
+            "a square that lies outside the waters' area"
+        );
+        let square = [[x0, z0], last].map(|v| v.map(f64::from));
+        let soaks = |&n: &u32| {
+            let water = &self.waters[n as usize];
             let level = match &water.kind {
                 Kind::River(s) => s.level.max(s.level - s.fall * s.len),
                 Kind::Lake(_, level) => *level,
             };
-            let (off, reach, up) = (water.off_at_least(lo, hi), water.reach, lowest - level);
-            Lies { off, reach, up }.soaks(1.0)
+            Lies {
+                off: water.off_at_least(square),
+                reach: water.reach,
+                up: lowest - level,
+            }
+            .soaks(1.0)
         };
-        counted(self.waters.iter().map(soaks).fold(0.0, f64::max))
+        let lists = self.squares.touched(square).map(|k| &self.lists[k]);
+        counted(lists.flatten().map(soaks).fold(0.0, f64::max))
     }
 }
 
@@ -359,6 +612,93 @@ mod tests {
             assert!(falls, "farther off is never wetter");
         }
         assert!(lies(100.0, 0.0).soaks(1.0) > lies(100.0, 0.0).soaks(-1.0) + 0.3);
+    }
+
+    /// **The lists a column reads are cut down, its soak is not**: over chunks, lone squares
+    /// and nodes, between winding rivers that are level or steep, wide or narrow, near or far
+    /// and one over the other, with a lake among them, a column gets from the few waters of its
+    /// square to the bit what it gets from them all, however high its ground and whatever its
+    /// patch.
+    #[test]
+    fn the_waters_left_out_give_no_column_more() {
+        let mut state = 1u64;
+        let mut next = move |lo: f64, hi: f64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            lo + (hi - lo) * (state >> 33) as f64 / f64::from(1u32 << 31)
+        };
+        let (mut asked, mut there, mut wet, mut by_the_lake) = (0, 0, 0, 0);
+        for round in 0..90 {
+            let side = [18, 64, 130][round % 3];
+            let far = f64::from(side) + 200.0;
+            let mut waters = Vec::new();
+            for _ in 0..=round % 5 {
+                let [mut x, mut z] = [0; 2].map(|_| next(-200.0, far));
+                let (mut level, mut way) = (next(0.0, 9.0), next(0.0, 6.3));
+                let (fall, half) = (next(-0.02, 0.1).max(0.0), next(0.5, 9.0));
+                let reach = next(45.0, REACH_MOST);
+                for _ in 0..70 {
+                    way += next(-0.4, 0.4);
+                    let (dx, dz, len) = (way.cos(), way.sin(), next(3.0, 9.0));
+                    let stretch = Stretch {
+                        at: [x, z],
+                        way: [dx, dz],
+                        len,
+                        level,
+                        fall,
+                        half,
+                        slow: 9.0,
+                    };
+                    waters.push(Water {
+                        kind: Kind::River(stretch),
+                        reach,
+                    });
+                    (x, z, level) = (x + dx * len, z + dz * len, level - fall * len);
+                }
+            }
+            let lake = Lake {
+                x: next(-90.0, far - 110.0),
+                z: next(-90.0, far - 110.0),
+                r: next(12.0, 40.0),
+                ux: 0.6,
+                uz: 0.8,
+                h: 0,
+                id: round as u64,
+                level: 2,
+                dry: false,
+            };
+            let reach = 64.0 + lake.r;
+            waters.push(Water {
+                kind: Kind::Lake(lake, next(0.0, 9.0)),
+                reach,
+            });
+            let soaks = Soaks::of(waters, [-7, 40], [side - 8, side + 39], 1);
+            for k in 0..240 {
+                let at = [-7, 40].map(|v| v + next(0.0, f64::from(side)) as i32);
+                let (ground, patch) = (next(-1.0, 12.0), next(-300.0, 300.0) as i32);
+                let best = soaks.winner(at, || ground, patch, || None);
+                let of_all = soaks.winner_of_all(at, ground, patch);
+                assert_eq!(
+                    best.map(|b| b.0),
+                    of_all,
+                    "round {round}, column {k} at {at:?}"
+                );
+                let [asks, all] = soaks.asks(at[0], at[1]);
+                (asked, there) = (asked + asks, there + all);
+                wet += u32::from(of_all.is_some());
+                by_the_lake += u32::from(best.is_some_and(|b| b.1.reach == reach));
+            }
+        }
+        println!("{asked} waters asked of {there}, {wet} columns wet, {by_the_lake} by the lake");
+        assert!(
+            wet > 9_000 && by_the_lake > 900,
+            "{wet} wet, {by_the_lake} by a lake"
+        );
+        assert!(
+            asked * 6 < there,
+            "{asked} asked of {there}: the lists stay long"
+        );
     }
 
     #[test]

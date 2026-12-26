@@ -325,6 +325,29 @@ fn a_swamps_pools_are_level_and_closed() {
     );
 }
 
+/// **What a column beside a river costs**, counted: of the hundreds of stretches a river lies
+/// near by in, a column works out a few.
+#[test]
+fn a_column_by_a_river_asks_few_waters() {
+    let gen = world(crate::DEFAULT_SEED);
+    for reach in rivers_in_the_desert(&gen, wet_state::WET, 4) {
+        let [x, z] = reach.at.map(|v| v.div_euclid(16) * 16);
+        for side in [16, 128] {
+            let tile = gen.tiled([x - 1, z - 1], [x + side, z + side]);
+            let (mut asked, mut there) = (0, 0);
+            for k in 0..side * side {
+                let (x, z) = (x + k % side, z + k / side);
+                let [asks, all] = tile.with_soaks(x, z, |soaks| soaks.asks(x, z));
+                (asked, there) = (asked + asks, there.max(all));
+            }
+            let each = asked as f64 / f64::from(side * side);
+            println!("{side} wide at {x}, {z}: {each:.1} waters a column of {there}");
+            assert!(there >= 40, "{there} waters near a river");
+            assert!(each <= 16.0, "{each:.1} waters a column of {there}");
+        }
+    }
+}
+
 /// **One answer**: a column by the water wears the same whoever asks: alone, from a tile, from its
 /// chunk, wherever the tile begins.
 #[test]

@@ -582,14 +582,17 @@ impl Surfaces {
         wet + BEND_WET * FINE < self.pools_from
     }
 
+    /// Whether a place whose patches' value is `patch` lies as deep in one as the pools of any
+    /// land do.
+    pub fn is_deep_in_a_patch(&self, patch: i32) -> bool {
+        self.pools.iter().flatten().any(|&over| patch > over)
+    }
+
     /// Whether a place whose air (with what water gives its ground in it) is `air` may be a
     /// shallow pool: in the heart of a patch of a land that has them.
     pub fn is_pool(&self, air: &Air) -> bool {
-        let least = self.pools.iter().flatten().min();
-        least.is_some_and(|&over| air.patch > over) && {
-            let land = self.biomes.pick(air);
-            self.pools[usize::from(land.0)].is_some_and(|over| air.patch > over)
-        }
+        let land = self.biomes.pick(air);
+        self.pools[usize::from(land.0)].is_some_and(|over| air.patch > over)
     }
 
     /// The ground of a land where its patches are not told apart ([`Surface::mixed`]).
