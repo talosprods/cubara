@@ -40,9 +40,7 @@ mod png;
 
 use std::time::Instant;
 
-use cubara_world::climate::{
-    at_point, raw_fields, ClimateRules, ClimateView, LAPSE_AS_BUILT, LATTICE,
-};
+use cubara_world::climate::{at_point, raw_fields, ClimateRules, ClimateView, LAPSE, LATTICE};
 use cubara_world::map::gradient::gradient_noise;
 use cubara_world::map::land::{LandSampler, NearSeas};
 use cubara_world::map::maps::Maps;
@@ -252,7 +250,7 @@ fn strip() {
             for s in 0..977 {
                 let d = s as f64 * 1024.0;
                 let (x, z) = if along_x { (x0 + d, z0) } else { (x0, z0 + d) };
-                let t = cubara_world::climate::t_sl_at(seed, x, z);
+                let t = ClimateRules::BIOMES.t_sl(seed, x, z);
                 let class = if t < 200 {
                     Some(false)
                 } else if t > 2200 {
@@ -286,7 +284,7 @@ fn compare() {
     println!("                        issue (this file)   prototype");
     let mine = |level: f64| {
         zone_median(
-            &|s, x, z| cubara_world::climate::t_sl_at(s, x, z) as f64 / 100.0,
+            &|s, x, z| ClimateRules::BIOMES.t_sl(s, x, z) as f64 / 100.0,
             level,
         )
     };
@@ -306,7 +304,7 @@ fn compare() {
         let sampler = LandSampler::new(maps.land(), &near);
         for (x, z) in land_points(seed) {
             let c = at_point(
-                ClimateRules::AS_BUILT,
+                ClimateRules::BIOMES,
                 seed,
                 x as i32,
                 z as i32,
@@ -467,7 +465,7 @@ fn map(seed: u64, x_km: f64, z_km: f64, km: f64, dir: &str) {
     };
     let sea = [38.0, 74.0, 130.0];
     // The annual mean at the ground: sea level temperature less the lapse.
-    let ground_t = |t: i32, g: i32| t - (LAPSE_AS_BUILT * (g / 256)) / 100;
+    let ground_t = |t: i32, g: i32| t - (LAPSE * (g / 256)) / 100;
     write("temperature", &|t, _, _, _, land, g| {
         if !land {
             return sea;

@@ -8518,6 +8518,8 @@ findings.
    72%, threshold 55%, about ten seconds); the big one,
    `the_lee_side_is_drier_on_500_crossings`, is `#[ignore]` with its numbers. A look of
    the world: the owner's.
+   *(Both are gone since the ten lands: they measured the noise. The rule itself is
+   asked, `a_range_dries_the_land_behind_it`, `BIOMES.md` §4.4.)*
 4. **The tables are read from quantiles.** The temperature field (domain-warped fbm of
    three octaves, wavelength 196,608, warp 98,304 x 40,000) and the humidity field (163,840,
    warped by a field of its own) are mapped to centi-degrees and per-mille by a
@@ -8531,6 +8533,8 @@ findings.
    dry** (polar and tropical do not move), a number for the owner's question, each within 1.5 points between seeds. Zones: the median
    distance between two crossings of freezing is **74 km** (1,000 lines of 1,000 km over 8
    seeds, `zones_are_large` asks for 50), between two crossings of 14.5 degrees 100 km.
+   *(With the ten lands every length here is half of it, and the test asks for 30:
+   `BIOMES.md` §13.)*
    `climate_map -- map <seed> <x km> <z km> <km> <dir>` draws the pictures (temperature,
    humidity, the swing, land and sea, and a rough preview of the two together:
    cold under 2 degrees at the ground, desert under 250 per-mille, steppe under 400,
