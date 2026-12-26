@@ -472,9 +472,8 @@ fn a_biome_is_the_same_from_every_question() {
     // it was before them has its own.
     assert_eq!(gen.maps().climate_rules(), ClimateRules::BIOMES);
     assert!(Arc::ptr_eq(plain.maps(), gen.maps()), "the game's maps made twice");
-    let before = gen.before_the_lands();
-    assert_eq!(before.maps().climate_rules(), ClimateRules::AS_BUILT);
-    assert_eq!(before.biome_at(0, 0), None, "biomes on the land before them");
+    let before = gen.maps().before_the_lands();
+    assert_eq!(before.climate_rules(), ClimateRules::AS_BUILT);
     // A chunk's generator, one column alone and a far patch's, over squares whose edge
     // lies across two kept squares of the climate, the second with a border in it.
     let (border, _) = places::border_of_two_lands(&gen).expect("a border");

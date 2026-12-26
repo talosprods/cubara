@@ -92,7 +92,7 @@ pub struct LandRules {
     pub islands: bool,
     /// The climate of the ten lands (`docs/BIOMES.md` §4): half the scale, a
     /// steeper fall with height. In the game, and off in the land as it was before
-    /// them ([`Maps::before_the_lands`](super::maps::Maps::before_the_lands)).
+    /// them, which only tests ask for (`Maps::before_the_lands`).
     pub climate: bool,
     /// Many pans that the climate fills (step 4); not built yet.
     pub pans: bool,

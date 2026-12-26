@@ -378,9 +378,10 @@ impl Maps {
         self.in_climate(true)
     }
 
-    /// ...and with the climate and the water the game had before the ten lands:
-    /// what `--biomes off` compares with.
-    pub fn before_the_lands(&self) -> Arc<Self> {
+    /// ...and with the climate, the water and the canyons' floors the game had before the
+    /// ten lands: where a fault once lay at a place, that place is still there.
+    #[cfg(test)]
+    pub(crate) fn before_the_lands(&self) -> Arc<Self> {
         self.in_climate(false)
     }
 

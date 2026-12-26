@@ -1378,14 +1378,6 @@ impl WorldGen {
         self.switched(self.maps.with_biomes(), Some(surfaces))
     }
 
-    /// **The land as it was before the ten lands**: its climate and its water, one
-    /// ground and the lone oaks. What `--biomes off` compares with.
-    pub fn before_the_lands(&self) -> Self {
-        let mut before = self.switched(self.maps.before_the_lands(), None);
-        before.wood = None;
-        before
-    }
-
     /// **This land under woods** (`docs/BIOMES.md` §8): the maps stay as they are, for
     /// the trees move no ground.
     pub fn with_wood(mut self, wood: wood::Wood) -> Self {
