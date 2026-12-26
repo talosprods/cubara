@@ -251,6 +251,20 @@ fn cliff(gen: &WorldGen, step: i32, rings_out: i32, min_step: i32) -> Option<(i3
     })
 }
 
+/// The middle of the canyon nearest the origin, of those whose cells lie round it; `None` where
+/// there is none. Its walls are the sheer cliffs of the game's land: up to 72 blocks from one
+/// column to the next, where the ground round the highest summit has 16 at most.
+pub fn canyon(gen: &WorldGen) -> Option<[i32; 2]> {
+    let cells = (0..25).map(|k| (k % 5 - 2, k / 5 - 2));
+    let plans = cells.filter_map(|(i, j)| gen.maps().canyon_cell(i, j));
+    let middles = plans.flat_map(|plan| {
+        let middle = |stretch: &[[f64; 2]]| stretch[stretch.len() / 2].map(|v| v as i32);
+        let middles = plan.canyons.iter().map(|canyon| middle(&canyon.stretch));
+        middles.collect::<Vec<_>>()
+    });
+    middles.min_by_key(|at| at.iter().map(|&v| i64::from(v).pow(2)).sum::<i64>())
+}
+
 /// How many columns in a row a [`face`] is measured over, and what they climb at the least:
 /// more than fifty degrees. (On the game's land of five seeds the [`steepest`] climb 14 to 16
 /// blocks; with no rock in the land's climb they climb 5 to 7.)

@@ -605,18 +605,18 @@ fn every_corner_is_the_mean_of_the_open_cells_that_touch_it() {
 /// With its own level's top alone it was dark from 15 blocks under that on, a black strip
 /// down the whole cliff (#357).
 ///
-/// Held on the cliff of 40 blocks nearest the highest summit, at every level, on the corners
-/// that rock of the node's own level covers and a neighbour at another level leaves in the
-/// open.
+/// Held on the cliff of 40 blocks nearest the middle of a canyon, at every level, on the
+/// corners that rock of the node's own level covers and a neighbour at another level leaves in
+/// the open.
 #[test]
 fn a_cliff_is_in_daylight_where_two_levels_meet() {
     let (world, registry, blocks) = setup();
     let gen = WorldGen::new(DEFAULT_SEED);
     let land = FactsCache::new(blocks, &registry);
     let snapshot = world.snapshot();
-    let (peak_x, peak_z) = places::peaks(&gen, 1)[0];
+    let [mid_x, mid_z] = places::canyon(&gen).expect("a canyon round the origin");
     let (x, z) = places::rings(8, 100)
-        .map(|(dx, dz)| (peak_x + dx, peak_z + dz))
+        .map(|(dx, dz)| (mid_x + dx, mid_z + dz))
         .find(|&(x, z)| {
             let height = |dx: i32, dz: i32| gen.surface_height(x + dx, z + dz);
             [(1, 0), (0, 1)]
