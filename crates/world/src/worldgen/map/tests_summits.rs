@@ -845,7 +845,8 @@ fn dug_by_the_maps(maps: &Maps, top: (f64, i32, i32), down: i32) -> Option<i32> 
 
 /// **A summit has a way up** (the owner: a way you find or make "by taking a few blocks
 /// away now and then"): the upper three fifths of it cost at most [`DUG`] to take away, in all.
-/// By the maps, and by the blocks the game puts there, where the rivers have cut their valleys.
+/// By the maps, and by the blocks the game puts there, where the rivers have cut their valleys:
+/// with walls along those (`tests_flanks.rs`) one of the ten cost 244.
 #[test]
 fn a_summit_has_a_way_up() {
     const DUG: i32 = 24;

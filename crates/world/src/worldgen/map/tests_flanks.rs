@@ -6,7 +6,9 @@
 //!
 //! Every property here has been seen to fail with a line no longer carried to the place that is
 //! pulled (`carried` in `river_ground.rs`), and with what its own text names; the column that
-//! stands alone with that and with a line that lets go at once (`letting_go`).
+//! stands alone with the old rule whole: a line that lets go at once as well, and each square of
+//! 32 its own steepness. (To see the old rule let `winner` go through every line: the bounds of
+//! the short search are those of the new one.)
 //!
 //! **One making of the squares, three checks**: making them is most of the cost, so all that is
 //! asked of them shares them. Each check is a function named after what it holds, and

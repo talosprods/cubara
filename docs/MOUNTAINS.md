@@ -427,7 +427,7 @@ built (`examples/landmarks.rs`; a summit *stands clear* when the skyline falls 2
 - **Where**: one in a cell of 24 km, where there is room: land all round, no plateau, off the ranges **or on the crest of one**, where it
   stands a third higher than on plain land. The four cells round the middle of the map place theirs near it, some 6 to 13 km off: a goal
   for the first day.
-- **You can walk up**: a walker digs nothing over the upper three fifths of ten of them [M].
+- **You can walk up**: a walker digs nothing over the upper three fifths of ten of them, by the maps and by the blocks [M].
 - **The voxels reach nearly all of them** (#385). Of 1,918 summits in 24 worlds 7 fall 1,024 blocks or more within 1,152, 1,079 at most.
   A canyon beside one lifts it by 300 to 430 blocks and its foot by less: of the 190 that have one 13 pass 1,024, by the blocks 1,154 at
   most [M]. From the foot of those the far terrain draws the top (§5.5, `few_summits_fall_further_than_the_voxels_reach`).
@@ -572,7 +572,7 @@ Every one is seen red once before its pull request, with the table "injected, ca
 |---|---|---|
 | 1 | `a_range_has_few_walls`, `a_range_has_a_way_up` (`LAND.md`), on the game's own maps | the rock goes out of the climb; the hard layers get their top back; a wall closes a valley |
 | 1 | `a_summit_stands_high_over_the_land_round_it`, `a_summit_has_a_way_up`, `a_summit_has_no_seam_where_a_cell_ends`, `a_summit_is_a_peak`, `summits_side_by_side_are_never_alike`, `a_summit_has_room_and_is_never_far`, `steep_hills_add_steepness_and_a_flank_is_the_summits_own`, `hills_are_steep_in_patches`, `a_basin_does_not_start_on_a_summit` | §8.1 goes out, gets too steep to walk or for the voxels, shows its cells, stands at full height on a beach, or gets a lake without a way out on top |
-| 1 | `a_flank_by_a_river_is_the_mountains` (its checks: the end of a river's reach, walls and stairs, the search) and `a_river_leaves_a_summit_its_top`, by the blocks | a river's banks do not go along the form: a wall stands where its reach ends, tops go missing; the squares of 32 show; the search for the lowest line looks at every line |
+| 1 | `a_flank_by_a_river_is_the_mountains` (its checks: the end of a river's reach, walls and stairs, the search) and `a_river_leaves_a_summit_its_top`, by the blocks | a river's banks do not go along the form: a wall stands where its reach ends, a column stands alone, tops go missing, and `a_summit_has_a_way_up` finds 244 blocks to dig; the squares of 32 show; the search for the lowest line looks at every line |
 | 1 | `few_summits_fall_further_than_the_voxels_reach`, and the renderer's `a_top_over_the_box_is_drawn_by_the_far_terrain` | summits get too high or too steep for the voxels; what stands over their box is drawn by nobody |
 | 1 | `a_summits_foot_is_not_cut_off`, `no_summit_stands_on_a_plateau`, `a_cell_with_room_has_its_summit` | a bend reaches further than the form is asked for; a plateau is not looked at; only one place is tried in a cell |
 | 1 | `a_place_across_a_fault_lies_in_the_rock_of_the_looker`, `the_land_keeps_its_height_across_a_fault` | the land across a fault is taken in the rock of its own side, and a trench runs along the fault |
