@@ -208,6 +208,9 @@ border, the second gives it bays and tongues, the last two an edge that is no ru
 
 - The border moves by 100 blocks in the middle, 400 in one place of ten, 1,070 in one of a hundred [C]. It gets tongues and bays, and now and
   then a loose patch: one of under 16 columns in some 20 km of border [C].
+- **Tundra and alpine meadow** are parted by the warmth at the sea's level alone (§6.2): neither the height of the land nor the wetness moves that border, as they
+  move all others. With the same bend for all it was the straightest of the sixteen pairs that meet often enough to measure: over 700 blocks its bays were 41 blocks deep in the middle of 67 places,
+  against 99 for the others [M]. So the bend counts three times in that warmth (`BEND_SEA`), and they are 84 [M]; twice gives 77, four times 111.
 - **The air is mixed, not only the bend.** What a column's biome goes by is made at the points of an 8-block lattice: the climate, the fall with the height of the land, the
   bend, each rounded to a sixteenth of a centi-°C and of a per-mille. With the climate in whole centi-degrees and the land in whole blocks, as the rest of the
   world reads them, a border was a stair: one centi-degree is 20 blocks of level land, and one block up is one and a half, so it ran along ruler's lines.
@@ -732,7 +735,7 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | Above the trees comes meadow with rock, then snow | bare rock at once | `alpine_meadow.ron` |
 | The driest grassland is yellow all year and has no trees | green everywhere, yellow in winter only | `steppe.ron` |
 | The cold plain is grey olive lichen with rusty flecks and patches of gravel | yellow grass, or snow all year | `tundra.ron` |
-| Between two lands runs one clean edge, with bays and tongues | both grounds mixed over a strip | the bend in `biome.rs` (`OCTAVES`, `BEND_T`, `BEND_WET`) |
+| Between two lands runs one clean edge, with bays and tongues | both grounds mixed over a strip | the bend in `biome.rs` (`OCTAVES`, `BEND_T`, `BEND_WET`, `BEND_SEA`) |
 | Five lands have a turf of their own: a golden savanna, a full green rainforest, moss with fallen leaves under the giant trees, lichen on the tundra, a pale meadow with tiny flowers above the trees | the same green or the same straw, told apart by the trees alone | `ground:` in the biome files, `texture_art.rs` |
 | A turf hangs half a block deep over its side, so that a hill has its land's colour from below too | a thin edge, and brown hills | the same, `turf` |
 | A sapling can be planted on the turf of every land | on green grass only | `grows_on` in `oak.ron` |

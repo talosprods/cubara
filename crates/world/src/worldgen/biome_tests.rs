@@ -7,8 +7,8 @@ use cubara_voxel::biome::{BiomePoint, BiomeRegistry};
 use cubara_voxel::{BlockRegistry, StructureRegistry};
 
 use super::biome::{
-    bend_at, bend_node, patch_over, Air, Bend, BiomeId, Biomes, Surfaces, BEND_T, BEND_WET, FINE,
-    NODE,
+    bend_at, bend_node, patch_over, Air, Bend, BiomeId, Biomes, Surfaces, BEND_SEA, BEND_T,
+    BEND_WET, FINE, NODE,
 };
 use super::canyon::floor::{FloorKind, Floors};
 use super::climate::{at_point, Climate, ClimateRules, ClimateView, KeptClimate, KEPT_SIDE, LAPSE};
@@ -396,7 +396,8 @@ fn the_air_is_mixed_from_its_four_points() {
         let bend = bend_node(maps.seed(), x, z);
         let [t, wet_by, patch] = [bend.t, bend.wet, bend.patch].map(f64::from);
         let colder = f64::from(LAPSE * FINE) * land.max(0.0) / 100.0;
-        [t_sl - colder + t, t_sl + t, swing, wet + wet_by, patch]
+        let sea = t_sl + f64::from(BEND_SEA) * t;
+        [t_sl - colder + t, sea, swing, wet + wet_by, patch]
     };
     let (mut under_way, mut high, mut lifted) = (0, 0, 0);
     for k in 0..4_000i32 {

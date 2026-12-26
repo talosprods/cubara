@@ -32,6 +32,11 @@ use super::{Cover, GroundLayer, TerrainBlocks, SEA_LEVEL, SOIL_DEPTH};
 pub const BEND_T: i32 = 48;
 /// The most the bend moves the wetness, per-mille. PROVISIONAL.
 pub const BEND_WET: i32 = 12;
+/// How many times as much the bend counts in the warmth at the sea's level. That alone
+/// parts the two lands without trees ([`Biomes::pick`]): neither the height of the land nor
+/// the wetness moves their border, and counted once it was the straightest of all over 700
+/// blocks, with bays 41 deep against 99 for the others; now 84 (§6.3). PROVISIONAL.
+pub const BEND_SEA: i32 = 3;
 /// Blocks between two points the air is made at.
 pub const NODE: i32 = 8;
 /// Trees need this in the warmest time of the year, centi-°C.
@@ -117,7 +122,7 @@ impl Air {
     pub fn bent(self, bend: Bend) -> Self {
         Self {
             t: self.t + bend.t,
-            t_sl: self.t_sl + bend.t,
+            t_sl: self.t_sl + BEND_SEA * bend.t,
             swing: self.swing,
             wet: self.wet + bend.wet,
             patch: self.patch + bend.patch,
