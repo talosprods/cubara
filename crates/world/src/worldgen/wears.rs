@@ -369,7 +369,7 @@ impl WorldGen {
 
     /// The most any column of the square `w` blocks a side from `min` on can be soaked, of
     /// [`WHOLE`]. Only a far patch knows its waters as a whole; elsewhere all of it may be.
-    pub(super) fn soak_within(&self, min: [i32; 2], w: i32) -> i32 {
+    pub(super) fn soak_within(&self, min: [i32; 2], w: i32, lowest: f64) -> i32 {
         match self.lod {
             // (As if its ground lay under every water: no height takes anything away.)
             Some(_) => {
