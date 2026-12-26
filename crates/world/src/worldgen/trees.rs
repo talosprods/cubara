@@ -324,6 +324,9 @@ impl WorldGen {
         wanted: impl Fn(i32, i32) -> bool,
         mut each: impl FnMut(TreeSite),
     ) {
+        if room == wood::Stocked::default() {
+            return;
+        }
         for (i, j) in (0..n * n).map(|k| (first[0] + k % n, first[1] + k / n)) {
             let drawn = self.drawn_among([i, j], room);
             let drawn = drawn.filter(|tree| wanted(tree.x, tree.z));

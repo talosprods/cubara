@@ -79,8 +79,11 @@ pub fn patch_trees(
         let rooms = rooms(gen, key, stands);
         let quads = (0..PATCH_QUADS * PATCH_QUADS).map(|k| [k % PATCH_QUADS, k / PATCH_QUADS]);
         for ([i, j], room) in quads.zip(rooms) {
-            if !stands([i, j]) {
-                let first = [ox + i as i64 * q, oz + j as i64 * q].map(|v| (v / square) as i32);
+            if room != Stocked::default() && !stands([i, j]) {
+                let min = [ox + i as i64 * q, oz + j as i64 * q].map(|v| v as i32);
+                let first = min.map(|v| v / square as i32);
+                // Beside each other the squares share the points of their air.
+                let gen = &gen.keeping_air(min, min.map(|v| v + q as i32 - 1));
                 gen.trees_of_squares(first, (q / square) as i32, room, |_, _| true, &mut put);
             }
         }

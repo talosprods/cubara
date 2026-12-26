@@ -123,6 +123,14 @@ impl WorldGen {
         }
     }
 
+    /// This generator, keeping the points of its air over `[min, max]`: for many questions
+    /// about a small piece of a far patch.
+    pub(crate) fn keeping_air(&self, min: [i32; 2], max: [i32; 2]) -> WorldGen {
+        let mut own = self.clone();
+        own.skies.air = Some(Arc::new(AirView::over(min, max)));
+        own
+    }
+
     /// The climate along the row `z` of the lattice cell column `(x, z)` lies in, from the
     /// job's view where it covers it.
     fn climate_row(&self, x: i32, z: i32) -> ClimateRow {

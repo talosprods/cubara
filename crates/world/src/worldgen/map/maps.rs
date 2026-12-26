@@ -1687,6 +1687,14 @@ impl View<'_> {
         self.level
     }
 
+    /// The land at a column as [`Maps::ground`] has it, where this view is of map level 3
+    /// and was taken for that column: with no lock and no view of the column's own.
+    pub(crate) fn land_here(&self, x: i32, z: i32) -> Option<i32> {
+        let ([x0, z0], [x1, z1]) = self.area;
+        let here = (x0..=x1).contains(&x) && (z0..=z1).contains(&z);
+        (self.level == 3 && here).then(|| self.ground(x, z))
+    }
+
     fn node(&self, i: i64, j: i64) -> GroundNode {
         let r = REGION_NODES as i64;
         let (rx, rz) = (i.div_euclid(r) - self.rx0, j.div_euclid(r) - self.rz0);

@@ -1526,8 +1526,8 @@ impl WorldGen {
     /// The maps' plane at a column, 1/256 block above the sea: the land no river has cut
     /// and no canyon lifted, the same from every generator of the world.
     fn plane_before_rivers(&self, x: i32, z: i32) -> i32 {
-        match self.lod {
-            Some(_) => self.maps.ground(x, z),
+        match &self.lod {
+            Some(lod) => (lod.view.land_here(x, z)).unwrap_or_else(|| self.maps.ground(x, z)),
             None => self.plane_at(x, z).0,
         }
     }
