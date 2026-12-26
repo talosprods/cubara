@@ -544,7 +544,7 @@ squares that can reach it (it asks 3 x 3 chunk columns now).
    crown, which way it is turned, its green, and how tall it is within what its crown says (§7.5). Trunks are at least 3 apart.
 2. The square follows the biome of its trunk's column, or near a border now and then the one across it (§6.3). So a walk from a taiga into a giant forest
    shows spruces, spruces with an oak between, half and half, oaks with a spruce, over 6 km. **It asks what the ground there asks, water and all** (§5,
-   `WorldGen::air_over`): a swamp has its own trees, and a tree by a river is the same one from its block, its chunk, a coarse node and a far patch.
+   `WorldGen::water_over`): a swamp has its own trees, and a tree by a river is the same one from its block, its chunk, a coarse node and a far patch.
    Only a square whose draw leaves room for a tree asks it.
 3. It holds a tree if the draw is under `share * grove / 1000`. `grove` is a slow noise from 0 to 2,000, of 256 and 64 blocks: a forest has
    clearings. **Open land may have `groves` too**: over the thickest tenth of that noise, in places some 200 blocks wide, so many more of its 1,000
@@ -742,7 +742,8 @@ sharing what they work out as in the game; a far entry is a whole patch of quads
 The aim of 1.5 at level 0 is met. Quads of 64 are above the 1.15 that was aimed at in four of five: the bare ground under them became twice as cheap. What was done,
 with the same blocks and pictures out of it:
 
-- A far patch asks of a whole quad which lands can stand in it, and of a single square only where that leaves it open.
+- A far patch asks of a whole quad which lands can stand in it, and of a single square only where that leaves it open. Where water may wet the quad, its ground may be as wet as
+  water makes any: the lands of that wetter air count too, and the trees a dry land has by its water (§9.2), or a river's would be gone from afar.
 - It works out the air once a quad from its own view, and a wide quad keeps the columns and fits it has asked for.
 - A world keeps the trees its jobs have worked out, by chunk column, and a chunk is made with its trees in one pass.
 - A chunk is worked out once, for the job that draws it and for its neighbours' light.
