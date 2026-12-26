@@ -2111,7 +2111,7 @@ impl WorldGen {
             ground.stands = (0..cells * cells)
                 .map(|k| {
                     let [x, z] = [x0 + k % cells * step, z0 + k / cells * step];
-                    let share = || woods.wooded_over([x, z], step);
+                    let share = || woods.wood_over([x, z], step);
                     woods.stand_over([x, z], step, ground.tops[k as usize], share)
                 })
                 .collect();
@@ -3060,7 +3060,7 @@ impl WorldGen {
             .max()
             .flatten();
         let (ground, water_top) = this.river_cell_top(x0, z0, w, top, dry_water);
-        let share = || this.wooded_over([x0, z0], w);
+        let share = || this.wood_over([x0, z0], w);
         let top = this
             .stand_over([x0, z0], w, ground, share)
             .map_or(ground, |stand| stand.top);
@@ -3433,7 +3433,7 @@ impl WorldGen {
         let by_share = self.wood.is_some() && w > 2 * wood::SQUARE;
         // (The land is asked once, in the middle: the widest cells are narrower than it.)
         let stocked = if by_share {
-            self.stocked_over([x0, z0], w)
+            self.stocked_over([x0, z0], w).as_a_wood()
         } else {
             wood::Stocked::default()
         };

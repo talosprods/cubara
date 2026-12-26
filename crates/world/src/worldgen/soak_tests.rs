@@ -715,7 +715,9 @@ fn by_the_water_stand_the_trees_of_the_ground_there() {
 
 /// **A tree by the water is one tree, whoever asks** (§8.1): the square alone, its chunk, the
 /// coarse node and a far patch of quads up to 16 wide have the same trees; and a patch of
-/// wider quads, whose own ground has no river in it, has those of the ground it shows.
+/// wider quads, whose own ground has no river in it, has those of the ground it shows. And by
+/// the water of a dry land each stays a tree in a node of level 3 too: a wood's squares stand
+/// up there, and a river's acacias were a hedge.
 #[test]
 fn a_tree_by_the_water_is_the_same_from_every_question() {
     const HALF: i32 = 128;
@@ -730,8 +732,8 @@ fn a_tree_by_the_water_is_the_same_from_every_question() {
     middles.extend(places::heart_of_a_swamp(gen, 100).map(|(at, _)| (at, false)));
     let mut from_afar = [[0; 3]; 2];
     for (at, in_a_desert) in middles {
-        // Of whole nodes of level 2: 64 blocks a side.
-        let from = at.map(|v| (v - HALF).div_euclid(64) * 64);
+        // Of whole nodes of level 3: 128 blocks a side.
+        let from = at.map(|v| (v - HALF).div_euclid(128) * 128);
         let to = from.map(|v| v + 2 * HALF - 1);
         let near = gen.tiled(from.map(|v| v - 24), to.map(|v| v + 24));
         let near = near.remembering();
@@ -754,7 +756,7 @@ fn a_tree_by_the_water_is_the_same_from_every_question() {
         }
 
         let ground = near.column(at[0], at[1]).surface;
-        for level in [1, 2] {
+        for level in 1..=if in_a_desert { 3 } else { 2 } {
             let w = 16 << level;
             let node = NodeKey::new(level, [from[0], ground, from[1]].map(|v| v.div_euclid(w)));
             let mut theirs: Vec<Tree> = (gen.node_trees(node, world.blocks).iter())

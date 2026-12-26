@@ -12,8 +12,10 @@ use super::biome::{
 };
 use super::canyon::floor::{FloorKind, Floors};
 use super::climate::{at_point, Climate, ClimateRules, ClimateView, KeptClimate, KEPT_SIDE, LAPSE};
+use super::flats::FLAT;
 use super::map::maps::Maps;
 use super::map::water::runoff;
+use super::soak::WHOLE;
 use super::{maps_seed, places, WorldGen, SEA_LEVEL};
 
 const SEEDS: [u64; 8] = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000];
@@ -53,6 +55,34 @@ fn climate(t_sl: i32, amp: i32, wet: i32) -> Climate {
         inland: 0,
         lapse: LAPSE,
     }
+}
+
+/// **Beside the green everything is as dry as everywhere** (§8.1): where water makes no other
+/// land of a place its trees are those of its own air, however soaked it is. Where it does,
+/// they know which dry land that was, how close the water is and whether it is a pond's.
+#[test]
+fn where_water_makes_no_other_land_the_trees_are_those_of_the_air() {
+    let (_, biomes) = games();
+    let (mut the_same, mut another) = (0, 0);
+    for (t, wet) in (-10..34).flat_map(|t| (0..=20).map(move |wet| (t * 100, wet * 50))) {
+        let air = Air::at_height(&climate(t, 300, wet), SEA_LEVEL);
+        let dry = biomes.pick(&air);
+        for soak in (0..=1000).step_by(50) {
+            let ground = air.soaked(soak * (WHOLE / 1000), || FLAT);
+            let trees = biomes.among_by_water(&air, &ground, soak, soak % 100 == 0);
+            if biomes.pick(&ground) == dry {
+                assert_eq!(trees, biomes.among(&air), "{soak} soaked at {air:?}");
+                the_same += 1;
+                continue;
+            }
+            assert_eq!(trees.own, biomes.pick(&ground), "{soak} soaked at {air:?}");
+            let by = trees.by_water.expect("water has made it another land");
+            assert_eq!((by.land, by.soak, by.lake), (dry, soak, soak % 100 == 0));
+            another += 1;
+        }
+    }
+    println!("{the_same} as dry as before, {another} another land");
+    assert!(the_same > 1000 && another > 1000);
 }
 
 /// The biome of a column of the game's land with the switch on, `None` at sea:

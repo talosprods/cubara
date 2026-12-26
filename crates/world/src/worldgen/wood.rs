@@ -73,6 +73,9 @@ pub(crate) struct Stocked {
     groves: i32,
     /// So many whatever the grove is: round the pond of an oasis.
     always: i32,
+    /// Whether it is no wood however close the trees stand: those by the water of a dry land.
+    /// From afar each stays a tree, or a river's acacias were a hedge (§8.3).
+    open: bool,
 }
 
 impl Stocked {
@@ -82,6 +85,7 @@ impl Stocked {
             share: self.share * to / 1000,
             groves: self.groves * to / 1000,
             always: self.always * to / 1000,
+            ..self
         }
     }
 
@@ -92,6 +96,20 @@ impl Stocked {
             share: mean(self.share, other.share),
             groves: mean(self.groves, other.groves),
             always: mean(self.always, other.always),
+            open: self.open || other.open,
+        }
+    }
+
+    /// Whether it has no tree at all.
+    fn is_bare(self) -> bool {
+        self.share == 0 && self.groves == 0 && self.always == 0
+    }
+
+    /// What of it stands up as a wood from afar (§8.3): nothing where it is open.
+    pub(crate) fn as_a_wood(self) -> Self {
+        match self.open {
+            true => Self::default(),
+            false => self,
         }
     }
 
@@ -109,6 +127,7 @@ impl Stock {
             share: self.share as i32,
             groves: self.groves as i32,
             always: 0,
+            open: false,
         }
     }
 
@@ -118,6 +137,7 @@ impl Stock {
             share: self.share as i32,
             groves: 0,
             always: if lake { self.groves as i32 } else { 0 },
+            open: true,
         }
     }
 
@@ -613,22 +633,23 @@ impl WorldGen {
     /// Squares in 1,000 with a tree at a column of a place so `stocked`, the grove counted
     /// in.
     pub(crate) fn grown_in(&self, stocked: Stocked, x: i32, z: i32) -> i32 {
-        match stocked == Stocked::default() {
+        match stocked.is_bare() {
             true => 0,
             false => stocked.in_a(grove(self.seed, x, z)),
         }
     }
 
-    /// Squares in 1,000 with a tree round the column `(x, z)`, the grove counted in. 0 in a
-    /// world without woods.
-    pub(crate) fn wooded(&self, x: i32, z: i32) -> i32 {
-        self.wooded_over([x, z], 1)
-    }
-
-    /// The same of a square of `w` blocks, asked at its middle.
+    /// Squares in 1,000 with a tree in a square of `w` blocks, the grove counted in, asked at
+    /// its middle. 0 in a world without woods.
     pub(crate) fn wooded_over(&self, square: [i32; 2], w: i32) -> i32 {
         let [x, z] = square.map(|v| v + w / 2);
         self.grown_in(self.stocked_over(square, w), x, z)
+    }
+
+    /// The same of what may stand up as a wood from afar ([`Stocked::as_a_wood`]).
+    pub(crate) fn wood_over(&self, square: [i32; 2], w: i32) -> i32 {
+        let [x, z] = square.map(|v| v + w / 2);
+        self.grown_in(self.stocked_over(square, w).as_a_wood(), x, z)
     }
 
     /// The land whose trees a square of `w` blocks follows, by a `draw` of its own: near a
@@ -658,12 +679,7 @@ impl WorldGen {
     /// Whether a wood stands at the column: thick enough to be one, on ground that
     /// carries trees.
     pub fn is_wooded(&self, x: i32, z: i32) -> bool {
-        self.wooded(x, z) >= WOOD_FROM && self.carries_a_wood(&self.column(x, z))
-    }
-
-    /// [`wooded`](Self::wooded) of a whole square: asked at its middle.
-    fn square_share(&self, [i, j]: [i32; 2]) -> i32 {
-        self.wooded_over([i * SQUARE, j * SQUARE], SQUARE)
+        self.wood_over([x, z], 1) >= WOOD_FROM && self.carries_a_wood(&self.column(x, z))
     }
 
     /// Whether a node of `level` draws a tree as the fewer boxes of its two models: from
@@ -675,7 +691,7 @@ impl WorldGen {
     /// Whether the square stands in a wood, where wide cells stand up; outside one a
     /// tree stays a tree at every distance.
     pub(crate) fn in_a_wood(&self, square: [i32; 2]) -> bool {
-        self.square_share(square) >= WOOD_FROM
+        self.wood_over(square.map(|v| v * SQUARE), SQUARE) >= WOOD_FROM
     }
 
     /// The tree of the square, before anybody has looked at the ground: `None` where
@@ -689,7 +705,7 @@ impl WorldGen {
         let most = Stocked {
             share: most(|land| land.share)? as i32,
             groves: most(|land| land.groves)? as i32,
-            always: 0,
+            ..Stocked::default()
         };
         let draw = (h % 1000) as i32;
         let grove = grove(self.seed, middle[0], middle[1]);
@@ -912,8 +928,8 @@ impl WorldGen {
     ///
     /// A square stands as high as its tree. Two squares wide, a cell stands at the
     /// mean of its trees where two or more of its four hold one. Wider it goes by
-    /// `share`, how thickly it is wooded, and not by the draws: one cell in eight would
-    /// drop to the ground by chance.
+    /// `share`, how thick a wood it is ([`wood_over`](Self::wood_over)), and not by the
+    /// draws: one cell in eight would drop to the ground by chance.
     pub(crate) fn stand_over(
         &self,
         [x0, z0]: [i32; 2],

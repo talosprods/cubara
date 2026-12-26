@@ -284,7 +284,7 @@ fn a_forest_covers_about_half_of_the_ground() {
                 under[(z * side + x) as usize] = true;
             }
         }
-        let thick = gen.wooded(t.x, t.z) >= 600;
+        let thick = gen.wooded_over([t.x, t.z], 1) >= 600;
         kinds[crowns.form_of(t.look)][usize::from(thick)] += 1;
         heights.push(t.height);
     }

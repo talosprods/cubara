@@ -547,7 +547,7 @@ squares that can reach it (it asks 3 x 3 chunk columns now).
    Only a square whose draw leaves room for a tree asks it.
 3. It holds a tree if the draw is under `share * grove / 1000`. `grove` is a slow noise from 0 to 2,000, of 256 and 64 blocks: a forest has
    clearings. **Open land may have `groves` too**: over the thickest tenth of that noise, in places some 200 blocks wide, so many more of its 1,000
-   squares hold one. So a meadow has small woods with lone trees between them, and a savanna groups of acacias, never a wood.
+   squares hold one. So a meadow has small woods with lone trees between them, and a savanna groups of acacias, never a wood; nor do the trees along a dry land's river make one (§9.2).
 4. The kind goes by the weights, and how large it is by where it stands (`Stature`): in the thick of a wood every crown of its kind, at its edge only the small ones, over
    the tree line the smallest. **Alone in open land** (a land with under 200 in 1,000) it is broad, and now and then the largest there is: a lone oak in a meadow
    is one of the wood's own, not the small one of today.
@@ -664,6 +664,9 @@ rainforest: with that land's trees a wall of jungle stood on a strip of 50 block
 and low broad oaks, by the steppe birches and oaks. `share` is what stands at the water's edge. It thins out with the square of how wet the ground is and is the dry
 land's own where that is under 300 of 1,000. On sand stands nothing. Measured along a desert's river [M, eight places]: 20 in 100 squares hold a tree
 within 16 blocks of the water, 9 farther off, none on the sand. A land without `by_water` leaves its rivers the trees of the ground there: a grassland its wood, a forest its swamp.
+
+**From afar each of them stays a tree**, however close they stand (`open` in `wood.rs`). A wood's squares stand up from 512 blocks on (§8.3): the acacias along a
+brook were a dark hedge there, and fell apart into trees as one came near.
 
 ### 9.3 The flat delta
 
