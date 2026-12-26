@@ -1,0 +1,11 @@
+--- a/crates/world/src/worldgen/wears.rs
++++ b/crates/world/src/worldgen/wears.rs
+@@ -346,7 +346,7 @@
+     /// The same as a far patch of wide quads has it, whose own ground has no river in it.
+     fn wetted_from_afar(&self, at @ [x, z]: [i32; 2], air: Air) -> Option<Wetted> {
+         let soaks = self.far_soaks()?;
+-        let steep = || Some(self.steep_at(x, z));
++        let steep = || Some(self.steep_at(x, z)).filter(|_| false);
+         let most = soaks.winner(at, || self.land_height(x, z), air.patch, steep);
+         Wetted::by(most, air, || self.flat_from_afar(x, z))
+     }

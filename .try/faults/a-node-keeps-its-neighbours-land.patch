@@ -1,0 +1,11 @@
+--- a/crates/world/src/worldgen/columns.rs
++++ b/crates/world/src/worldgen/columns.rs
+@@ -77,7 +77,7 @@
+     /// outside the area.
+     #[inline]
+     pub(super) fn land(&self, x: i32, z: i32, ask: impl FnOnce() -> BiomeId) -> BiomeId {
+-        let Some(slot) = self.slot(x, z).and_then(|i| self.lands.get(i)) else {
++        let Some(slot) = self.slot(x & !1, z).and_then(|i| self.lands.get(i)) else {
+             return ask();
+         };
+         match slot.load(Ordering::Relaxed) {

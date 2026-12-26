@@ -1,0 +1,11 @@
+--- a/crates/world/src/worldgen/wears.rs
++++ b/crates/world/src/worldgen/wears.rs
+@@ -416,7 +416,7 @@
+             || self.flat_at(x, z) < POOL_FLAT
+             || on_the_edge()
+             || !surfaces.is_pool(&self.soaked([x, z], air))
+-            || by_other_water()
++            || (by_other_water() && x == i32::MIN)
+             || (GROUND_DIRECTIONS.iter())
+                 .any(|[dx, dz]| self.ground_without_pools(x + dx, z + dz).surface < own.surface)
+         {

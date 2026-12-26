@@ -1,0 +1,11 @@
+--- a/crates/world/src/worldgen/wears.rs
++++ b/crates/world/src/worldgen/wears.rs
+@@ -194,7 +194,7 @@
+             climate: Some(Arc::new(ClimateView::of_quads(&self.maps, min, max, q))),
+             air: None,
+             flats: None,
+-            soaks: (q <= SOAKED_QUAD).then(|| {
++            soaks: (q <= SOAKED_QUAD && q <= 0).then(|| {
+                 Arc::new(FarSoaks {
+                     q,
+                     area: [min, max],

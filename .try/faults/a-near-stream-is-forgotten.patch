@@ -1,0 +1,11 @@
+--- a/crates/world/src/worldgen/soak.rs
++++ b/crates/world/src/worldgen/soak.rs
+@@ -506,7 +506,7 @@
+         if self.waters.is_empty() {
+             return false;
+         }
+-        let beside = self.squares.of(x, z).and_then(|k| self.beside.get(k));
++        let beside = self.squares.of(x, z).and_then(|k| self.lists.get(k).filter(|_| !self.beside.is_empty()));
+         let off = |&n: &u32| Some(self.waters[n as usize].seen(at.map(f64::from))?.off);
+         let mut offs = beside.into_iter().flatten().filter_map(off);
+         offs.any(|off| off < by)

@@ -1,0 +1,11 @@
+--- a/crates/world/src/worldgen/wood.rs
++++ b/crates/world/src/worldgen/wood.rs
+@@ -764,7 +764,7 @@
+                 let biomes = surfaces.biomes();
+                 let air = self.dry_air_over([x, z], 1);
+                 let room = wood.room_under(biomes, &air, grove);
+-                if weighed && room.is_some_and(|room| draw >= room) {
++                if weighed && room.is_some_and(|room| draw >= room - 1) {
+                     return None;
+                 }
+                 Some(self.among_under(biomes, [x, z], 1, air))

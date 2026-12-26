@@ -1,0 +1,11 @@
+--- a/crates/world/src/worldgen/wood.rs
++++ b/crates/world/src/worldgen/wood.rs
+@@ -298,7 +298,7 @@
+         let dry = [own, across].map(|land| self.lands[usize::from(land.0)].stocked());
+         let wet = self.lands[usize::from(by)].stocked_by_water(true);
+         dry.into_iter()
+-            .chain([wet])
++            .chain([wet].into_iter().skip(1))
+             .map(|stocked| stocked.in_a(grove))
+             .max()
+     }

@@ -1,0 +1,11 @@
+--- a/crates/world/src/worldgen/wood.rs
++++ b/crates/world/src/worldgen/wood.rs
+@@ -633,7 +633,7 @@
+         w: i32,
+         air: biome::Air,
+     ) -> biome::Among {
+-        self.water_over(square, w, air).map_or_else(
++        None::<super::wears::Wetted>.map_or_else(
+             || biomes.among(&air),
+             |by| biomes.among_by_water(&air, &by.air, by.in_1000(), by.lake),
+         )

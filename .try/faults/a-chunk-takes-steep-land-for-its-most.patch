@@ -1,0 +1,11 @@
+--- a/crates/world/src/worldgen/flats.rs
++++ b/crates/world/src/worldgen/flats.rs
+@@ -99,7 +99,7 @@
+         let points = j.flat_map(|j| i.clone().map(move |i| (i, j)));
+         points
+             .map(|(i, j)| self.node(i, j, &height))
+-            .fold(0, i32::max)
++            .fold(FLAT, i32::min)
+     }
+ }
+ 
