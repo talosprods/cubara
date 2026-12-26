@@ -4361,8 +4361,9 @@ mod tests {
                         100 - away / 4 + k * 7 % 40,
                         8 + (k * 13 % 17 - 6) * away / 12,
                     ],
-                    height: 5 + k % 3,
-                    morph: 0,
+                    height: 4 + k % 3,
+                    // Some stand up to four blocks above or below where they were meshed.
+                    morph: 2 * (k % 5 - 2),
                     rise: 0,
                     drop: 0,
                     boxes: false,
@@ -4377,6 +4378,11 @@ mod tests {
             toward_the_eye,
             haze_at_corners,
         };
+        // Every tree of level 3 all the way there.
+        r.set_morph(MorphParams {
+            bands: [None, None, None, Some((0.0, 1.0))],
+            ..MorphParams::OFF
+        });
         for model in [TreeModel::Oak, TreeModel::Silhouette] {
             r.set_standin_trees(3, model, Vec::new());
             // (The first frame after a start may still be without its own light.)
