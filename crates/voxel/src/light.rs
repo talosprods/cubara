@@ -159,8 +159,8 @@ impl LightInput {
     /// Where daylight comes through the leaves of a wood: `falls(x, z)` says of a column
     /// the top of the land under them and the row of the leaf it comes out of. From there it
     /// is [`UNDER_LEAVES`] down to that land, or to the first block in its way, however tall
-    /// the trees are. What hangs over the box is in nobody's way: the box does not know it.
-    /// Asked when the box knows its blocks.
+    /// the trees are. What is in its way over the box is the caller's to know. Asked when the
+    /// box knows its blocks.
     pub fn set_leaves(&mut self, falls: impl Fn(i32, i32) -> Option<[i32; 2]>) {
         let corner = Chunk::SIZE as i32;
         let mut leaves: Box<Rows> = Box::new([0; BOX * BOX]);

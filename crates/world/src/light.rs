@@ -521,13 +521,13 @@ impl EditLight {
                 _ => (0, 0),
             };
             lit.extend(chunks_lit_by_edit(was, is, pos, tops));
-            // What begins or ends to stand under the leaves of a wood ends the daylight
-            // they let through, or lets it down to the land.
+            // What begins or ends to stand under the leaves of a wood, or over them, ends the
+            // daylight they let through, or lets it down to the land.
             let stops = |(pass, _): (LightPass, u8)| pass == LightPass::Opaque;
             if stops(was) != stops(is) {
                 if let Some([land, leaf]) = land.land_tops(world, column).under_leaves(x, z) {
-                    if (land + 1..=leaf).contains(&pos[1]) {
-                        chunks_in_reach(pos, land + 1..=pos[1], &mut lit);
+                    if pos[1] > land {
+                        chunks_in_reach(pos, land + 1..=leaf.min(pos[1]), &mut lit);
                     }
                 }
             }
@@ -626,11 +626,31 @@ fn light_of(
             })
         })
         .filter(|lands: &[Arc<LandTops>; 9]| lands.iter().any(|land| land.roofs.is_some()));
-    let falls = |x: i32, z: i32| {
+    let leaves = |x: i32, z: i32| {
         let [x, z] = [x, z].map(|c| (c + SIZE) as usize);
         let land = &woods.as_ref()?[z / Chunk::SIZE * 3 + x / Chunk::SIZE];
         let rows = land.under_leaves(x % Chunk::SIZE, z % Chunk::SIZE)?;
         Some(rows.map(|row| row - corner[1]))
+    };
+    // The columns in which somebody's block stops the daylight of the leaves before it is in
+    // the box: a roof over the leaf it falls from, felled or not, or a floor over the box
+    // itself. A bit along x for each z.
+    let mut shut = [0u64; 3 * Chunk::SIZE];
+    let over = edited.iter().filter(|(c, _)| woods.is_some() && c.y >= coord.y - 1);
+    for (chunk, edits) in over {
+        let at = chunk.world_block();
+        for &(cell, block) in edits.iter() {
+            let cell = place(cell);
+            let [x, y, z]: [i32; 3] = std::array::from_fn(|i| at[i] - corner[i] + cell[i]);
+            let stops = |[_, leaf]: [i32; 2]| y > leaf.min(2 * SIZE - 1);
+            if land.class(block).0 == LightPass::Opaque && leaves(x, z).is_some_and(stops) {
+                shut[(z + SIZE) as usize] |= 1 << (x + SIZE);
+            }
+        }
+    }
+    let falls = |x: i32, z: i32| {
+        let open = shut[(z + SIZE) as usize] >> (x + SIZE) & 1 == 0;
+        leaves(x, z).filter(|_| open)
     };
 
     let shown = || -1..CELLS as i32 - 1;

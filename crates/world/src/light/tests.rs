@@ -1217,12 +1217,12 @@ fn round(at: [i32; 2]) -> impl Iterator<Item = [i32; 2]> {
     (0..49).map(move |i| [cx + i % 7 - 3, cz + i / 7 - 3])
 }
 
-/// Of the columns of a chunk column that stand under leaves as high as [`TALL`]: which, and
-/// the rows of the land and of the leaf.
-fn under_tall_trees(tops: &LandTops) -> impl Iterator<Item = ([usize; 2], [i32; 2])> + '_ {
+/// The columns of a chunk column that stand under leaves at least so high: which, and the
+/// rows of the land and of the leaf.
+fn under_trees(tops: &LandTops, height: i32) -> impl Iterator<Item = ([usize; 2], [i32; 2])> + '_ {
     let cells = (0..Chunk::SIZE * Chunk::SIZE).map(|i| [i % Chunk::SIZE, i / Chunk::SIZE]);
     let rows = cells.filter_map(move |[x, z]| Some(([x, z], tops.under_leaves(x, z)?)));
-    rows.filter(|(_, [ground, leaf])| leaf - ground >= TALL)
+    rows.filter(move |(_, [ground, leaf])| leaf - ground >= height)
 }
 
 /// **Under tall trees it is as light as under low ones** (`docs/BIOMES.md` §8.3): the foot
@@ -1237,7 +1237,7 @@ fn the_foot_of_a_tall_tree_is_no_cellar() {
         for column @ [cx, cz] in round(at) {
             let tops = land.land_tops(&world, column);
             let mut lit = BTreeMap::new();
-            for ([x, z], [ground, _]) in under_tall_trees(&tops) {
+            for ([x, z], [ground, _]) in under_trees(&tops, TALL) {
                 let foot = [x as i32, ground + 1, z as i32];
                 let coord = ChunkCoord::new(cx, foot[1].div_euclid(SIZE), cz);
                 let cell = foot.map(|c| c.rem_euclid(SIZE));
@@ -1280,28 +1280,27 @@ fn a_closed_roof_of_leaves_is_not_one_of_stone() {
 fn an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light() {
     let (world, land, stone) = the_lands();
     let (mut rng, mut room) = (Rng(0x00F0_07ED), LightRoom::default());
-    // The highest row under the leaf that is the top one of a chunk. A chunk knows the blocks
-    // of the one over it and none above, so that nothing shades further down than from there:
-    // as far as the second chunk below, if the land lies so deep.
-    let last_row = |[ground, leaf]: [i32; 2]| {
-        let row = leaf - (leaf + 1).rem_euclid(SIZE);
-        (row >= ground + SIZE).then_some(row)
-    };
     let (mut changed, mut deep) = (0, 0);
     for at in TALL_WOODS {
-        let under = |column: &[i32; 2]| -> Vec<_> {
+        // The columns with a row under their leaf that is further over the chunk of the land
+        // than light goes, and the lowest such row.
+        let far_up = |column: &[i32; 2]| -> Vec<_> {
             let tops = land.land_tops(&world, *column);
-            let so_deep = |(cell, rows)| Some((cell, rows, last_row(rows)?));
-            under_tall_trees(&tops).filter_map(so_deep).collect()
+            let rows = |(cell, [ground, leaf]): ([usize; 2], [i32; 2])| {
+                let row = ((ground + 1).div_euclid(SIZE) + 1) * SIZE + REACH + 1;
+                (row <= leaf).then_some((cell, [ground, row, leaf]))
+            };
+            under_trees(&tops, TALL).filter_map(rows).collect()
         };
-        let count = |column: &[i32; 2]| under(column).len();
+        let count = |column: &[i32; 2]| far_up(column).len();
         let at @ [cx, cz] = round(at).max_by_key(count).expect("columns");
-        let columns = under(&at);
+        let columns = far_up(&at);
         let mut lit = BTreeMap::new();
         // One block at a time: what is not named for it, another beside it would name.
         for turn in 0..30 {
-            let ([x, z], [ground, leaf], last) = rng.one_of(&columns);
-            let y = [rng.within(ground + 1, leaf + 1), last][turn % 2];
+            let ([x, z], [ground, row, leaf]) = rng.one_of(&columns);
+            // In the way of the daylight, or over the leaf it falls from.
+            let y = rng.within([ground + 1, row][turn % 2], leaf + 5);
             let pos = [cx * SIZE + x as i32, y, cz * SIZE + z as i32];
             let block = rng.one_of(&[stone, stone, BlockId::AIR]);
             let (mut edited, mut relit) = (world.clone(), EditLight::default());
@@ -1309,7 +1308,7 @@ fn an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light() {
             edited.set_block(pos[0], pos[1], pos[2], block);
             let named = relit.chunks(&edited, &land);
             let lo = ChunkCoord::new(cx - 1, ground.div_euclid(SIZE) - 1, cz - 1);
-            let hi = ChunkCoord::new(cx + 2, leaf.div_euclid(SIZE) + 2, cz + 2);
+            let hi = ChunkCoord::new(cx + 2, (leaf + 5).div_euclid(SIZE) + 2, cz + 2);
             for coord in chunks(lo, hi) {
                 let was = lit
                     .entry(coord)
@@ -1325,4 +1324,43 @@ fn an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light() {
     }
     println!("{changed} chunks drawn in another light, {deep} of them deeper than light goes");
     assert!(changed > 40 && deep > 4, "{changed}, {deep}");
+}
+
+/// **A house where trees were felled is dark**: its roof is over the leaves that let the
+/// daylight through, and they are gone. In a rainforest, and in a grove of low trees.
+#[test]
+fn a_house_where_trees_were_felled_is_dark() {
+    let (mut world, land, stone) = the_lands();
+    let mut room = LightRoom::default();
+    for at in [TALL_WOODS[0], [16710, 4282]] {
+        let count = |column: &[i32; 2]| under_trees(&land.land_tops(&world, *column), 1).count();
+        let column @ [cx, cz] = round(at).max_by_key(count).expect("columns");
+        let tops = land.land_tops(&world, column);
+        let leaves: Vec<_> = under_trees(&tops, 1).map(|(_, rows)| rows[1]).collect();
+        let roof = leaves.iter().max().expect("leaves") + 1;
+        // As large as the chunk column, without a window, its walls deep in the ground.
+        let cells = || (0..SIZE * SIZE).map(|i| [i % SIZE, i / SIZE]);
+        let rim = |[x, z]: [i32; 2]| [x, z].iter().any(|&c| c == 0 || c == SIZE - 1);
+        let ground = |[x, z]: [i32; 2]| tops.bare_at(x as usize, z as usize);
+        let lowest = cells().map(ground).min().expect("columns");
+        for cell @ [x, z] in cells() {
+            let from = [ground(cell) + 1, lowest - 8][usize::from(rim(cell))];
+            for y in from..=roof {
+                let block = [BlockId::AIR, stone][usize::from(rim(cell) || y == roof)];
+                world.set_block(cx * SIZE + x, y, cz * SIZE + z, block);
+            }
+        }
+        for cy in lowest.div_euclid(SIZE)..=roof.div_euclid(SIZE) {
+            let light = drawn_light(&world, &land, ChunkCoord::new(cx, cy, cz), &mut room);
+            for cell @ [x, z] in cells().filter(|&cell| !rim(cell)) {
+                let rows = (ground(cell) + 1).max(cy * SIZE)..roof.min((cy + 1) * SIZE);
+                for y in rows {
+                    let sky = light.sky.at([x, y - cy * SIZE, z]);
+                    assert_eq!(sky, 0, "{column:?}: {x} {y} {z}, under a roof at {roof}");
+                }
+            }
+        }
+        println!("{at:?}: a roof where leaves were over {} columns", leaves.len());
+        assert!(leaves.len() > 60, "{at:?}: {}", leaves.len());
+    }
 }

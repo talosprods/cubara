@@ -562,12 +562,11 @@ fewer trees.
   edge of the crown, with the sun on it wherever there are fewer over it. By the rule of `LIGHT.md` alone it was full daylight or, between the trunks, a black
   cellar. It is a rule of the picture, not of the world: no animal and no crop reads it. **The leaves let that daylight down to the land** (`drawn_light`), or to the
   first block in its way, however tall the trees are: light that loses a level a block goes out 14 blocks under the top of a crown, which will do for an oak, and the
-  floor of a rainforest and the feet of the giants were black. So a house under the giants has light at its windows and none under its roof. A chunk sees what
-  is in the way in itself and in the chunk over it, and no higher: a platform high in a crown throws no shade on the floor far below. Levels 1 and 2 give
-  their ground the mean of the same shade, so nothing jumps at a ring; under standing squares no ground is drawn. A felled tree leaves none. Where standing
-  squares end at a node that draws trees, their side is the side they have everywhere: a level of light less a block, as rock has it there, was a black hole
-  in a green hillside. The cells inside a standing square have the shade too: to the coarse levels' light they were a cellar, and the slope beside a square
-  had soot in its corners.
+  floor of a rainforest and the feet of the giants were black. So a house under the giants has light at its windows and none under its roof, and so has one
+  that stands where the trees were felled. Levels 1 and 2 give their ground the mean of the same shade, so nothing jumps at a ring; under standing squares no
+  ground is drawn. A felled tree leaves none. Where standing squares end at a node that draws trees, their side is the side they have everywhere: a level of
+  light less a block, as rock has it there, was a black hole in a green hillside. The cells inside a standing square have the shade too: to the coarse levels'
+  light they were a cellar, and the slope beside a square had soot in its corners.
 - **A row of level 3 keeps its ground.** A stored row there is four blocks and holds one block. The row with the ground's top in it holds the ground, and
   the wood over that top is kept beside it, as the water over a column is (`AnisoChunk::with_stands`). Handed to the wood whole, it took up to three rows of the
   ground with it, and a side of a hill showed trunk where it has soil.
@@ -815,6 +814,7 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 5 | `no_tree_stands_high_above_the_tree_line`; `the_trees_of_every_land_stand` (six places: each kind grows somewhere, its trunk whole to the ground under all four of its columns, the same from a chunk and from one block) | a tree on a white top; a giant that stands on air; a trunk cut by a neighbour's bough |
 | 5 | `open_land_has_groves_and_lone_trees` (the grassland has woods with open land between them, the savanna never one) | the groves are gone, or fill the land |
 | 5 | `the_foot_of_a_tall_tree_is_no_cellar`, `a_closed_roof_of_leaves_is_not_one_of_stone`; `an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light` | a rainforest whose floor is black, or black by the chunk where its crowns close; a platform under a giant that leaves the old light below it |
+| 5 | `a_house_where_trees_were_felled_is_dark` | daylight in a room without windows, where a crown was |
 | 5 | `every_kind_of_face_survives_the_packing` (each of the 62 colours of a far wood) | from the second kind of tree on every far wood was one dark colour |
 | 6 | `the_strip_stops_where_the_land_rises`, `a_dry_bed_wets_nothing` | the green climbs out of its valley, or follows a river without water |
 | 6 | `a_desert_has_water_within_ten_km_nine_times_in_ten` (8 worlds; it sets `SPRING`) | no oasis, or one round every corner (over 99%) |
