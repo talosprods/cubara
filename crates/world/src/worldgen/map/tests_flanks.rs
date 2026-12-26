@@ -154,10 +154,13 @@ fn flanks() -> Vec<Flank> {
     made.into_iter().flatten().collect()
 }
 
+/// A check of the squares, and what it is called where it fails.
+type Check = (&'static str, fn(&[Flank]));
+
 #[test]
 fn a_flank_by_a_river_is_the_mountains() {
     let flanks = flanks();
-    let checks: [(&str, fn(&[Flank])); 3] = [
+    let checks: [Check; 3] = [
         ("at the reach", a_line_at_the_reach_pulls_nothing_down),
         (
             "on the flank",
