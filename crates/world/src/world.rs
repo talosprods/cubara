@@ -1237,39 +1237,24 @@ impl WorldSnapshot {
     }
 
     fn chunk_with(&self, coord: ChunkCoord, blocks: TerrainBlocks, overlay_edits: bool) -> Chunk {
-        let size = Chunk::SIZE as i32;
-        // In a wood one tile for the job, wide enough for the trees that reach in.
-        let gen = &*self.worldgen.for_a_chunk_of_trees([coord.x, coord.z]);
-        // Resolved once for the whole chunk. Which trees can reach a voxel
-        // depends only on its chunk column, so this is the hoist the structure
-        // pass was designed around -- doing it per voxel instead costs nine
-        // hashes 8,192 times over and takes radius-64 from ~3,500 FPS to ~500.
-        let trees = gen.trees_of_chunk([coord.x, coord.z], blocks);
-
-        // The terrain of the whole chunk at once: one tile, one river query for
-        // its 16 x 16 columns (issue #354), not one per block.
-        let terrain = gen.generate([coord.x * size, coord.y * size, coord.z * size], 1, blocks);
+        // The whole chunk at once: one tile, one river query for its 16 x 16
+        // columns (issue #354), its trees resolved once, not one per block.
+        let origin = coord.world_block();
+        let unedited = self.worldgen.chunk_with_trees(origin, blocks);
         let edits = if overlay_edits {
             self.edits.chunk(coord)
         } else {
             &[]
         };
+        if edits.is_empty() {
+            return unedited;
+        }
         Chunk::from_fn(|lx, ly, lz| {
-            let wx = coord.x * size + lx as i32;
-            let wy = coord.y * size + ly as i32;
-            let wz = coord.z * size + lz as i32;
-            if !edits.is_empty() {
-                let cell = ChunkCoord::local_index([wx, wy, wz]);
-                if let Ok(at) = edits.binary_search_by_key(&cell, |&(cell, _)| cell) {
-                    return edits[at].1;
-                }
+            let cell = ChunkCoord::local_index([lx, ly, lz].map(|v| v as i32));
+            match edits.binary_search_by_key(&cell, |&(cell, _)| cell) {
+                Ok(at) => edits[at].1,
+                Err(_) => unedited.get(lx, ly, lz),
             }
-            if let Some(oak) = blocks.oak {
-                if let Some(block) = gen.tree_block_at(&trees, wx, wy, wz, oak) {
-                    return block;
-                }
-            }
-            terrain.get(lx, ly, lz)
         })
     }
 

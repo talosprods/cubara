@@ -5,6 +5,7 @@ use cubara_voxel::MOST_GROUNDS;
 use super::*;
 use cubara_voxel::TreeLook;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// The oak, resolved: ids instead of names, and the shape numbers from
 /// `assets/structures/oak.ron`.
@@ -119,7 +120,7 @@ pub struct TreeSite {
 pub(crate) struct TreeSet {
     trees: [Option<PlacedTree>; 9],
     len: usize,
-    canopy: Option<wood::Canopy>,
+    canopy: Option<Arc<wood::Canopy>>,
 }
 
 impl TreeSet {
@@ -143,11 +144,11 @@ impl TreeSet {
     }
 
     pub(crate) fn canopy(&self) -> Option<&wood::Canopy> {
-        self.canopy.as_ref()
+        self.canopy.as_deref()
     }
 
     /// What the wood fills of the columns asked for, if a tree of one reaches them.
-    pub(crate) fn into_canopy(self) -> Option<wood::Canopy> {
+    pub(crate) fn into_canopy(self) -> Option<Arc<wood::Canopy>> {
         self.canopy
     }
 
@@ -274,18 +275,24 @@ impl WorldGen {
         // From level 3 on a wood is the ground's own (`wood::Stand`): of its trees only
         // those outside it are drawn one by one.
         let squares = w >= wood::SQUARE;
+        let mut stands = |site: TreeSite| {
+            // The cell of this node that draws the ground under the trunk.
+            let (cx, cz) = (site.x.div_euclid(w) * w, site.z.div_euclid(w) * w);
+            let top = this.cell_top(cx, cz, w);
+            out.push(TreeSite {
+                base: top + 1,
+                ..site
+            });
+        };
         for cz in origin.z..origin.z + extent {
             for cx in origin.x..origin.x + extent {
+                if !squares && this.wood.is_some() && blocks.oak.is_some() {
+                    let trees = this.trees_in_chunk([cx, cz]);
+                    trees.iter().flatten().for_each(|tree| stands(tree.site()));
+                    continue;
+                }
                 let wanted = |x: i32, z: i32| !squares || !this.stands_in_a_wood([x, z]);
-                this.trees_of_column([cx, cz], blocks, wanted, |site| {
-                    // The cell of this node that draws the ground under the trunk.
-                    let (cx, cz) = (site.x.div_euclid(w) * w, site.z.div_euclid(w) * w);
-                    let top = this.cell_top(cx, cz, w);
-                    out.push(TreeSite {
-                        base: top + 1,
-                        ..site
-                    });
-                });
+                this.trees_of_column([cx, cz], blocks, wanted, &mut stands);
             }
         }
         out
@@ -354,16 +361,11 @@ impl WorldGen {
         kept.map_or_else(|| Cow::Owned(near()), Cow::Borrowed)
     }
 
-    /// The trees with a block in the column `(x, z)`, for a query of one block.
+    /// The trees with a block in the column `(x, z)`, for a query of one block: those of its
+    /// chunk column, which in a world of woods the next query finds kept
+    /// ([`wood::Grown`]).
     pub(crate) fn trees_over(&self, x: i32, z: i32, blocks: TerrainBlocks) -> Cow<'_, TreeSet> {
-        let in_a_job = self.columns.is_some();
-        if in_a_job || self.wood.is_none() || blocks.oak.is_none() {
-            return self.trees_of_chunk(columns::chunk_of([x, z]), blocks);
-        }
-        Cow::Owned(TreeSet {
-            canopy: self.canopy_over([x, z], [x, z]),
-            ..TreeSet::new()
-        })
+        self.trees_of_chunk(columns::chunk_of([x, z]), blocks)
     }
 }
 
@@ -387,9 +389,7 @@ impl WorldGen {
             return out;
         }
         if self.wood.is_some() {
-            let size = Chunk::SIZE as i32;
-            let min = [chunk_x * size, chunk_z * size];
-            out.canopy = self.canopy_over(min, min.map(|v| v + size - 1));
+            out.canopy = self.canopy_of_chunk([chunk_x, chunk_z]);
             return out;
         }
         for cz in chunk_z - 1..=chunk_z + 1 {
@@ -562,14 +562,15 @@ impl WorldGen {
     /// [`cubara_voxel::tree_part_at`], not duplicated here (issue #332) --
     /// this function's own job is only the part that needs trees' absolute
     /// positions: which of several overlapping trees wins where they
-    /// disagree, and in a wood that a crown ends at the bank it hangs against
-    /// ([`keeps_its_ground`](Self::keeps_its_ground)).
+    /// disagree, and in a wood that a block at or under the ground of its
+    /// column (`surface`) stays the ground's where a crown reaches into it:
+    /// they are wide, and hang against banks. (The game's own small oaks cut
+    /// into them, as they always have.)
     pub(crate) fn tree_block_at(
         &self,
         trees: &TreeSet,
-        x: i32,
-        y: i32,
-        z: i32,
+        [x, y, z]: [i32; 3],
+        surface: impl FnOnce() -> i32,
         oak: Oak,
     ) -> Option<BlockId> {
         if let Some(canopy) = &trees.canopy {
@@ -586,7 +587,7 @@ impl WorldGen {
             };
             // (An oak's trunk begins on its ground.)
             let is_out = kind == 0 && part == cubara_voxel::TreePart::Trunk;
-            return (is_out || !self.keeps_its_ground([x, y, z])).then_some(block);
+            return (is_out || y > surface()).then_some(block);
         }
         let mut leaves = false;
         for t in trees.iter() {

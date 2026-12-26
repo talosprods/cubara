@@ -218,14 +218,14 @@ pub(crate) struct LandTops {
     bare: SkyTops,
     highest: i32,
     /// What the trees of a wood fill of the column; `None` where none reaches it.
-    canopy: Option<Canopy>,
+    canopy: Option<Arc<Canopy>>,
     roofs: Option<SkyTops>,
 }
 
 impl LandTops {
     /// The wood over the column, if one is.
     pub(crate) fn canopy(&self) -> Option<&Canopy> {
-        self.canopy.as_ref()
+        self.canopy.as_deref()
     }
 
     /// The top of the bare land in the column `(x, z)`, 0 to 15 each.
@@ -305,7 +305,7 @@ impl FactsCache {
     pub(crate) fn land_tops(&self, world: &WorldSnapshot, [cx, cz]: [i32; 2]) -> Arc<LandTops> {
         let make = || {
             let (x0, z0) = (cx * SIZE, cz * SIZE);
-            let land = world.worldgen.for_a_chunk_of_trees([cx, cz]);
+            let land = &world.worldgen;
             let land = land.tiled([x0, z0], [x0 + SIZE - 1, z0 + SIZE - 1]);
             let trees = land.trees_near(cx, cz, self.blocks);
             // Each column's top with its trees, and without.

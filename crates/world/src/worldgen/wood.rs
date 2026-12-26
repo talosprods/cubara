@@ -7,7 +7,9 @@
 //! -- gets the same tree. Integers only (`ARCHITECTURE.md` Rule 1).
 
 use super::*;
+use crate::keep::Keep;
 use cubara_voxel::{BlockRegistry, Crowns, Stature, TreeLook, TreePart, CROWN_REACH};
+use std::cell::Cell;
 use std::sync::Arc;
 
 /// The side of the square that holds one tree or none, in blocks: a cell of level 3.
@@ -525,6 +527,39 @@ pub(crate) fn grove(seed: u64, x: i32, z: i32) -> i32 {
     (1000 + (sum / parts - 1000) * STEEPER / 10).clamp(0, 2000) as i32
 }
 
+/// Squares along a side of a chunk column, and how many it has.
+const ACROSS: i32 = Chunk::SIZE as i32 / SQUARE;
+const PER_CHUNK: usize = (ACROSS * ACROSS) as usize;
+
+/// How many chunk columns' trees are kept, and of how many what they fill: those of the
+/// finest level and as many again ([`light`](crate::light) keeps their tops, with what the
+/// trees fill of them: the same ones). PROVISIONAL.
+const KEEP_GROWN: usize = 1024;
+
+/// **The trees that the jobs of a world have worked out**, by chunk column. Every job looks
+/// at those round its own columns, so without this a tree was put on its ground some thirty
+/// times. An accelerator (`docs/PHASE3_ARCHITECTURE.md` §3): a tree is a function of the
+/// seed and its square.
+pub(super) struct Grown {
+    trees: Keep<[i32; 2], [Option<PlacedTree>; PER_CHUNK]>,
+    canopies: Keep<[i32; 2], Option<Arc<Canopy>>>,
+}
+
+impl Default for Grown {
+    fn default() -> Self {
+        Self {
+            trees: Keep::new(KEEP_GROWN),
+            canopies: Keep::new(KEEP_GROWN),
+        }
+    }
+}
+
+impl std::fmt::Debug for Grown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Grown")
+    }
+}
+
 impl WorldGen {
     /// The woods of this world; `None` in the game, until the biomes go on.
     pub fn wood(&self) -> Option<&Wood> {
@@ -719,45 +754,45 @@ impl WorldGen {
         self.stood(self.drawn_in(square)?)
     }
 
-    /// Whether a block at or under the ground of its column stays the ground's where a
-    /// crown of a wood reaches into it: they are wide, and hang against banks. (The
-    /// game's own small oaks cut into them, as they always have.)
-    pub(super) fn keeps_its_ground(&self, [x, y, z]: [i32; 3]) -> bool {
-        y <= self.surface_height(x, z)
-    }
-
-    /// This generator over one tile that holds a chunk column and every tree that
-    /// reaches into it, each column worked out once; in a world without woods itself,
-    /// whose few trees are asked one by one.
-    pub(crate) fn for_a_chunk_of_trees(&self, [cx, cz]: [i32; 2]) -> std::borrow::Cow<'_, Self> {
-        let Some(wood) = &self.wood else {
-            return std::borrow::Cow::Borrowed(self);
-        };
-        let size = Chunk::SIZE as i32;
-        // (Two past the trunk: its neighbour's step, and what a column by a river reads.)
-        // (And one more for the far side of a wide trunk.)
-        let r = wood.largest().1 + 3;
-        let min = [cx * size - r, cz * size - r];
-        let max = min.map(|v| v + size - 1 + 2 * r);
-        std::borrow::Cow::Owned(self.tiled(min, max).remembering())
-    }
-
     /// [`carries_a_tree`](Self::carries_a_tree) of every column under a trunk so wide, none
     /// a step from the first.
     fn carries_a_trunk(&self, [x, z]: [i32; 2], width: i32) -> Option<i32> {
-        let surface = self.carries_a_tree(x, z)?;
+        // These columns and the ones beside them, each worked out once.
+        let side = width + 2;
+        let asked = vec![Cell::new(None); (side * side) as usize];
+        let ground = |cx: i32, cz: i32| {
+            let slot: &Cell<Option<Ground>> = &asked[((cz - z + 1) * side + cx - x + 1) as usize];
+            slot.get().unwrap_or_else(|| {
+                let made = self.ground_at(cx, cz);
+                slot.set(Some(made));
+                made
+            })
+        };
+        let surface = self.carries_a_tree([x, z], &ground)?;
         let others = (1..width * width).map(|k| [x + k % width, z + k / width]);
-        let mut level = others.map(|[x, z]| self.carries_a_tree(x, z));
+        let mut level = others.map(|column| self.carries_a_tree(column, &ground));
         let level = level.all(|own| own.is_some_and(|own| (own - surface).abs() < STEP));
         level.then_some(surface)
     }
 
-    /// The height of the column's ground where a tree of the wood may stand on it: dry
+    /// The height of the column's `ground` where a tree of the wood may stand on it: dry
     /// ground that [carries one](grows_on), no cave under it, no step beside it.
-    fn carries_a_tree(&self, x: i32, z: i32) -> Option<i32> {
-        let own = self.ground_at(x, z);
+    fn carries_a_tree(
+        &self,
+        [x, z]: [i32; 2],
+        ground: &impl Fn(i32, i32) -> Ground,
+    ) -> Option<i32> {
+        let own = ground(x, z);
         let surface = own.surface;
-        let level = |dx: i32, dz: i32| (self.surface_height(x + dx, z + dz) - surface).abs() < STEP;
+        let level = |dx: i32, dz: i32| (ground(x + dx, z + dz).surface - surface).abs() < STEP;
+        let beside = |d: usize| {
+            let [dx, dz] = GROUND_DIRECTIONS[d];
+            ground(x + dx, z + dz)
+        };
+        let solid = || {
+            let there = self.level0(x, surface, z, own, &beside);
+            matches!(there, Level0::Ground | Level0::Sealed)
+        };
         (!own.sunk
             && !own.in_a_river()
             && own.water.is_none()
@@ -766,7 +801,7 @@ impl WorldGen {
             && level(-1, 0)
             && level(0, 1)
             && level(0, -1)
-            && self.solid_on(x, surface, z, surface))
+            && solid())
         .then_some(surface)
     }
 
@@ -780,21 +815,69 @@ impl WorldGen {
     ) {
         let Some(wood) = &self.wood else { return };
         let widest = wood.largest().1;
-        let [lo, hi] = [min.map(|v| v - widest), max.map(|v| v + widest)];
-        for j in lo[1].div_euclid(SQUARE)..=hi[1].div_euclid(SQUARE) {
-            for i in lo[0].div_euclid(SQUARE)..=hi[0].div_euclid(SQUARE) {
-                // The draw first: it is a hash, the ground is a hundred times that.
-                let reaches = |tree: &Drawn| {
-                    let r = wood.crowns.get(tree.look).reach();
-                    (min[0] - r..=max[0] + r).contains(&tree.x)
-                        && (min[1] - r..=max[1] + r).contains(&tree.z)
+        let square = |v: i32| v.div_euclid(SQUARE);
+        let [lo, hi] = [
+            min.map(|v| square(v - widest)),
+            max.map(|v| square(v + widest)),
+        ];
+        // By chunk column, and then in the order of the squares.
+        let [first, last] = [lo, hi].map(|square| square.map(|s| s.div_euclid(ACROSS)));
+        let across = last[0] - first[0] + 1;
+        let kept: Vec<_> = (first[1]..=last[1])
+            .flat_map(|cz| (first[0]..=last[0]).map(move |cx| [cx, cz]))
+            .map(|chunk| self.trees_in_chunk(chunk))
+            .collect();
+        for j in lo[1]..=hi[1] {
+            for i in lo[0]..=hi[0] {
+                let [cx, cz] = [
+                    i.div_euclid(ACROSS) - first[0],
+                    j.div_euclid(ACROSS) - first[1],
+                ];
+                let there = &kept[(cz * across + cx) as usize];
+                let Some(tree) =
+                    there[(j.rem_euclid(ACROSS) * ACROSS + i.rem_euclid(ACROSS)) as usize]
+                else {
+                    continue;
                 };
-                let drawn = self.drawn_in([i, j]).filter(reaches);
-                if let Some(tree) = drawn.and_then(|tree| self.stood(tree)) {
+                let r = tree.canopy_radius;
+                if (min[0] - r..=max[0] + r).contains(&tree.x)
+                    && (min[1] - r..=max[1] + r).contains(&tree.z)
+                {
                     each(tree);
                 }
             }
         }
+    }
+
+    /// The trees of a chunk column's squares, in their order, on their ground: worked out
+    /// once for all the jobs of a world.
+    pub(super) fn trees_in_chunk(&self, chunk: [i32; 2]) -> Arc<[Option<PlacedTree>; PER_CHUNK]> {
+        debug_assert!(self.lod.is_none(), "a far patch asks its own ground");
+        let make = || {
+            let first = chunk.map(|c| c * ACROSS);
+            let square = |k: usize| [first[0] + k as i32 % ACROSS, first[1] + k as i32 / ACROSS];
+            // The draw first: it is a hash, the ground is a hundred times that.
+            let drawn: [_; PER_CHUNK] = std::array::from_fn(|k| self.drawn_in(square(k)));
+            if drawn.iter().all(Option::is_none) {
+                return [None; PER_CHUNK];
+            }
+            // A trunk stands within its square, and so does all that it asks for.
+            let size = Chunk::SIZE as i32;
+            let min = chunk.map(|c| c * size);
+            let land = self.tiled(min, min.map(|v| v + size));
+            drawn.map(|tree| tree.and_then(|tree| land.stood(tree)))
+        };
+        self.grown.trees.get(chunk, make).0
+    }
+
+    /// What the wood fills of a chunk column, drawn once for all the jobs of a world.
+    pub(super) fn canopy_of_chunk(&self, chunk: [i32; 2]) -> Option<Arc<Canopy>> {
+        let make = || {
+            let min = chunk.map(|c| c * Chunk::SIZE as i32);
+            let canopy = self.canopy_over(min, min.map(|v| v + Chunk::SIZE as i32 - 1));
+            canopy.map(Arc::new)
+        };
+        self.grown.canopies.get(chunk, make).0.as_ref().clone()
     }
 
     /// **How much of the ground lies in the shade of crowns**: of the `n` by `n` cells `w`

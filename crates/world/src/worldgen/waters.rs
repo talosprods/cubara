@@ -42,7 +42,8 @@ impl WorldGen {
         }
         if let Some(oak) = blocks.oak {
             let trees = self.trees_over(x, z, blocks);
-            if !trees.is_empty() && self.tree_block_at(&trees, x, y, z, oak).is_some() {
+            let block = || self.tree_block_at(&trees, [x, y, z], || own.surface, oak);
+            if !trees.is_empty() && block().is_some() {
                 return None;
             }
         }
@@ -69,9 +70,12 @@ impl WorldGen {
                 i / Chunk::SIZE.pow(2),
             ];
             let (cell, own) = cells.at(l);
-            let [x, y, z] = cells.block(l);
+            let block = cells.block(l);
+            let y = block[1];
             let a_tree = || {
-                let part = |(oak, trees): &(Oak, TreeSet)| self.tree_block_at(trees, x, y, z, *oak);
+                let part = |(oak, trees): &(Oak, TreeSet)| {
+                    self.tree_block_at(trees, block, || own.surface, *oak)
+                };
                 trees.as_ref().and_then(part).is_some()
             };
             match cell {

@@ -558,6 +558,7 @@ impl WorldGen {
             canyon: None,
             columns: None,
             cracks: None,
+            grown: Default::default(),
             ..self.clone()
         }
     }
