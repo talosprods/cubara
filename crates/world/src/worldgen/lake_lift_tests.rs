@@ -155,7 +155,8 @@ fn a_lake_left_beside_a_lift_is_not_cut_by_it() {
     let (mut lakes_looked_at, mut compared) = (0, 0);
     for seed in [1000u64, 2000] {
         let gen = WorldGen::new(seed);
-        let alone = WorldGen::with_maps(seed, Maps::with_lakes(super::maps_seed(seed)));
+        let alone = Maps::for_the_game_without_canyons(super::maps_seed(seed));
+        let alone = WorldGen::with_maps(seed, alone);
         for l in &lakes_round(&gen) {
             if meets(&gen, l, 0.0) || !meets_at(&gen, l, LAKE_REACH, 0.0) || !over_the_sea(&gen, l)
             {
@@ -549,7 +550,9 @@ fn no_river_rises_downstream_across_a_joint_near_a_lake() {
 }
 
 /// **The hold of a lake lasts across the joint** (issue #609, §12.31), on the lake it was
-/// seen at on this land: seed 2000, the lake of level 1 at (113340, 76152), radius 222. A
+/// seen at: seed 2000, the lake of level 1 at (113340, 76152), radius 222, on the land
+/// before the mountains of #357. (With those none of 1,494 lakes of eight worlds steps up
+/// by more than 0.73 block without the rule.) A
 /// river leaves it over a lobe of the outline and is held at the lake's level; the hold
 /// once ended with that line, and the next line started 5.05 blocks higher, at its own bed
 /// (the lines of `Hydro::holding(0)`, asserted here so that the case stays the case). By
@@ -558,7 +561,8 @@ fn no_river_rises_downstream_across_a_joint_near_a_lake() {
 /// to the point where its own bed is at or under it.
 #[test]
 fn the_hold_of_a_lake_lasts_across_the_joint() {
-    let gen = WorldGen::new(2000);
+    let maps = Maps::without_mountains(super::maps_seed(2000), Floors::Drawn);
+    let gen = WorldGen::with_maps(2000, maps);
     let l = lakes_round(&gen)
         .into_iter()
         .find(|l| (l.x - 113_340.0).abs() < 1.0 && (l.z - 76_152.0).abs() < 1.0)

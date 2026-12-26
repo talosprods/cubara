@@ -1332,7 +1332,14 @@ pub(crate) fn make(
         FloorKind::Green => (floor.next(WHOLE), shape.blend.1),
         FloorKind::Dry => (0, shape.blend.1),
     };
-    how_far_in(&lat, &mut made, outer, edge);
+    how_far_in(&lat, &mut made, (outer, edge), |n| {
+        // (A dry one is lowered from where the land's river is left behind.)
+        let beyond_the_river = i32::from(n.along) - WHOLE;
+        match kind {
+            FloorKind::Dry => beyond_the_river.min(i32::from(n.cut)),
+            _ => i32::from(n.cut),
+        }
+    });
     how_far_ahead(&lat, &mut made);
 
     let row = lat.per + 1;
@@ -1390,7 +1397,7 @@ fn sink_crumbs(lat: &Lattice, nodes: &mut [Node]) {
 }
 
 /// Says of each of `nodes` how far it lies inside the line where the ground is first lowered
-/// ([`Node::into`]), a share of `outer` of the way: that line runs between two nodes, and
+/// ([`Node::into`]), a `share` of `outer` of the way: that line runs between two nodes, and
 /// from it on it is counted from node to node, straight on or over the corner.
 ///
 /// In the midst of a floor too a part may be only partly the canyon's own: the ridge between
@@ -1398,7 +1405,12 @@ fn sink_crumbs(lat: &Lattice, nodes: &mut [Node]) {
 /// than such a share does at the floor's edge, `edge` blocks wide. By its way to that line
 /// alone it lay so far in that nothing held the ground on both sides of it: where the valley
 /// stands a hundred blocks over the pool a ridge went down by five blocks a column.
-fn how_far_in(lat: &Lattice, nodes: &mut [Node], outer: i32, edge: f64) {
+fn how_far_in(
+    lat: &Lattice,
+    nodes: &mut [Node],
+    (outer, edge): (i32, f64),
+    share: impl Fn(&Node) -> i32,
+) {
     // (In 1/16 block.)
     const PART: i32 = 16;
     let edge = (edge * f64::from(PART)) as i32;
@@ -1415,8 +1427,8 @@ fn how_far_in(lat: &Lattice, nodes: &mut [Node], outer: i32, edge: f64) {
     let mut into = vec![most; nodes.len()];
     let mut found: Vec<Vec<usize>> = vec![Vec::new(); most as usize];
     for (n, here) in nodes.iter().enumerate() {
-        let cut = i32::from(here.cut);
-        let others = round(n).map(|(m, gap)| (i32::from(nodes[m].cut), gap));
+        let cut = share(here);
+        let others = round(n).map(|(m, gap)| (share(&nodes[m]), gap));
         if cut <= outer {
             // As far before that line as the nearest way over it says.
             let lowered = others.filter(|(there, _)| *there > outer);
@@ -1426,8 +1438,9 @@ fn how_far_in(lat: &Lattice, nodes: &mut [Node], outer: i32, edge: f64) {
             let as_it_was = others.filter(|(there, _)| *there <= outer);
             let from = as_it_was.map(|(there, gap)| gap * (cut - outer) / (cut - there));
             // (And a block, as the first one in is the valley's still: see `slope`.)
-            let partly = PART + edge * (cut - outer) / (WHOLE - outer);
-            let partly = (cut < WHOLE).then_some(partly);
+            let own = i32::from(here.cut);
+            let partly = PART + edge * (own - outer) / (WHOLE - outer);
+            let partly = (own < WHOLE).then_some(partly);
             if let Some(d) = from.chain(partly).min().filter(|d| *d < most) {
                 into[n] = d;
                 found[d as usize].push(n);

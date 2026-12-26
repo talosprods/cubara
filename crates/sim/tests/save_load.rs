@@ -548,7 +548,10 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 //
 // Issue #348, `WORLDGEN_VERSION` 17 (the canyons' floors): the same hand edit, 16 to 17,
 // and the hash did not move: no canyon lies near the fixture's region.
-const FIXTURE_HASH: u64 = 0x5079_80cc_47c7_6acd;
+//
+// Issue #357, `WORLDGEN_VERSION` 18 (the mountains): the same hand edit, 17 to 18. The hash
+// moved (0x5079_80cc_47c7_6acd before): every column of the region is other ground.
+const FIXTURE_HASH: u64 = 0x9382_866f_7fbe_e076;
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/save_fixture")

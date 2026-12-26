@@ -711,6 +711,63 @@ fn a_map_level_3_region_keeps_its_ground_only_and_exactly() {
     assert!(maps.made(RegionKey::new(2, 0, 0)).rivers.is_some());
 }
 
+/// **A column asked alone is the same from the fits the jobs share as from its own**, and
+/// opens no view where they are made: at every place in a cell of the lattice, and where the
+/// cell lies over the border of two patches of fits.
+#[test]
+fn a_lone_column_reads_the_shared_fits() {
+    for maps in [Maps::new(1000), Maps::for_the_game(1000)] {
+        let p = maps
+            .land()
+            .find_place(0.25, 0.40, 1_024.0)
+            .expect("a place");
+        let [x0, z0] = [p.0, p.1].map(|v| (v as i32).div_euclid(64) * 64);
+        let columns = || (0..40).map(|k| (x0 + 44 + k, z0 + 50 + (k * 7) % 31));
+        let alone: Vec<i32> = columns().map(|(x, z)| maps.ground(x, z)).collect();
+        assert_eq!(maps.fits().made(), 0, "a lone column makes no patch");
+        let tile = maps.tile([x0, z0], [x0 + 127, z0 + 127]);
+        let views = maps.views_opened();
+        for ((x, z), alone) in columns().zip(alone) {
+            assert_eq!(maps.ground(x, z), alone, "{x} {z}");
+            assert_eq!(tile.ground(x, z), alone, "{x} {z}");
+        }
+        assert_eq!(maps.views_opened(), views, "read from the shared fits");
+    }
+}
+
+/// **The nodes round a place are those its regions hold** ([`Maps::nodes_round`]): the one its
+/// column belongs to, and the lowest and the highest of the 64 within 128 blocks, at a coast
+/// and inland, and where the square lies over the border of two regions or four.
+#[test]
+fn the_nodes_round_a_place_are_those_of_its_regions() {
+    let maps = Maps::with_rules(1000, LandRules::DECIDED);
+    let r = REGION_NODES as i64;
+    let height = |i: i64, j: i64| {
+        let key = RegionKey::new(3, i.div_euclid(r), j.div_euclid(r));
+        let (i, j) = (i.rem_euclid(r) as usize, j.rem_euclid(r) as usize);
+        (maps.made(key).ground.node(i, j).h * 256.0) as i32
+    };
+    let (mut borders, mut at_sea) = ([0; 3], 0);
+    for (low, high) in [(0.0, 0.004), (0.25, 0.40)] {
+        let p = maps.land().find_place(low, high, 1_024.0).expect("a place");
+        for (a, b) in (0..64).map(|k| (k % 8, k / 8)) {
+            let at = |v: f64, k: i64| (v as i64).div_euclid(2048) * 64 + 8 * k;
+            let (i, j) = (at(p.0, a), at(p.1, b));
+            let square = (j - 4..j + 4).flat_map(|j| (i - 4..i + 4).map(move |i| (i, j)));
+            let all: Vec<i32> = square.map(|(i, j)| height(i, j)).collect();
+            let (low, high) = (all.iter().min().unwrap(), all.iter().max().unwrap());
+            let found = maps.nodes_round(32 * i as i32, 32 * j as i32, 128);
+            assert_eq!(found, (height(i, j), *low, *high), "node {i} {j}");
+            borders[usize::from(a == 0) + usize::from(b == 0)] += 1;
+            at_sea += usize::from(*low == 0);
+        }
+    }
+    assert!(
+        borders.iter().all(|&n| n > 0) && at_sea > 0,
+        "{borders:?} {at_sea}"
+    );
+}
+
 /// Ground columns pinned, in 1/256 block: coast, inland and over a basin of seed
 /// 1000, as `ground` and as `ground_lod` at q = 512 and 2,048. A change is a
 /// change of every world. (Pinned anew when the maps took the ranges, #351.)

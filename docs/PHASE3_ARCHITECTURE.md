@@ -8342,12 +8342,18 @@ the owner's; every number below is provisional and none was changed for taste.
    **the fitted plane of the ground**, fitted through the nodes' `R` and turned back
    with the tilt of the column (`Maps::ground_parts_with`). The region bytes carry the
    tilts only where there are any, so a plain world's bytes are unchanged.
+   **Across a fault a node is seen in the rock of the column's own side** (`rock::Side`,
+   #357): the tilt goes over by 50 to 300 blocks within 50 there, and with each node in
+   its own side's layers level land got a trench of up to 60 blocks along the fault and a
+   ridge of up to 80 beside it. Of 160 km2 of land in four worlds up to 0.25% lay more
+   than half a block under every node that it is fitted through; now 0.001% at most does.
+   Farther than some 110 blocks from a fault nothing changed, to the bit.
 6. **The fold on a coarse lattice (map level 3).** The fit is made every 4 blocks; the
    tilt it needs is the folds (smooth over kilometres) plus the throw of the faults (a
    step over 50 blocks). The folds are made at the corners of 16-block cells and mixed
    bilinearly between them (a tile makes each corner once for sixteen fits); the
    faults stay exact. The same `fold_mix` serves the direct fit and the tile, so they
-   agree to the bit. The ground differs from the exact fold by at most 7/256 block
+   agree to the bit, and one `Tilts` over an area serves the fits and the rivers' banks. The ground differs from the exact fold by at most 7/256 block
    (`the_folds_on_a_coarse_lattice_...`, three seeds). Map levels 0 to 2 are exact.
 7. **Margins** (for every world, also without rock: the window is one). `MARGIN` goes
    from `[32, 24, 16, 24]` to `[32, 24, 20, 28]`. With the rock, map level 2 needs 20
@@ -9003,7 +9009,10 @@ same at every level and for a lone column:
   search that starts from the last winner, goes through the 32-block cell's list in the order
   of the least a segment can give, and passes any segment that cannot beat what it holds.
   The search is exact: a test holds it to the search through every segment of the list, to
-  the bit.
+  the bit. Through the rock's layers two climbs are compared on the scale they are paid on
+  (`mark`: the stack's `R` at the point's tilt), a line's mark and its cost against the mark
+  of what is held, so the search passes as many segments there as in the plain world
+  (`a_chunk_in_the_mountains_works_out_few_climbs_and_folds`).
 - A column is pulled by the winners at the four corners of its square, and, **where those
   four are not all the same segment**, by the winner at the square's middle (a fifth point),
   each with the same `pull` as the full rule (the rock world's layers included), and takes the
@@ -9535,6 +9544,10 @@ hard layer's cliff. Measured on six nodes of 64 x 64 up each test canyon's walls
 kind's wall columns are 91% bare rock, the wide kind's 85%. With C (2026-12-22) every layer
 that is not hard rises more than a block a block, so the green on a wall is its ledges. With
 B the wide kind's were 49% bare: its soft layers climbed at `s * H` under 1, and were benches.
+**A ledge under 8 blocks wide is bare rock** (`GRASS_LEDGE`, 2026-12-24, PROVISIONAL): the
+owner flew through a canyon and found the green line along the lip of a cliff odd (*"dat randje
+omhoog is beetje vaag"*), and the green at the bottom fine. The width counts from where the
+wall climbs on, so a floor inside a hard layer leaves only the rest of its ledge.
 The rule is not tuned to a share; 12.21.12 has the question. A
 far quad of 32 to 511 reads the walls at its samples, cover included (4a, 12.21.5); one of 512
 or wider reads the lift alone until parts 1 and 2 hold their lines, and so wears the land's
@@ -10332,7 +10345,8 @@ film of its water would run out over the sand.
 
 *In steep land* the valley may stand many blocks over the pool. A floor goes down from it by two
 blocks a column at the most (`COMES_DOWN`), in bare rock, however short the way in, counted from the
-line where the ground is first lowered: 46 blocks in ten columns it was. The ridge that stays
+line where the ground is first lowered: 46 blocks in ten columns it was. (On a dry floor that is
+where the land's river is left behind, `a_floor_comes_down_little_by_little`.) The ridge that stays
 between two rivers' floors comes down in the same way on both its sides, and so does the ground
 where a floor fades out along a river that falls faster than its pools (`Rise`,
 `a_floor_fades_out_evenly`). A river that comes in so high runs down that slope, two blocks a step,
@@ -10400,11 +10414,11 @@ columns of water and none that hangs, 3,481 fords, each a block deep on both sid
 alone in a river. **That holds for the land it was run on:** a rule that makes the land steeper runs
 it again.
 
-### 12.22 What the owner decided on 21 and 22 December 2026
+### 12.22 What the owner decided from 21 to 24 December 2026
 
 His answers on the world, in his own words, with what follows for the land. Where an older
-line of this document says otherwise, this section holds. Where he named the classic voxel
-game, its name is left out of the quote. What he left open is filled in by us in 12.22.9.
+line of this document says otherwise, this section holds. Where he named another game or its
+maker, the name is left out of the quote. What he left open is filled in by us in 12.22.9.
 The sea, the water and the mountains are built in #569, the rock layers and
 their ores in #570.
 
@@ -10615,6 +10629,20 @@ always did).
    the prototype's chance unchanged and marked PROVISIONAL: the owner decided that inland
    water follows humidity (#569). The climb never reads the climate, so that is not a change of
    this function alone; #569 settles it.
+
+#### 12.22.10 Asked for on 24 December 2026
+
+After playing, and on pictures and clips of the game.
+
+| His words | What follows |
+|---|---|
+| *"het landschap voelt wel een beetje te eentonig [...] je bent uren bezig en je ziet geen duidelijke piek. wellicht dat een duidelijke piek in de verte wel helpt ook. nu golft het alleen maar. [...] wellicht toch ook meer hoogte variatie soms, waar sommige heuvels veel steiler zijn opeens"* | A lone mountain to steer by, and country where the hills are suddenly much steeper (#357). *"de basis is goed"*: the land itself stays |
+| *"denk zeker dat de binnenkant van de canyon eigenlijk een andere soort biome kan hebben, of een brede rivier die vaak de binnenkant vult"* | The floor of a giant canyon is a place of its own: often a wide river from wall to wall, else dry red ground or a green wood (12.21, #348) |
+| No grass on the narrow ledges of a canyon's wall | A ledge under eight blocks is bare rock (#357) |
+| *"denk dat een skybox ofzo ook nice kan zijn. en wolken. dan heb je iets om naar te kijken in de lucht"*, with the skies of a well-known maker of open worlds as the example | A sky worth looking at: clouds, a sun, a moon and stars, and light on the land that follows the hour and the side of the sky (`docs/LIGHT.md` §7, #366) |
+| On running water: *"ik vind het witte iets te heftig, maar het idee is goed. nu lekker itereren totdat het geweldig is"*, and on a waterfall: *"vind [...] de onderkant wel erg nice [...] hoe het water daar ook iets verder stroomt"* | Less white, the foot of a fall stays as it is, and the look is worked on in rounds (#347) |
+| *"iets van particles ofzo. dat zou het mooi maken. dan kan je losse druppels laten spatten"* | Loose drops where water falls, and at a fall's foot (#347) |
+| *"ik zie blokken in elkaar morphen. het lijkt alsof ze dezelfde ruimte willen opnemen"*, and *"je ziet constant blokken en kleuren verschiuven door die detailniveaus"* | Two levels of detail change over without sharing a space, and without a shift of colour (#492) |
 
 ### 12.24 Lakes in the blocks (#353 part 2 and #354 decision 6; behind the switch)
 
@@ -10885,8 +10913,10 @@ blocks.
 under the water. The hold was a variable of that one line (`Hydro::remember`), so it ended where the
 line ended: the next line down the river started at its own bed, which on steep land beside a lake
 is higher, and the bed stepped up at the joint (§12.30 item 6). Seen on this land at one small lake
-of 1,101 of five seeds: seed 2000, the lake of level 1 at (113340, 76152), radius 222, 5.05 blocks;
-with the mountains of #357 two lakes, the worst 11.10 blocks.
+of 1,101 of five seeds: seed 2000, the lake of level 1 at (113340, 76152), radius 222, 5.05 blocks.
+(With the mountains of #357, world version 18, the rivers beside the lakes run elsewhere: without
+the rule none of 1,494 lakes of eight seeds steps up by more than 0.73 block. The rule's test stands
+on the land before them, `Maps::without_mountains`.)
 
 1. **The rule.** A hold lasts until the river's own bed is at or under the lake's water, over as many
    lines as that takes. The line downstream of a held line starts at the level the held line ends

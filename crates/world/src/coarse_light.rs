@@ -44,10 +44,14 @@ impl CellTop {
         (MOST - self.under(y)).max(0) as u8
     }
 
+    /// The highest block of the cell: its ground, or its water.
+    pub(crate) fn highest(self) -> i32 {
+        self.water.map_or(self.ground, |w| w.max(self.ground))
+    }
+
     /// How many blocks the row `y` is under the open air over this cell.
     fn under(self, y: i32) -> i32 {
-        let highest = self.water.map_or(self.ground, |w| w.max(self.ground));
-        (highest + 1 - y).max(0)
+        (self.highest() + 1 - y).max(0)
     }
 }
 

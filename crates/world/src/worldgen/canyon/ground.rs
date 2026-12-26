@@ -134,7 +134,8 @@ fn settle(
 /// and on the trunk's floor ([`Walls::term_of`]), and whose lifted land is `plateau`,
 /// from the terms of pieces `wins`: the lowest, and the land's own cover where the
 /// lifted land or a term of the land (a floor, lifted by its `u`) gives it, else the
-/// wall's ([`Walls::cover`]).
+/// wall's ([`Walls::cover`]): of two walls that meet on a ledge, the one whose line lies
+/// lower, which has the wider ledge.
 pub(super) fn lowest(
     walls: &Walls,
     wins: &[u32],
@@ -144,23 +145,17 @@ pub(super) fn lowest(
     z: i32,
     t: i64,
 ) -> (i32, Cover) {
-    let (mut out, mut land) = (plateau, true);
+    // The level of the wall's line, `None` for the land.
+    let (mut out, mut from) = (plateau, None);
     for &w in wins {
         let (v, l) = walls.term_of(w, g, x, z, t);
         if v < out {
-            (out, land) = (v, l);
+            (out, from) = (v, l);
         } else if v == out {
-            land |= l;
+            from = from.min(l);
         }
     }
-    (
-        out,
-        if land {
-            Cover::Land
-        } else {
-            walls.cover(out, t)
-        },
-    )
+    (out, from.map_or(Cover::Land, |l| walls.cover(out, l, t)))
 }
 
 /// The most columns a patch keeps the ground of: a node job's area at map
