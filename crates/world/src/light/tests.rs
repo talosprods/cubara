@@ -1208,19 +1208,24 @@ fn the_lands() -> (World, FactsCache, BlockId) {
 /// light goes down.
 const TALL: i32 = MAX_LIGHT as i32 + 1;
 
-/// Of a rainforest and of a giant forest the chunk column with the most ground under tall
-/// trees, of 49.
+/// Of a rainforest and of a giant forest the chunk column that lies deepest under tall
+/// trees, of 49: with the most such ground in it and in the eight round it. Under a single
+/// one light still comes in from beside.
 fn tall_woods(world: &World, land: &FactsCache) -> [[i32; 2]; 2] {
-    let under = |column: &[i32; 2]| {
-        let tops = land.land_tops(world, *column);
+    let under = |column: [i32; 2]| {
+        let tops = land.land_tops(world, column);
         let cells = (0..Chunk::SIZE * Chunk::SIZE).map(|i| (i % Chunk::SIZE, i / Chunk::SIZE));
         let rows = cells.filter_map(|(x, z)| tops.under_leaves(x, z));
         rows.filter(|[ground, leaf]| leaf - ground >= TALL).count()
     };
+    let round = |&[x, z]: &[i32; 2]| {
+        let near = (0..9).map(|i| [x + i % 3 - 1, z + i / 3 - 1]);
+        near.map(under).sum::<usize>()
+    };
     [[-11007, 38586], [5888, 28858]].map(|at: [i32; 2]| {
         let [cx, cz] = at.map(|c| c.div_euclid(SIZE));
         let near = (0..49).map(|i| [cx + i % 7 - 3, cz + i / 7 - 3]);
-        near.max_by_key(under).expect("columns")
+        near.max_by_key(round).expect("columns")
     })
 }
 
