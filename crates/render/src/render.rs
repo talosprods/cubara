@@ -2305,7 +2305,7 @@ impl Renderer {
 
     /// Give the HUD its item icons; see [`crate::SceneRenderer::set_icons`].
     /// The saplings in sight, to draw until the next call (`SEASONS.md` §8.2).
-    pub fn set_props(&mut self, props: Vec<[i32; 3]>) {
+    pub fn set_props(&mut self, props: Vec<([i32; 3], &'static str)>) {
         self.scene.set_props(props);
     }
 

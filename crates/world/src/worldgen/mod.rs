@@ -51,6 +51,15 @@ pub use self::trees::{Oak, TreeSite, LUSH_TREES};
 #[allow(unused_imports)]
 use self::{caves::*, ores::*, trees::*};
 
+/// The saplings in the order of [`TerrainBlocks::other_plants`].
+const OTHER_PLANTS: [&str; 5] = [
+    "birch_sapling",
+    "spruce_sapling",
+    "acacia_sapling",
+    "jungle_sapling",
+    "giant_sapling",
+];
+
 /// The three block ids unedited terrain is layered with by depth below the
 /// surface -- resolved by the caller from its own loaded registry by name
 /// (e.g. `registry.id_of("cubara:grass")`) rather than assumed as fixed
@@ -100,8 +109,12 @@ pub struct TerrainBlocks {
     pub loose: [BlockId; LOOSE.len()],
     /// **The sapling** (`docs/SEASONS.md` §8.2): a block that is neither air
     /// nor solid, which the ray can still find (to dig it) and the body walks
-    /// through. `AIR` in a world with no plants. One id for now, as `oak` is.
+    /// through. `AIR` in a world with no plants. The oak's: the one the land's
+    /// plants are asked for by.
     pub plant: BlockId,
+    /// The saplings of the other kinds of a wood (`docs/BIOMES.md` §7.5), plants as
+    /// the oak's is; `AIR` where a registry has none.
+    pub other_plants: [BlockId; 5],
     /// The torch on each of the faces of [`TORCH_FACES`], in that order: found
     /// by the ray and walked through, as the sapling is.
     /// [`NO_TORCHES`](Self::NO_TORCHES) for a world that has none.
@@ -164,6 +177,10 @@ impl TerrainBlocks {
             }),
             loose: LOOSE.map(|it| registry.id_of(it.block).unwrap_or(id("cubara:soil"))),
             plant: registry.id_of("cubara:oak_sapling").unwrap_or(BlockId::AIR),
+            other_plants: OTHER_PLANTS.map(|name| {
+                let sapling = registry.id_of(&format!("cubara:{name}"));
+                sapling.unwrap_or(BlockId::AIR)
+            }),
             torches: TORCH_FACES.map(|(face, _)| {
                 let floor = registry.id_of("cubara:torch");
                 let torch = floor.and_then(|floor| registry.torch_on(floor, face));
@@ -209,7 +226,20 @@ impl TerrainBlocks {
 
     /// Whether `block` is a plant: there to be seen and dug, not stood on.
     pub fn is_plant(self, block: BlockId) -> bool {
-        block != BlockId::AIR && block == self.plant
+        self.plant_name(block).is_some()
+    }
+
+    /// The name of the plant `block`, which is also the name of the picture it is
+    /// drawn with; `None` for a block that is no plant.
+    pub fn plant_name(self, block: BlockId) -> Option<&'static str> {
+        if block == BlockId::AIR {
+            return None;
+        }
+        if block == self.plant {
+            return Some("oak_sapling");
+        }
+        let at = self.other_plants.iter().position(|&p| p == block)?;
+        Some(OTHER_PLANTS[at])
     }
 
     /// The face of the block that holds it which the torch `block` is on;
@@ -4535,6 +4565,7 @@ pub(crate) mod tests {
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            other_plants: [cubara_voxel::BlockId::AIR; 5],
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
@@ -4821,6 +4852,7 @@ pub(crate) mod tests {
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            other_plants: [cubara_voxel::BlockId::AIR; 5],
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
