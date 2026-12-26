@@ -1,0 +1,8 @@
+Biome(
+    name:   "cubara:desert",
+    at:     Climate(t: 2200, wet: 60),
+    ground: (top: "cubara:sand", sub: "cubara:sand", sub_depth: 4),
+    patch:  None,
+    bed:    "cubara:sand",
+    trees:  (share: 0, mix: []),
+)

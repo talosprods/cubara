@@ -1,0 +1,8 @@
+// The raw metals melt in half the time in the blast furnace.
+SmeltRecipe(
+    name:   "cubara:iron_ingot_blast",
+    input:  "cubara:raw_iron",
+    output: (item: "cubara:iron_ingot", count: 1),
+    ticks:  100,
+    at:     BlastFurnace,
+)

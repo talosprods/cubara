@@ -1,0 +1,20 @@
+// Tier 2. What iron ore requires.
+//
+// max_stack and durability are tuning, not structure: change them here,
+// no recompile (REQUIREMENTS.md #3). An item declaring durability must
+// declare max_stack: 1 -- the registry rejects the combination, because
+// ItemStack's invariant makes a stack of two worn tools unbuildable.
+ItemDef(
+    name:       "cubara:stone_pick",
+    max_stack:  1,
+    durability: Some(150),
+    // 0 hand, 1 wood, 2 stone, 3 iron (PHASE2_ARCHITECTURE.md 4).
+    tier:       2,
+    // Blocks break in ceil(hardness / speed) ticks; the empty hand is 1.
+    speed:      Some(4),
+    // A pick is for rock (ORES_AND_TOOLS.md 4.2).
+    tool:       Some(Pick),
+    // A real trip's worth of work: 30 minutes on the floor, not 5
+    // (PHASE2_ARCHITECTURE.md 10.5).
+    rarity:     Uncommon,
+)

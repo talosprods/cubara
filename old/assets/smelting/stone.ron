@@ -1,0 +1,7 @@
+// Cobble melted: the smooth stone to build with.
+SmeltRecipe(
+    name:   "cubara:stone",
+    input:  "cubara:cobble",
+    output: (item: "cubara:stone", count: 1),
+    ticks:  200,
+)

@@ -1,0 +1,10 @@
+Material(
+    name:   "cubara:cracked_mud",
+    solid:  true,
+    faces:  All("cracked_mud"),
+    shapes: [Full],
+    // Ticks of work at speed 1: 1 s bare-handed (docs/BIOMES.md 7.4). It does not
+    // fall.
+    hardness: Some(60),
+    tool: Some(Shovel),
+)

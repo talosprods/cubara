@@ -1,0 +1,5 @@
+ItemDef(
+    name:       "cubara:giant_sapling",
+    max_stack:  64,
+    durability: None,
+)

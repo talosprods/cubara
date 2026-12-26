@@ -1,0 +1,8 @@
+Material(
+    name:   "cubara:giant_sapling",
+    solid:  false,
+    faces:  All("giant_sapling"),
+    shapes: [Cross],
+    sapling_of: Some("cubara:giant"),
+    hardness: Some(0),
+)

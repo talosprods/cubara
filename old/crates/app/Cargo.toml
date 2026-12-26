@@ -1,0 +1,50 @@
+[package]
+name = "cubara"
+description = "Cubara — a high-performance voxel engine and game."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "cubara"
+path = "src/main.rs"
+
+[features]
+# Enable in-process CPU profiling; forwards to the renderer's puffin_http server.
+profile = ["cubara-render/profile"]
+# Coarse tops by the highest column instead of the mean (issue #423's open
+# decision; `cubara_world::TopRule`): a measurement build, not a setting.
+top-rule-max = ["cubara-world/top-rule-max"]
+# How far the watertight pass goes on a coarse mesh (issue #469;
+# `cubara_world::mesh::Watertight`): measurement builds, not settings.
+watertight-seal = ["cubara-world/watertight-seal"]
+watertight-split-l3 = ["cubara-world/watertight-split-l3"]
+watertight-split-all = ["cubara-world/watertight-split-all"]
+
+[dependencies]
+cubara-voxel = { path = "../voxel" }
+cubara-render = { path = "../render" }
+cubara-world = { path = "../world" }
+cubara-sim = { path = "../sim" }
+# The authoritative half. The app is the *client*; this is what it talks to,
+# in-process today and over a socket later (RESEARCH_MULTIPLAYER §3.3).
+cubara-server = { path = "../server" }
+winit.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+log.workspace = true
+env_logger.workspace = true
+# puffin scope macros compile to near-nothing unless scopes are enabled at runtime.
+puffin.workspace = true
+image.workspace = true
+# Per-PC settings (`settings.rs`), in the same format as the rest of the data.
+serde.workspace = true
+ron.workspace = true
+
+[dev-dependencies]
+# The old land of the two golden pictures (`worldgen/test_land.rs`); never in the
+# game's own build.
+cubara-world = { path = "../world", features = ["test-land"] }

@@ -1,0 +1,11 @@
+// 5 iron, a furnace, 3 smooth stones.
+Recipe(
+    name:    "cubara:blast_furnace",
+    pattern: [
+        "III",
+        "IFI",
+        "SSS",
+    ],
+    key: { 'I': "cubara:iron_ingot", 'F': "cubara:furnace", 'S': "cubara:stone" },
+    output: (item: "cubara:blast_furnace", count: 1),
+)

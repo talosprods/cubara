@@ -1,0 +1,11 @@
+// The pattern is not mirrored by the game, so an axe has a second file for the other hand.
+Recipe(
+    name:    "cubara:steel_axe",
+    pattern: [
+        "MM",
+        "MS",
+        " S",
+    ],
+    key: { 'M': "cubara:steel_ingot", 'S': "cubara:stick" },
+    output: (item: "cubara:steel_axe", count: 1),
+)

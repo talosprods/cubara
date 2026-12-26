@@ -1,0 +1,10 @@
+Material(
+    name:   "cubara:gravel",
+    solid:  true,
+    faces:  All("gravel"),
+    shapes: [Full],
+    // Ticks of work at speed 1: 0.9 s bare-handed (docs/BIOMES.md 7.4). It does not
+    // fall.
+    hardness: Some(54),
+    tool: Some(Shovel),
+)

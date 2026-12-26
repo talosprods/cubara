@@ -1,0 +1,8 @@
+// Steel: made of a block of iron in the blast furnace (ORES_AND_TOOLS.md 6).
+ItemDef(
+    name:       "cubara:steel_ingot",
+    max_stack:  64,
+    durability: None,
+    // A real trip's worth of work: 30 minutes on the floor (PHASE2_ARCHITECTURE.md 10.5).
+    rarity:     Uncommon,
+)

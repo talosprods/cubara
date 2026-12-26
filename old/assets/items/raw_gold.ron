@@ -1,0 +1,9 @@
+// Gold as it comes out of the rock. Nothing smelts it yet.
+ItemDef(
+    name:       "cubara:raw_gold",
+    max_stack:  64,
+    durability: None,
+    // Out of an ore: 30 minutes on the floor, not 5
+    // (PHASE2_ARCHITECTURE.md 10.5).
+    rarity:     Uncommon,
+)

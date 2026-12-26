@@ -1,0 +1,98 @@
+# A build machine for a branch that has none.
+#
+# It runs the cargo commands it is given on one branch, on a runner of GitHub's,
+# from the cache `main` fills: about three minutes from asking to the first test.
+# The machines at hand build one thing at a time; this builds as many as there
+# are runners. It judges nothing: no pull request waits for it, and none lands
+# by it (`ci.yml` does that, and runs the whole suite).
+#
+#   gh workflow run try.yml --ref <branch> -f cargo='test -p cubara-sim water ;; clippy --workspace'
+#
+# `;;` separates commands. Each of them runs, also after one that failed, and one
+# failure fails the run. Words are split at spaces and nothing is quoted.
+#
+# Only somebody who may push to this repository can start it, and it may read the
+# repository and nothing else.
+name: Try
+
+run-name: Try ${{ inputs.tag || github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      cargo:
+        description: "What follows `cargo`; commands are separated by ;;"
+        required: true
+      os:
+        description: "The system"
+        type: choice
+        options: [ubuntu-latest, windows-latest, macos-latest]
+        default: ubuntu-latest
+      keep:
+        description: "A folder whose files are kept for a week (pictures, tables)"
+        default: ""
+      tag:
+        description: "A name for this run, to find it by"
+        default: ""
+
+permissions:
+  contents: read
+
+# As in `ci.yml`: the cache is found by them too.
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  # The job is called `check` and the keys below are those of `ci.yml`'s jobs,
+  # because a cache is found by both. It is read here and never written.
+  check:
+    name: ${{ inputs.cargo }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 60
+    env:
+      CUBARA_REQUIRE_GPU: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux windowing + Vulkan dependencies
+        if: inputs.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev \
+            libxi-dev libxcursor-dev \
+            mesa-vulkan-drivers vulkan-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      # Linux has a cache per part of the suite: `game`'s holds what the game and
+      # all it is made of need, `world`'s is small, and the one with no key is for
+      # a command on the whole workspace. Windows and the Mac have one.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ (inputs.os == 'ubuntu-latest' && !contains(inputs.cargo, '--workspace')) && (contains(inputs.cargo, '-p cubara-world') && 'world' || 'game') || '' }}
+          save-if: false
+      - name: Run
+        shell: bash
+        env:
+          COMMANDS: ${{ inputs.cargo }}
+          KEEP: ${{ inputs.keep }}
+        run: |
+          [ -z "$KEEP" ] || mkdir -p "$KEEP"
+          failed=0
+          newline=$'\n'
+          while IFS= read -r line; do
+            read -r -a words <<< "$line"
+            [ "${#words[@]}" -gt 0 ] || continue
+            echo "== cargo ${words[*]}"
+            cargo "${words[@]}" || { failed=1; echo "== FAILED: cargo ${words[*]}"; }
+          done <<< "${COMMANDS//;;/$newline}"
+          exit $failed
+      - name: Keep the files
+        if: inputs.keep != '' && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kept
+          path: ${{ inputs.keep }}
+          retention-days: 7
+          if-no-files-found: warn

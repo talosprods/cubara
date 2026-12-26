@@ -1,0 +1,10 @@
+// Tier 4: nine times the iron of the classic iron pick, so nine times its life (ORES_AND_TOOLS.md 4.1). A pick is for rock (ORES_AND_TOOLS.md 4.2).
+ItemDef(
+    name:       "cubara:steel_pick",
+    max_stack:  1,
+    durability: Some(2250),
+    tier:       4,
+    speed:      Some(8),
+    tool:       Some(Pick),
+    rarity:     Uncommon,
+)

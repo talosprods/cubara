@@ -1,0 +1,8 @@
+// The needles under the trees of the taiga, on soil.
+//
+// Digging it gives soil; the item is the block itself, as grass has one.
+ItemDef(
+    name:       "cubara:podzol",
+    max_stack:  64,
+    durability: None,
+)

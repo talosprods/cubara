@@ -1,0 +1,326 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Cancel superseded runs on the same ref to save CI minutes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  # The game's unit tests that get a runner of their own (the `game-alone` part
+  # of the test jobs below), by a substring of their names: the `game` part skips
+  # exactly what the `game-alone` part runs, because both read this one line. More
+  # than one substring is allowed, separated by spaces. The tests that draw take
+  # turns on one lock, so a half takes about as long as its drawing tests in a
+  # row: of the 3,070 seconds they took on 2026-12-23, 1,540 are named here (the
+  # view after a jump, the strip and the late cover, drawn in software).
+  GAME_ALONE: "reload:: strip_standin:: late_cover::"
+
+jobs:
+  fmt:
+    name: rustfmt
+    # Formatting does not depend on the platform, so this runs where hosted
+    # runners are plentiful. On macos-latest it held one of the scarce macOS
+    # arm64 runners for a 30-second check, and on 2026-12-08 GitHub cancelled
+    # it with the build job ("not acquired ... capacity constraints") for 8
+    # hours. The macOS build and test job below is what covers macOS.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # `@stable` is deliberate, and `rust-toolchain.toml` is what actually
+      # decides the version. The action installs stable; rustup then honours the
+      # file when cargo runs in this directory, so both runners end up on the
+      # pinned toolchain regardless of what stable is that day.
+      #
+      # Do not "tidy" this to `@1.98` and do not delete the file. Pinning here
+      # instead would pin CI only, and leave developer machines drifting -- which
+      # is the bug the file exists to fix: a clippy lint that CI denied and that
+      # did not exist on either developer machine passed locally and failed on
+      # both runners.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  # ARCHITECTURE.md is only worth writing if something fails when it is broken.
+  # These are those somethings. Cheap (grep over the tree), no toolchain needed.
+  architecture:
+    name: architecture rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Architecture rules (ARCHITECTURE.md)
+        run: ./scripts/check-architecture.sh
+      - name: Single scene-render path (Rule 5)
+        run: ./scripts/check-single-render-path.sh
+      - name: One performance history (BENCHMARKS.md)
+        run: ./scripts/check-benchmark-history.sh
+      # Proves the two checks above still catch what they exist to catch --
+      # a regex edit that silently stops matching would otherwise leave this
+      # job green forever (CLAUDE.md "GitHub workflow — Repo facts").
+      - name: Architecture rules self-test (every grep still trips)
+        run: ./scripts/check-architecture-selftest.sh
+      # The test jobs below are the suite in parts. This holds this file's own
+      # lists of them to each other, and its self-test shows each way of losing
+      # tests with every job green refused.
+      - name: The test jobs' parts add up to the suite
+        run: ./scripts/check-ci-test-parts.sh && ./scripts/check-ci-test-parts.sh --selftest
+
+  # What each system tests (since 2026-12-23).
+  #
+  # The code is one code: outside tests, two places ask which system they run on
+  # (the shirt's colour and one line of the benchmark), and the generator uses no
+  # function that every system has its own version of (`sin`, `exp`, `powf`). So
+  # the whole suite runs once, on Linux, where there are runners enough. Windows
+  # and the Mac run what can differ there: the build, the drawing (each has its
+  # own graphics backend), the files of a save, the network, and the pinned
+  # results of the simulation and of the generated world.
+  #
+  # Before this every test ran on all three. What that found in the five weeks up
+  # to it: three tests went red on the Mac alone (one a timing flake, mended in
+  # #551; one a flight that failed on Linux the same day; one a drawing test,
+  # which the Mac still runs). On Windows alone one fault was its own: its shader
+  # compiler refused the far trees' shader. The scene builds every pipeline there
+  # is when it is made, so the goldens saw that too, and Windows still runs them.
+  # Against that, about 120 times GitHub had no Mac to give, each of them a red
+  # check on a pull request with nothing wrong in it. The Mac's one job took 105
+  # minutes, and every pull request waited for it.
+  #
+  # The parts:
+  #
+  # - `rest`: Clippy, the build of the whole workspace, and the tests of every
+  #   package but the two below. A new package lands here.
+  # - `world`: the `cubara-world` package, and the two steps that are its own
+  #   (the top-rule switch, the radius-64 smoke test).
+  # - `game` and `game-alone`: the `cubara` package, split by name: `game-alone`
+  #   runs the tests whose names hold a substring of `GAME_ALONE` (above),
+  #   `game` skips exactly those. A new test of the game lands in `game`.
+  # - `differs`: what Windows and the Mac run, in one job each: what `rest` runs,
+  #   of the game's package its saves, its settings and its connection, and of
+  #   the world's package its recorded results.
+  #
+  # Packages are selected by cargo and the one split by name reads one variable,
+  # so Linux's four parts are the suite by construction; what is left to get
+  # wrong is this file's own lists, and `scripts/check-ci-test-parts.sh` (the
+  # `architecture rules` job) holds the matrix, the `case` in the Test step and
+  # every `matrix.part == '...'` to each other. The `rest` and `differs` parts
+  # keep the name the job had, so the three checks of that name still stand.
+  #
+  # On `main` itself the same jobs build and run no test. A pull request lands only
+  # with `main` inside it, so the tree `main` gets is the one that round tested,
+  # byte for byte (the landing compares the two after every merge). Until
+  # 2026-12-23 every landing ran the whole suite a second time on that tree, and
+  # held a Mac the next pull request was waiting for. What `main`'s run is still
+  # for is the cache: a pull request can restore `main`'s and no other's.
+  check:
+    name: ${{ (matrix.part == 'rest' || matrix.part == 'differs') && 'clippy + build + test' || format('test, {0}', matrix.part) }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The whole suite, in parts.
+        os: [ubuntu-latest]
+        part: [rest, world, game, game-alone]
+        # What can differ on the other two. One job each: GitHub often has no
+        # Mac to give, let alone two at once (#566).
+        include:
+          - os: windows-latest
+            part: differs
+          - os: macos-latest
+            part: differs
+    runs-on: ${{ matrix.os }}
+    # Test-quality audit #4 (2026-11-09, `handover/2026-11-09-windows`): every
+    # GPU/golden test printed SKIP and returned `Ok` when `wgpu::Instance::
+    # request_adapter` found no adapter, so a runner that silently lost its
+    # adapter -- or never had one -- would go green having rendered zero
+    # frames, and nothing would say so. Checked directly against this
+    # workflow's own recent runs (`gh run view --job <id> --log`, the
+    # "Golden image deltas" step, which shows what those tests print) before
+    # setting this: all three matrix members print real `golden <name>: N%
+    # differ` lines there, with no "SKIPPED"/"no GPU adapter" among them --
+    # ubuntu-latest via the `mesa-vulkan-drivers` (lavapipe) install below,
+    # macos-latest and windows-latest via whatever software/virtual adapter
+    # their own OS exposes to wgpu, with no extra driver install needed. A
+    # plain `cargo test` proves nothing either way about SKIP lines: it only
+    # shows captured output (including `eprintln!` SKIPs) for a *failing*
+    # test -- only `--show-output`, or this `CUBARA_REQUIRE_GPU` switch
+    # itself, can actually prove a test rendered something. All three
+    # runners already have a real adapter today, so all three get the
+    # switch; if a runner ever genuinely loses its adapter, this job should
+    # go red instead of silently testing nothing (same reasoning as the
+    # comment below on why these runners are not the perf-gate's
+    # representative GPU -- that is about *performance* representativeness,
+    # not adapter presence).
+    env:
+      CUBARA_REQUIRE_GPU: "1"
+    steps:
+      - uses: actions/checkout@v4
+      # winit needs the X11/Wayland client libraries to link its windowing
+      # backends, and wgpu needs a Vulkan ICD to find an adapter at all. The
+      # runner has no GPU, so `mesa-vulkan-drivers` is what supplies one
+      # (lavapipe, a software Vulkan implementation) -- without it
+      # `request_adapter` returns None and every wgpu-touching test fails to
+      # even start, not just runs slow.
+      - name: Linux windowing + Vulkan dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev \
+            libxi-dev libxcursor-dev \
+            mesa-vulkan-drivers vulkan-tools
+      # `@stable` is deliberate, and `rust-toolchain.toml` is what actually
+      # decides the version. The action installs stable; rustup then honours the
+      # file when cargo runs in this directory, so both runners end up on the
+      # pinned toolchain regardless of what stable is that day.
+      #
+      # Do not "tidy" this to `@1.98` and do not delete the file. Pinning here
+      # instead would pin CI only, and leave developer machines drifting -- which
+      # is the bug the file exists to fix: a clippy lint that CI denied and that
+      # did not exist on either developer machine passed locally and failed on
+      # both runners.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      # A cache for each build, not for each job: `game` and `game-alone` build
+      # the same thing and share one, `rest` and `differs` keep the key the job
+      # always had (no `key`), and `world` has its own small one.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ (matrix.part != 'rest' && matrix.part != 'differs') && (matrix.part == 'game-alone' && 'game' || matrix.part) || '' }}
+      - name: Clippy
+        if: matrix.part == 'rest' || matrix.part == 'differs'
+        run: cargo clippy --workspace --all-targets --all-features
+      - name: Build
+        if: matrix.part == 'rest' || matrix.part == 'differs'
+        run: cargo build --workspace --all-targets
+      # What each part runs: see the comment on the job. Every arm is a part of
+      # the matrix and every part has an arm (`scripts/check-ci-test-parts.sh`);
+      # a part with no arm fails here.
+      #
+      # `--skip radius_64...`: the radius-64 smoke test gets its own step below,
+      # which runs it with output shown. Without the skip it ran *twice* per job
+      # -- once here silently, once there -- doubling both its cost (the slowest
+      # single test in CI then, ~79s on the macOS runner) and its exposure to a
+      # timing flake, for no extra coverage. See issue #138.
+      #
+      # `--no-fail-fast`: `cargo test` otherwise stops at the first *binary*
+      # that fails, so one broken test crate (e.g. `cubara-app`'s unit tests)
+      # hides every later one (`cubara-render`'s golden tests among them) --
+      # exactly what happened investigating audit #4/#5: the macOS job's
+      # `bench.rs` panic meant the golden-image regressions on the same run
+      # never even got a chance to show up in this job's log.
+      #
+      # `--show-output`: what a *passing* test printed is in the log too, after
+      # its binary's results. The next step reads the goldens' lines from there.
+      # (`shell: bash` is what makes a failed `cargo test` fail the step through
+      # the pipe, on every runner.)
+      #
+      # The greps after it: a part that ran no test at all is a defect, and so is
+      # a substring of `GAME_ALONE` that names no test any more (a rename would
+      # otherwise leave the `game-alone` job green with nothing in it, and its
+      # tests back in `game`).
+      - name: Test
+        shell: bash
+        run: |
+          alone=()
+          skip_alone=()
+          for name in $GAME_ALONE; do
+            alone+=("$name")
+            skip_alone+=(--skip "$name")
+          done
+          case "${{ matrix.part }}" in
+            rest)  set -- --workspace --exclude cubara-world --exclude cubara -- ;;
+            differs) set -- --workspace --exclude cubara-world --exclude cubara -- ;;
+            world) set -- -p cubara-world -- --skip radius_64_world_load_settles_within_budget ;;
+            game)  set -- -p cubara -- "${skip_alone[@]}" ;;
+            game-alone) set -- -p cubara -- "${alone[@]}" ;;
+            *) echo "::error::the part '${{ matrix.part }}' has no tests named here"; exit 1 ;;
+          esac
+          # `main`'s own run: built for the cache, not tested again (the comment on the job).
+          if [ "${{ github.event_name }}" = push ]; then
+            cargo test --no-run "$@"
+            exit 0
+          fi
+          cargo test --no-fail-fast "$@" --show-output 2>&1 | tee test.log
+          if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' test.log; then
+            echo "::error::the part '${{ matrix.part }}' ran no test"; exit 1
+          fi
+          if [ "${{ matrix.part }}" = game-alone ]; then
+            for name in $GAME_ALONE; do
+              if ! grep -Eq "^test .*${name}.* \.\.\. ok" test.log; then
+                echo "::error::GAME_ALONE names '${name}', and no test of that name ran"; exit 1
+              fi
+            done
+          fi
+      # The measured image deltas, which a passing test shows nobody. The
+      # reference is generated on one backend and checked on the others, so these
+      # lines are how cross-backend drift becomes visible while there is still
+      # headroom to react to it. Read from the run above: the golden tests ran a
+      # second time here until 2026-12-16, 5 to 10 minutes on every runner. No
+      # such line at all fails the step.
+      - name: Golden image deltas
+        if: (matrix.part == 'rest' || matrix.part == 'differs') && github.event_name != 'push' && (success() || failure())
+        shell: bash
+        run: grep '^golden ' test.log
+      # Of the game's own package, the part that touches the system: a world saved,
+      # closed, set aside and opened again, the settings' file, and the connection
+      # to a server. The rest of that package is the same code on the same numbers,
+      # and Linux runs it.
+      - name: The game's saves and connection, on this system
+        if: matrix.part == 'differs' && github.event_name != 'push'
+        shell: bash
+        run: |
+          cargo test -p cubara -- game:: settings:: 2>&1 | tee saves.log
+          if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' saves.log; then
+            echo "::error::no test of the game's saves ran"; exit 1
+          fi
+      # Every player's machine makes the land itself, and the server sends only what
+      # was changed in it: another system must make the same land to the bit, or two
+      # players in one world stand on different ground. The tests that hold a
+      # recorded result of it say so in their name, and `check-architecture.sh`
+      # holds every such result to one of these three words. (#582 left them to
+      # Linux alone for an evening.)
+      - name: The generated world, on this system
+        if: matrix.part == 'differs' && github.event_name != 'push'
+        shell: bash
+        run: |
+          cargo test -p cubara-world -- every_system pinned bit_identical 2>&1 | tee land.log
+          if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' land.log; then
+            echo "::error::no recorded result of the world was checked"; exit 1
+          fi
+      # The top-rule switch's guard (#467, #475): `the_switch_reaches_every_cell_top`
+      # can fail only in a `top-rule-max` build -- in the default build the rule
+      # is the mean, so a coarse-top path that ignores the switch draws the mean
+      # and passes it anyway, and the next max-against-mean measurement would
+      # measure the mean twice. The switch is a `cfg!` constant, the same on
+      # every OS, so one runner is enough; `--lib`, because the guard is a unit
+      # test and the max build fails every test that pins the mean. The grep
+      # fails the step if the filter stops matching the test (a rename would
+      # otherwise run nothing, green).
+      - name: Top-rule switch reaches every coarse top (max build)
+        if: matrix.part == 'world' && matrix.os == 'ubuntu-latest' && github.event_name != 'push'
+        shell: bash
+        run: |
+          cargo test -p cubara-world --lib --features top-rule-max the_switch_reaches 2>&1 | tee switch.log
+          grep -q 'test result: ok. 1 passed' switch.log
+      # The phase-1 perf gate (--bench 64 >= 1000 FPS) does not run here -- these
+      # runners have no representative GPU (ROADMAP.md phase 1 exit gate). This is
+      # the CPU-only substitute (issue #89): the same radius-64 region streamed
+      # and meshed with no GPU involved, bounded so a regression that turns
+      # worldgen/meshing into a hang or an unbounded blow-up fails loudly instead
+      # of quietly burning the job's time limit.
+      #
+      # --nocapture so the settle time is printed on a *passing* run, not only
+      # when it fails: "is the margin shrinking?" should be a question with an
+      # answer in the log. That is how the current budget was derived (#138).
+      # This is the only place this test runs -- see the skip above.
+      - name: Radius-64 world-load smoke test
+        if: matrix.part == 'world' && github.event_name != 'push'
+        run: cargo test -p cubara-world --test radius_64_smoke -- --nocapture

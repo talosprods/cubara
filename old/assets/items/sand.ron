@@ -1,0 +1,8 @@
+// Pale sand: the beds, the bars and the beaches of the canyons' rivers.
+//
+// Every block needs an item of the same name to drop anything at all.
+ItemDef(
+    name:       "cubara:sand",
+    max_stack:  64,
+    durability: None,
+)

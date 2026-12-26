@@ -1,0 +1,10 @@
+// What the power ore gives, 4 a block. Nothing uses it yet.
+// The name is PROVISIONAL: the owner has given it none.
+ItemDef(
+    name:       "cubara:power_dust",
+    max_stack:  64,
+    durability: None,
+    // Out of an ore: 30 minutes on the floor, not 5
+    // (PHASE2_ARCHITECTURE.md 10.5).
+    rarity:     Uncommon,
+)

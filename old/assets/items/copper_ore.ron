@@ -1,0 +1,9 @@
+// The ore block itself, in the hand: what creative mode places. Mined, the
+// ore gives cubara:raw_copper instead (assets/blocks/copper_ore.ron).
+ItemDef(
+    name:       "cubara:copper_ore",
+    max_stack:  64,
+    durability: None,
+    // An ore: 30 minutes on the floor, not 5 (PHASE2_ARCHITECTURE.md 10.5).
+    rarity:     Uncommon,
+)

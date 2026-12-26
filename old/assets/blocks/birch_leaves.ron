@@ -1,0 +1,10 @@
+Material(
+    name:   "cubara:birch_leaves",
+    solid:  true,
+    faces:  All("birch_leaves"),
+    shapes: [Full],
+    wood:   Leaves,
+    drops:  Chance(item: (item: "cubara:birch_sapling", count: 1), one_in: 20),
+    hardness: Some(12),
+    light: Some(Dim),
+)

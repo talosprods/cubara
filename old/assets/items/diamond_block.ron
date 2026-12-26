@@ -1,0 +1,6 @@
+ItemDef(
+    name:       "cubara:diamond_block",
+    max_stack:  64,
+    durability: None,
+    rarity:     Uncommon,
+)

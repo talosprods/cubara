@@ -1,0 +1,38 @@
+# Build output
+/target/
+/build/
+/dist/
+*.o
+*.obj
+*.exe
+*.pdb
+
+# Rust
+# Cargo.lock is committed on purpose: this workspace produces a binary.
+**/*.rs.bk
+
+# C++ (if we go C++)
+/cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs / profiling
+*.log
+/profiling/
+
+# Local worlds / saves (dev)
+/saves/
+/worlds/
+
+# The player's world, written by the game itself (#179). Not source.
+/saves/

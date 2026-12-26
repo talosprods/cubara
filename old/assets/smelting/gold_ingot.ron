@@ -1,0 +1,6 @@
+SmeltRecipe(
+    name:   "cubara:gold_ingot",
+    input:  "cubara:raw_gold",
+    output: (item: "cubara:gold_ingot", count: 1),
+    ticks:  200,
+)

@@ -1,0 +1,13 @@
+// A lump of coal on a stick: four torches.
+Recipe(
+    name:    "cubara:torch",
+    pattern: [
+        "C",
+        "S",
+    ],
+    key: {
+        'C': "cubara:coal",
+        'S': "cubara:stick",
+    },
+    output: (item: "cubara:torch", count: 4),
+)

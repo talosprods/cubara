@@ -1,0 +1,10 @@
+Recipe(
+    name:    "cubara:diamond_pick",
+    pattern: [
+        "MMM",
+        " S ",
+        " S ",
+    ],
+    key: { 'M': "cubara:diamond", 'S': "cubara:stick" },
+    output: (item: "cubara:diamond_pick", count: 1),
+)

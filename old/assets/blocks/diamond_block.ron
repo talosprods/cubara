@@ -1,0 +1,10 @@
+// Nine to a block and back without loss (docs/ORES_AND_TOOLS.md §7.4). What
+// somebody made always comes back, whatever breaks it.
+Material(
+    name:   "cubara:diamond_block",
+    solid:  true,
+    faces:  All("diamond_block"),
+    shapes: [Full],
+    hardness: Some(300),
+    tool: Some(Pick),
+)

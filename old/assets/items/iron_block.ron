@@ -1,0 +1,8 @@
+// Nine iron ingots as one block; it becomes steel in the blast furnace.
+ItemDef(
+    name:       "cubara:iron_block",
+    max_stack:  64,
+    durability: None,
+    // A real trip's worth of work: 30 minutes on the floor (PHASE2_ARCHITECTURE.md 10.5).
+    rarity:     Uncommon,
+)

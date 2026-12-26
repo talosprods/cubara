@@ -1,0 +1,11 @@
+// Coal, straight out of the rock. The furnace's best fuel.
+ItemDef(
+    name:       "cubara:coal",
+    max_stack:  64,
+    durability: None,
+    // Out of an ore: 30 minutes on the floor, not 5
+    // (PHASE2_ARCHITECTURE.md 10.5).
+    rarity:     Uncommon,
+    // 8 smelts of 200 ticks, twice an oak log (docs/ROCK_LAYERS.md 4.2).
+    burn_ticks: Some(1600),
+)

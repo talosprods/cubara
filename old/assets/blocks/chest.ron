@@ -1,0 +1,11 @@
+// A chest (ORES_AND_TOOLS.md 7.4, 13 step 3): keeps 27 stacks, 90 ticks with
+// an axe like the planks it is made of. What it holds is a block entity.
+Material(
+    name:   "cubara:chest",
+    solid:  true,
+    faces:  Sided(top: "chest_top", side: "chest_side", bottom: "chest_top"),
+    shapes: [Full],
+    hardness: Some(90),
+    tool: Some(Axe),
+    interact: Chest,
+)

@@ -1,0 +1,10 @@
+Recipe(
+    name:    "cubara:gold_block",
+    pattern: [
+        "MMM",
+        "MMM",
+        "MMM",
+    ],
+    key: { 'M': "cubara:gold_ingot" },
+    output: (item: "cubara:gold_block", count: 1),
+)

@@ -1,0 +1,10 @@
+Material(
+    name:   "cubara:rubble",
+    solid:  true,
+    faces:  All("rubble"),
+    shapes: [Full],
+    // Ticks of work at speed 1: 1.5 s bare-handed (docs/BIOMES.md 7.4). It does not
+    // fall.
+    hardness: Some(90),
+    tool: Some(Pick),
+)

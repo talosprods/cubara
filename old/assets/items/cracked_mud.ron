@@ -1,0 +1,8 @@
+// Cracked mud: where the river of a dry canyon last stood.
+//
+// Every block needs an item of the same name to drop anything at all.
+ItemDef(
+    name:       "cubara:cracked_mud",
+    max_stack:  64,
+    durability: None,
+)

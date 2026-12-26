@@ -1,0 +1,8 @@
+Recipe(
+    name:    "cubara:emerald_from_block",
+    pattern: [
+        "B",
+    ],
+    key: { 'B': "cubara:emerald_block" },
+    output: (item: "cubara:emerald", count: 9),
+)

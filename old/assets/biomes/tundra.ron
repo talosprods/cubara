@@ -1,0 +1,10 @@
+// Where even the sea's level is too cold for trees (docs/BIOMES.md §6.2): lichen,
+// and gravel in patches over a quarter of it.
+Biome(
+    name:   "cubara:tundra",
+    at:     TooColdForTrees,
+    ground: (top: "cubara:tundra_lichen", sub: "cubara:soil", sub_depth: 2),
+    patch:  Some((block: "cubara:gravel", share: 250)),
+    bed:    "cubara:gravel",
+    trees:  (share: 4, mix: [("cubara:spruce", 1)]),
+)

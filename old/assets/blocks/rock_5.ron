@@ -1,0 +1,18 @@
+// Rock of a giant canyon's wall, colour 5 of the eight
+// (docs/PHASE3_ARCHITECTURE.md 12.21.9; the colours are the table in
+// crates/voxel/src/rock.rs, which the texture is generated from). Stone in
+// another colour: everything below is stone.ron's.
+Material(
+    name:   "cubara:rock_5",
+    solid:  true,
+    faces:  All("rock_5"),
+    shapes: [Full],
+    // Mined, it comes up as cobble, as stone does.
+    drops:  Item((item: "cubara:cobble", count: 1)),
+    // Bare hands get nothing out of it; any pick does.
+    requires_tier: 1,
+    // Ticks of work at speed 1, as stone.
+    hardness: Some(135),
+    // Rock: the pick (ORES_AND_TOOLS.md 4.2).
+    tool: Some(Pick),
+)

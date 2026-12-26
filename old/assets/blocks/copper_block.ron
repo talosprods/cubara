@@ -1,0 +1,10 @@
+// Nine to a block and back without loss (docs/ORES_AND_TOOLS.md §7.4). What
+// somebody made always comes back, whatever breaks it.
+Material(
+    name:   "cubara:copper_block",
+    solid:  true,
+    faces:  All("copper_block"),
+    shapes: [Full],
+    hardness: Some(300),
+    tool: Some(Pick),
+)

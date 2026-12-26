@@ -1,0 +1,6 @@
+SmeltRecipe(
+    name:   "cubara:copper_ingot",
+    input:  "cubara:raw_copper",
+    output: (item: "cubara:copper_ingot", count: 1),
+    ticks:  200,
+)

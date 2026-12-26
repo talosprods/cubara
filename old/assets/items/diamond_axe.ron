@@ -1,0 +1,9 @@
+ItemDef(
+    name:       "cubara:diamond_axe",
+    max_stack:  1,
+    durability: Some(4500),
+    tier:       5,
+    speed:      Some(10),
+    tool:       Some(Axe),
+    rarity:     Uncommon,
+)

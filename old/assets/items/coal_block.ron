@@ -1,0 +1,7 @@
+ItemDef(
+    name:       "cubara:coal_block",
+    max_stack:  64,
+    durability: None,
+    burn_ticks: Some(14400),
+    rarity:     Uncommon,
+)

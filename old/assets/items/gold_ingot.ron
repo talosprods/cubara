@@ -1,0 +1,6 @@
+ItemDef(
+    name:       "cubara:gold_ingot",
+    max_stack:  64,
+    durability: None,
+    rarity:     Uncommon,
+)

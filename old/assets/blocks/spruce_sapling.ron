@@ -1,0 +1,8 @@
+Material(
+    name:   "cubara:spruce_sapling",
+    solid:  false,
+    faces:  All("spruce_sapling"),
+    shapes: [Cross],
+    sapling_of: Some("cubara:spruce"),
+    hardness: Some(0),
+)
