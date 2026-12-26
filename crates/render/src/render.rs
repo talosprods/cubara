@@ -4428,6 +4428,18 @@ mod tests {
             );
             let (old, _) = drawn(of(false, false));
             assert_eq!(off(&old, &by_pixel), (0, Some(0)), "{model:?}: by pixel");
+            // An oak is the same from all four sides: one that is turned looks as it did, and is
+            // lit as it was. (In flat colours: the leaves' texture does turn with it.)
+            if model == TreeModel::Silhouette {
+                let look = cubara_voxel::TreeLook::default();
+                let straight = field.iter().map(|t| TreePlacement { look, ..*t });
+                r.set_standin_trees(3, model, straight.collect());
+                bare_frame(&mut r, pose);
+                let straight = r.read_frame().expect("an offscreen frame").pixels;
+                let (changed, most) = off(&old, &straight);
+                println!("turned: off by {most:?} in {changed} numbers");
+                assert!(most <= Some(1), "a turned oak is lit as if it were not");
+            }
         }
     }
 
