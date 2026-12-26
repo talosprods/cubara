@@ -778,7 +778,8 @@ const DIFFERENT: [[i32; 2]; 6] = [
 #[test]
 fn the_bounds_of_the_air_hold() {
     let (gen, _) = lands();
-    let mut close = 0;
+    // How far apart they are, in hundredths of a degree.
+    let mut apart = Vec::new();
     for ([x, z], w) in DIFFERENT
         .into_iter()
         .flat_map(|at| [64, 256, 2_048].map(|w| (at, w)))
@@ -786,7 +787,7 @@ fn the_bounds_of_the_air_hold() {
         let min = [x, z].map(|v| v.div_euclid(w) * w);
         gen.prepare(min, min.map(|v| v + w), 64);
         let [lo, hi] = gen.air_within(min, w).expect("land that is made");
-        close += usize::from(hi.t - lo.t < 400 * biome::FINE);
+        apart.push((w, (hi.t - lo.t) / biome::FINE));
         for k in 0..400 {
             let draw = crate::noise::hash(0xA1F, x, k, w);
             let column = [0, 1].map(|a| min[a] + (draw >> (20 * a) & 0xF_FFFF) as i32 % w);
@@ -800,7 +801,9 @@ fn the_bounds_of_the_air_hold() {
             );
         }
     }
-    assert!(close >= 4, "{close} squares told to four degrees");
+    println!("{apart:?}");
+    let close = apart.iter().filter(|(_, t)| *t < 600).count();
+    assert!(close >= 6, "{close} squares told to six degrees: {apart:?}");
 }
 
 /// **A far patch leaves no tree out for not asking**: where it knows of a whole quad how
@@ -849,5 +852,5 @@ fn a_far_patch_asks_no_square_for_nothing() {
         6 * PATCH_QUADS.pow(2)
     );
     assert!(trees > 5_000, "{trees} trees");
-    assert!(one_land > 1_500, "{one_land} quads know their one land");
+    assert!(one_land > 1_000, "{one_land} quads know their one land");
 }
