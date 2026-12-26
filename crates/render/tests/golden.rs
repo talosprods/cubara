@@ -9904,7 +9904,7 @@ fn six_trees() {
     let registry = real_registry();
     let id = |n: &str| registry.id_of(n).unwrap_or_else(|| panic!("no block {n}"));
     let mut world = old_land();
-    for (x, z) in (-80..=80).flat_map(|x| (-24..=72).map(move |z| (x, z))) {
+    for (x, z) in (-24..=90).flat_map(|x| (-90..=90).map(move |z| (x, z))) {
         world.set_block(x, LAWN - 1, z, id("cubara:soil"));
         world.set_block(x, LAWN, z, id("cubara:grass"));
     }
@@ -9924,10 +9924,10 @@ fn six_trees() {
     let room = |forms: &[cubara_voxel::Crown]| {
         2 * forms.iter().map(|c| c.reach()).max().expect("a form") + 4
     };
-    let mut x = -trees.iter().map(|(forms, _)| room(forms)).sum::<i32>() / 2;
+    let mut along = -trees.iter().map(|(forms, _)| room(forms)).sum::<i32>() / 2;
     for (forms, blocks) in &trees {
         let last = forms.len() - 1;
-        for (form, dx, z) in [(last, 2, 0), (last.saturating_sub(1) / 2, -4, 21)] {
+        for (form, aside, before) in [(last, 3, 0), (last.saturating_sub(1) / 2, -4, 16)] {
             let crown = &forms[form];
             for ([px, py, pz], part) in crown.parts(0, crown.trunk().1) {
                 let block = blocks[match part {
@@ -9935,11 +9935,12 @@ fn six_trees() {
                     cubara_voxel::TreePart::Bough => 1,
                     cubara_voxel::TreePart::Canopy => 2,
                 }];
-                let at = [x + room(forms) / 2 + dx + px, LAWN + 1 + py, z + pz];
+                let trunk = along + room(forms) / 2 + aside;
+                let at = [before + px, LAWN + 1 + py, trunk + pz];
                 world.set_block(at[0], at[1], at[2], block);
             }
         }
-        x += room(forms);
+        along += room(forms);
     }
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
@@ -9949,17 +9950,18 @@ fn six_trees() {
         &layer_of,
         ChunkCoord::new(0, 0, 0),
         3..=7,
-        &schedule_for_radius(5),
+        &schedule_for_radius(6),
         real_blocks_without_trees(),
     );
     let shot = Shot {
         width: 1280,
         height: 720,
         camera: Some((
-            glam::DVec3::new(0.0, f64::from(LAWN) + 9.0, 70.0),
-            glam::Vec3::new(0.0, 0.17, -1.0),
+            glam::DVec3::new(86.0, f64::from(LAWN) + 8.0, 4.0),
+            glam::Vec3::new(-1.0, 0.2, 0.0),
         )),
-        lighting: cubara_render::Sky::at(0.42),
+        // The sun of the morning, behind the eye.
+        lighting: cubara_render::Sky::at(0.38),
         ..Shot::default()
     };
     let _gpu = gpu_lifecycle::lock();

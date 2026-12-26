@@ -1520,6 +1520,8 @@ mod tests {
 
     #[test]
     fn every_block_that_can_break_names_its_tool() {
+        // The leaves and the sapling of any tree are for the hand.
+        let is_foliage = |name: &str| name.contains("_leaves") || name.ends_with("_sapling");
         // Over the shipped files: a new sand with no `tool` would be dug at hand
         // speed by a shovel, and nobody would know why. A block either names
         // the tool it is for or is on the short list for the hand.
@@ -1533,7 +1535,7 @@ mod tests {
             }
             checked += 1;
             assert!(
-                blocks.tool(id).is_some() || FOR_THE_HAND.contains(&name),
+                blocks.tool(id).is_some() || FOR_THE_HAND.contains(&name) || is_foliage(name),
                 "{name} can be broken but names no tool, and is not for the hand"
             );
         }
@@ -1620,7 +1622,7 @@ mod tests {
         let blocks = BlockRegistry::load(&root.join("assets/blocks")).expect("assets/blocks");
         for id in blocks.ids() {
             let name = blocks.name_of(id).unwrap();
-            let expected = if blocks.is_water(id) || name.starts_with("cubara:oak_leaves") {
+            let expected = if blocks.is_water(id) || name.contains("_leaves") {
                 LightPass::Dim
             } else if blocks.is_solid(id) {
                 LightPass::Opaque

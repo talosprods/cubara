@@ -4,21 +4,21 @@
 // longer than it grows. PROVISIONAL.
 Structure(
     name:     "cubara:birch",
-    trunk:    (block: "cubara:birch_log", height: (9, 20)),
+    trunk:    (block: "cubara:birch_log", height: (10, 20)),
     canopy:   (
         block: "cubara:birch_leaves",
         radius: 4,
         crowns: [
             (
-                share: 35, trunk: (9, 11), ragged: 500, grains: [17, 91, 204],
+                share: 35, trunk: (10, 12), ragged: 450, grains: [17, 91, 204],
                 bunches: [
-                    ((0, -4, 0), (5, 5, 5)),
-                    ((0, 2, 0), (4, 5, 4)),
-                    ((0, 8, 0), (1, 6, 1)),
-                    ((4, -7, 2), (1, 5, 1)),
-                    ((-4, -8, -2), (1, 6, 1)),
-                    ((-2, -7, 4), (1, 5, 1)),
-                    ((2, -6, -4), (1, 5, 1)),
+                    ((0, -5, 0), (5, 4, 5)),
+                    ((0, 1, 0), (4, 5, 4)),
+                    ((0, 7, 0), (1, 6, 1)),
+                    ((4, -8, 2), (1, 5, 1)),
+                    ((-4, -9, -2), (1, 6, 1)),
+                    ((-2, -8, 4), (1, 5, 1)),
+                    ((2, -7, -4), (1, 5, 1)),
                 ],
             ),
             (

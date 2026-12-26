@@ -347,8 +347,8 @@ the sticks and the wooden pick need no recipe of their own for each tree.
 | **Oak** | 9 to 23 | round and wide (below) | as today; (54, 102, 44) |
 | **Birch** | 14 to 26 | slim, with a tip, and twigs of leaves that hang two to six blocks down | white (224, 220, 210) with short dark dashes; light yellow green (126, 160, 70) |
 | **Spruce** | 13 to 35 | skirts of needles from low on, each wider than the one over it; a tip of single blocks | dark brown scales (78, 56, 42); blue green (40, 80, 66) |
-| **Acacia** | 11 to 18 | two or three flat plates, up to 19 wide, each on its own bough of a trunk that forks | grey brown with furrows (118, 104, 89), cut face orange; olive (124, 138, 58) |
-| **Jungle tree** | 18 to 36 | a wide roof on boughs over a long bare trunk on roots; strands of leaves hang from it | green brown with moss (112, 98, 66); deep full green (40, 122, 42) |
+| **Acacia** | 11 to 18 | two or three flat plates, up to 19 wide, each on its own bough of a trunk that forks | grey brown with furrows (118, 104, 89), cut face orange; olive (108, 134, 54) |
+| **Jungle tree** | 18 to 36 | a wide roof on boughs over a long bare trunk on roots; strands of leaves hang from it | green brown with moss (112, 98, 66); deep full green (44, 114, 42) |
 | **Giant** | 32 to 51, on **2 x 2** logs | clouds of leaves one over the other, the lower ones on boughs; wide roots | red brown with deep upright grooves (128, 73, 50); dark warm green (66, 100, 44) |
 
 - A tree is **data**, as the oak of a wood is: a few forms of crown, each some bunches of leaves on a trunk of its own height, each form in three outlines.
