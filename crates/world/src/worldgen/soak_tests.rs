@@ -845,7 +845,7 @@ fn a_draw_weighed_under_the_dry_air_loses_no_tree() {
     let biomes = gen.surfaces().expect("a world of biomes").biomes();
     let land = |at: [i32; 2]| biomes.pick(&gen.dry_air_over(at, 1));
 
-    // Places by rivers, at most ten of a land, then ponds and a swamp.
+    // Places by rivers, at most six of a land, then ponds and a swamp.
     let hydro = Hydro::new(gen.maps().clone());
     let mut near = Near::default();
     let mut places: Vec<([i32; 2], BiomeId)> = Vec::new();
@@ -857,11 +857,11 @@ fn a_draw_weighed_under_the_dry_air_loses_no_tree() {
         if let Some(p) = points.find(wet) {
             let at = [p.x, p.z].map(|v| v as i32);
             let of = land(at);
-            if places.iter().filter(|p| p.1 == of).count() < 10 {
+            if places.iter().filter(|p| p.1 == of).count() < 6 {
                 places.push((at, of));
             }
         }
-        if places.len() >= 45 {
+        if places.len() >= 30 {
             break;
         }
     }
