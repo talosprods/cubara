@@ -590,6 +590,7 @@ fn a_border_is_bent_and_clean() {
                     continue;
                 }
                 let (mut open, mut size, mut inside) = (vec![start], 0, true);
+                let mut beside = land[start];
                 while let Some(k) = open.pop() {
                     let [x, z] = [k as i32 % SIDE, k as i32 / SIDE];
                     size += 1;
@@ -600,14 +601,17 @@ fn a_border_is_bent_and_clean() {
                             continue;
                         }
                         let next = (z * SIDE + x) as usize;
-                        if land[next] == land[k] && !std::mem::replace(&mut seen[next], true) {
+                        if land[next] != land[k] {
+                            beside = land[next];
+                        } else if !std::mem::replace(&mut seen[next], true) {
                             open.push(next);
                         }
                     }
                 }
                 if inside {
                     let [i, j] = [start as i32 % SIDE, start as i32 / SIDE];
-                    loose.push((size, seed, x0 + i, z0 + j));
+                    let lands = [land[start], beside];
+                    loose.push((size, seed, x0 + i, z0 + j, lands));
                 }
             }
         }
@@ -711,7 +715,7 @@ fn a_wide_quad_is_the_land_under_it() {
             let patch = far::generate(&gen, key);
             let q = key.quad() as i32;
             let [ox, oz] = key.origin().map(|v| v as i32);
-            let (mut dry, mut foreign, mut most) = (0, 0, 0);
+            let (mut dry, mut foreign, mut most) = (0, Vec::new(), 0);
             let [mut bare, mut shown] = [0.0; 2];
             for k in 0..256 {
                 let [i, j] = [k % 16 * 2, k / 16 * 2];
@@ -746,7 +750,13 @@ fn a_wide_quad_is_the_land_under_it() {
                     }
                     let has = wear[usize::from(own.surface)];
                     dry += 1;
-                    foreign += i32::from(4 * has < 36 - rock);
+                    if 4 * has < 36 - rock {
+                        let worn = (0..)
+                            .zip(wear)
+                            .filter(|(_, n)| *n > 0)
+                            .collect::<Vec<(u8, i32)>>();
+                        foreign.push(([ox + i * q, oz + j * q], own.surface, worn));
+                    }
                     most += i32::from(Some(&has) == wear.iter().max());
                     named.insert(own.surface);
                 }
@@ -754,11 +764,12 @@ fn a_wide_quad_is_the_land_under_it() {
             let [bare, shown] = [bare, shown].map(|sum| sum / f64::from(dry.max(1)));
             eprintln!(
                 "quads of {q} at {name}: {dry} dry, {most} wear what most of their columns do, \
-                 {foreign} what under a quarter does; bare {shown:.3} for {bare:.3}"
+                 {} what under a quarter does; bare {shown:.3} for {bare:.3}",
+                foreign.len()
             );
             assert!(
-                foreign * 50 <= dry,
-                "quads of {q} at {name}: {foreign} of {dry}"
+                foreign.len() as i32 * 50 <= dry,
+                "quads of {q} at {name}: {foreign:?} of {dry}"
             );
             assert!(
                 most * 10 >= dry * 9,

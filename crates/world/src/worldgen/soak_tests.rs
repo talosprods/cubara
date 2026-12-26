@@ -12,6 +12,7 @@ use super::hydro::{segment_distance, Hydro, Near, PiecePoint};
 use super::map::lakes::SPRING_LEVEL;
 use super::map::node::wet_state;
 use super::places::is_desert_air;
+use super::wears::SOAKED_QUAD;
 use super::{places, ChunkCells, WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
 
 fn world(seed: u64) -> WorldGen {
@@ -142,9 +143,11 @@ fn the_strip_stops_where_the_land_rises() {
 fn a_dry_bed_wets_nothing() {
     let gen = world(crate::DEFAULT_SEED);
     let desert = named(&gen, "cubara:desert");
-    let mut asked = 0;
-    for reach in rivers_in_the_desert(&gen, wet_state::DRY, 30) {
-        for at @ [x, z] in round(reach.at, 24, 6) {
+    let (mut asked, mut beds) = (0, 0);
+    for reach in rivers_in_the_desert(&gen, wet_state::DRY, 40) {
+        let gen = gen.tiled(reach.at.map(|v| v - 26), reach.at.map(|v| v + 26));
+        let before = asked;
+        for at @ [x, z] in round(reach.at, 24, 4) {
             // (A pond with a spring, or a river that still runs, may lie near by.)
             let wetted = gen.with_soaks(x, z, |soaks| soaks.may_wet(x, z));
             let near = reach.nearest(wet_state::WET, at).0 < 260.0;
@@ -157,8 +160,13 @@ fn a_dry_bed_wets_nothing() {
                 assert_eq!(gen.biome_at(x, z), Some(desert), "at {at:?}, by a dry bed");
             }
         }
+        beds += u32::from(asked > before);
     }
-    assert!(asked > 300, "only {asked} columns by a dry bed");
+    println!("{asked} columns by {beds} dry beds");
+    assert!(
+        asked > 300 && beds >= 3,
+        "only {asked} columns by {beds} dry beds"
+    );
 }
 
 /// Whether a lake that holds water lies within reach of a column.
@@ -289,40 +297,103 @@ fn an_oasis_is_a_pond_with_green_round_it() {
     assert!(seen >= 3, "only {seen} oases");
 }
 
-/// **A swamp's pools** stand level and are closed all round: beside a pool's water lies ground
-/// at least as high or water that stands as high.
+/// **A swamp lies flat and wide** (§5): in each of three worlds one stands in the heart of one
+/// and sees nothing else for 100 blocks to every side, on ground that hardly rises or falls.
+/// Its water lies in single level sheets, closed all round: beside a pool's water lies ground
+/// at least as high or water that stands as high, and no other sheet lies a step higher or
+/// lower close by.
 #[test]
-fn a_swamps_pools_are_level_and_closed() {
+fn a_swamp_lies_flat_and_wide() {
+    const WIDE: i32 = 100;
+    for seed in [crate::DEFAULT_SEED, 1_000, 2_000] {
+        let gen = world(seed);
+        let swamp = named(&gen, "cubara:swamp");
+        let (at, far) = places::heart_of_a_swamp(&gen, WIDE).expect("a swamp");
+        let (from, to) = (at.map(|v| v - WIDE - 12), at.map(|v| v + WIDE + 12));
+        let tile = gen.tiled(from, to).remembering();
+        let heart = tile.ground_at(at[0], at[1]).surface;
+        let (mut all, mut land, mut level, mut pools) = (0, 0, 0, 0);
+        for at @ [x, z] in round(at, WIDE, 1) {
+            let own = tile.ground_at(x, z);
+            all += 1;
+            land += u32::from(tile.biome_at(x, z) == Some(swamp));
+            let off = (x - from[0] - WIDE - 12)
+                .abs()
+                .max((z - from[1] - WIDE - 12).abs());
+            level += u32::from((own.surface - heart).abs() <= 1 + off / 20);
+            if !own.pool {
+                continue;
+            }
+            pools += 1;
+            let top = own.water.expect("a pool holds water");
+            assert_eq!(top, own.surface + 1, "a pool is a block deep");
+            for [dx, dz] in GROUND_DIRECTIONS {
+                let n = tile.ground_at(x + dx, z + dz);
+                let held = n.surface >= top || n.pool && n.water == Some(top);
+                assert!(
+                    held,
+                    "the pool at {at:?} runs out to {dx}, {dz}: {own:?} by {n:?}"
+                );
+                let n = tile.ground_at(x + 12 * dx, z + 12 * dz);
+                let alike = !n.pool || n.water == Some(top);
+                assert!(alike, "two sheets close by at {at:?}: {own:?} and {n:?}");
+            }
+        }
+        println!(
+            "seed {seed}: {far} blocks of swamp round {at:?} at {heart}; of {all} columns {land} \
+             are of it, {level} about as high, {pools} pool"
+        );
+        assert!(far >= WIDE, "seed {seed}: {far} blocks wide at {at:?}");
+        assert!(land * 100 >= all * 95, "seed {seed}: {land} of {all}");
+        assert!(level * 100 >= all * 95, "seed {seed}: {level} of {all}");
+        assert!(
+            pools * 25 >= all && pools * 4 <= all,
+            "seed {seed}: {pools} of {all} are pools"
+        );
+    }
+}
+
+/// **A swamp keeps off the slopes** (§5): of the wettest land that its water reaches, what lies
+/// flat is swamp and what climbs is not, by the land's own height and no word of the rule's.
+#[test]
+fn a_swamp_keeps_off_the_slopes() {
     let gen = world(crate::DEFAULT_SEED);
     let swamp = named(&gen, "cubara:swamp");
-    let at = places::in_land(&gen, |biome| biome == swamp).expect("a swamp");
-    let tile = gen
-        .tiled(at.map(|v| v - 130), at.map(|v| v + 130))
-        .remembering();
-    let (mut pools, mut land) = (0, 0);
-    for [x, z] in round(at, 128, 1) {
-        let own = tile.ground_at(x, z);
-        land += u32::from(tile.biome_at(x, z) == Some(swamp));
-        if !own.pool {
-            continue;
-        }
-        pools += 1;
-        let top = own.water.expect("a pool holds water");
-        assert_eq!(top, own.surface + 1, "a pool is a block deep");
-        for [dx, dz] in GROUND_DIRECTIONS {
-            let n = tile.ground_at(x + dx, z + dz);
-            let held = n.surface >= top || n.pool && n.water == Some(top);
-            assert!(
-                held,
-                "the pool at {x}, {z} runs out to {dx}, {dz}: {own:?} by {n:?}"
-            );
+    let (mut flat, mut steep) = ([0; 2], [0; 2]);
+    let wettest = |c: &Climate| c.wet > 900 && (900..2200).contains(&c.t_sl);
+    for [x, z] in places::squares_with_a_climate(&gen, 80, wettest).take(60) {
+        let tile = gen.tiled([x, z], [x + 512, z + 512]);
+        for [x, z] in round([x + 256, z + 256], 224, 32) {
+            let own = tile.plane_height(x, z);
+            // (Over 48 blocks to a side: 2 of them are 4 in 100, 7 are 15.)
+            let climbs = GROUND_DIRECTIONS
+                .map(|[a, b]| (tile.plane_height(x + 48 * a, z + 48 * b) - own).abs())
+                .into_iter()
+                .fold(0, i32::max);
+            let near = tile
+                .wetted_by(x, z)
+                .is_some_and(|l| l.off < l.reach / 3.0 && l.up < 2.0);
+            if !near || own <= SEA_LEVEL || !wettest(&climate(&gen, [x, z])) {
+                continue;
+            }
+            let is_swamp = usize::from(tile.biome_at(x, z) == Some(swamp));
+            match climbs {
+                0..=2 => flat[is_swamp] += 1,
+                7.. => steep[is_swamp] += 1,
+                _ => {}
+            }
         }
     }
-    println!("{pools} columns of pool in {land} of swamp at {at:?}");
+    println!("flat land by the water: {flat:?} dry and swamp; steep: {steep:?}");
     assert!(
-        pools * 20 >= land && pools * 3 <= land,
-        "{pools} of {land} are pools"
+        flat[1] > 40 && steep[0] > 40,
+        "too little of either to tell"
     );
+    assert!(
+        flat[1] * 10 >= (flat[0] + flat[1]) * 9,
+        "{flat:?} on flat land"
+    );
+    assert!(steep[1] * 20 <= steep[0] + steep[1], "{steep:?} on slopes");
 }
 
 /// **What a column beside a river costs**, counted: of the hundreds of stretches a river lies
@@ -342,14 +413,17 @@ fn a_column_by_a_river_asks_few_waters() {
             }
             let each = asked as f64 / f64::from(side * side);
             println!("{side} wide at {x}, {z}: {each:.1} waters a column of {there}");
-            assert!(there >= 40, "{there} waters near a river");
-            assert!(each <= 16.0, "{each:.1} waters a column of {there}");
+            assert!(there >= 20, "{there} waters near a river");
+            assert!(
+                each * 3.0 <= there as f64,
+                "{each:.1} waters a column of {there}"
+            );
         }
     }
 }
 
-/// **One answer**: a column by the water wears the same whoever asks: alone, from a tile, from its
-/// chunk, wherever the tile begins.
+/// **One answer**: a column by the water wears the same whoever asks: alone, from a tile that
+/// remembers, from its chunk, and from a tile that cuts through the cells its air is kept by.
 #[test]
 fn wet_ground_is_the_same_from_every_question() {
     let gen = world(crate::DEFAULT_SEED);
@@ -365,16 +439,23 @@ fn wet_ground_is_the_same_from_every_question() {
         let alone = |x, z| (gen.ground_at(x, z), gen.surface_at(x, z));
         let chunk = ChunkCoord::from_block(x, gen.surface_height(x, z), z);
         let origin = [chunk.x * SIZE, chunk.y * SIZE, chunk.z * SIZE];
-        let wide = gen.tiled([x - 300, z - 200], [x + 200, z + 300]);
+        let wide = gen
+            .tiled([x - 300, z - 200], [x + 200, z + 300])
+            .remembering();
+        let cut = [origin[0] + 3, origin[2] + 5];
+        let small = gen.tiled(cut, cut.map(|v| v + 9));
         let cells = ChunkCells::over(&gen, origin).wears();
         for (k, wears) in (0..).zip(cells) {
             let (cx, cz) = (origin[0] + k % SIZE, origin[2] + k / SIZE);
             let want = alone(cx, cz);
-            assert_eq!(
-                (wide.ground_at(cx, cz), wide.surface_at(cx, cz)),
-                want,
-                "at {cx}, {cz}"
-            );
+            for _ in 0..2 {
+                let from_afar = (wide.ground_at(cx, cz), wide.surface_at(cx, cz));
+                assert_eq!(from_afar, want, "at {cx}, {cz}");
+            }
+            if (0..10).contains(&(cx - cut[0])) && (0..10).contains(&(cz - cut[1])) {
+                let cut_out = (small.ground_at(cx, cz), small.surface_at(cx, cz));
+                assert_eq!(cut_out, want, "at {cx}, {cz}, from a tile's edge");
+            }
             if (origin[1]..origin[1] + SIZE).contains(&want.0.surface) {
                 assert_eq!(wears, want.1, "the chunk's own at {cx}, {cz}");
                 kinds.insert(want.1);
@@ -390,7 +471,8 @@ fn wet_ground_is_the_same_from_every_question() {
 
 /// **Walking up to it, wet ground stays where it was** (§10): over deserts with a river and
 /// round a swamp the wide far quads, whose own land has no river in it, stand in the land
-/// that the ground at their middle turns out to be in.
+/// that the ground at their middle turns out to be in; and those too wide to show it
+/// ([`SOAKED_QUAD`]) show none of it.
 #[test]
 fn far_quads_show_wet_ground_where_it_is() {
     let gen = world(crate::DEFAULT_SEED);
@@ -431,13 +513,17 @@ fn far_quads_show_wet_ground_where_it_is() {
         }
         for (what, [all, same, wet, shown]) in ["deserts", "a swamp"].iter().zip(counts) {
             println!("{w} wide, {what}: {same} of {all} the same, {shown} of {wet} wet ones shown");
+            if w > SOAKED_QUAD {
+                assert_eq!(shown, 0, "{w} wide, {what}");
+                continue;
+            }
             assert!(
                 same * 100 >= all * 85,
                 "{w} wide, {what}: {same} of {all} are right"
             );
-            // (A strip too narrow for a chain of quads is left out whole: at 128 nearly all.)
+            // (A strip too narrow for a chain of quads is left out whole.)
             assert!(
-                w > 64 || shown * 100 >= wet * 60,
+                shown * 100 >= wet * 60,
                 "{w} wide, {what}: {shown} of {wet} wet ones"
             );
         }

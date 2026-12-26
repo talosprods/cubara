@@ -228,10 +228,18 @@ impl Mouth {
 /// cut is found by bisection, far closer than this).
 const ON_THE_SHORE: f64 = 0.05;
 
+/// How many segments of a line of map level 3 make one [`Stretch`]: such a line has a point
+/// every block, and wet ground is some hundred blocks wide. Eight blocks of it bend by less
+/// than half a block. (Chosen.)
+const STRETCH: usize = 8;
+
 /// The segments of the river lines near an area, in the fixed order of the query.
 #[derive(Clone, Debug, Default)]
 pub struct Reach {
     segs: Vec<Seg>,
+    /// Its lines: where each ends among the segments, and how many of those make one
+    /// [`Stretch`].
+    lines: Vec<(usize, usize)>,
     /// The lakes the query found (`Near::lakes`): each pulls the columns within
     /// [`LAKE_REACH`] of its radii and [`LAKE_PAD`] more, and no others.
     lakes: Vec<Lake>,
@@ -249,9 +257,12 @@ impl Reach {
         self.pools.clear();
         self.pools.extend_from_slice(near.pools());
         self.segs.clear();
+        self.lines.clear();
         self.mouths.clear();
-        for (_, pts) in near.pieces() {
+        for (piece, pts) in near.pieces() {
             self.add(pts);
+            let each = if piece.level == 3 { STRETCH } else { 1 };
+            self.lines.push((self.segs.len(), each));
         }
     }
 
@@ -306,17 +317,30 @@ impl Reach {
         self.segs.is_empty() && self.lakes.is_empty() && self.pools.is_empty()
     }
 
-    /// The stretches of river that hold water: what wets their banks ([`Soaks`]).
+    /// The stretches of river that hold water: what wets their banks ([`Soaks`]). A line's
+    /// segments go together from its own beginning on ([`STRETCH`]), so a stretch is the same
+    /// whatever area was asked for.
     pub(super) fn stretches(&self) -> impl Iterator<Item = Stretch> + '_ {
-        self.segs.iter().filter(|s| s.wet).map(|s| Stretch {
-            at: [s.x, s.z],
-            way: [s.dx, s.dz],
-            len: s.len,
-            level: s.h,
-            fall: s.g,
-            half: s.hw,
-            slow: s.e0,
-        })
+        let from = std::iter::once(0).chain(self.lines.iter().map(|line| line.0));
+        (from.zip(&self.lines))
+            .flat_map(|(from, &(to, each))| self.segs[from..to].chunks(each))
+            .flat_map(|run| run.chunk_by(|a, b| a.wet == b.wet))
+            .filter(|run| run[0].wet)
+            .map(|run| {
+                let (first, last) = (&run[0], &run[run.len() - 1]);
+                let end = [last.x + last.len * last.dx, last.z + last.len * last.dz];
+                let [dx, dz] = [end[0] - first.x, end[1] - first.z];
+                let len = (dx * dx + dz * dz).sqrt().max(1e-6);
+                Stretch {
+                    at: [first.x, first.z],
+                    way: [dx / len, dz / len],
+                    len,
+                    level: first.h,
+                    fall: (first.h - last.h + last.g * last.len) / len,
+                    half: run.iter().map(|s| s.hw).fold(0.0, f64::max),
+                    slow: first.e0,
+                }
+            })
     }
 
     pub(super) fn lakes(&self) -> &[Lake] {
@@ -2080,6 +2104,7 @@ mod tests {
             .collect();
         Reach {
             segs,
+            lines: Vec::new(),
             lakes: Vec::new(),
             pools: Vec::new(),
             mouths: Vec::new(),
@@ -2372,6 +2397,7 @@ mod tests {
     fn a_lake(dry: bool) -> Reach {
         Reach {
             segs: Vec::new(),
+            lines: Vec::new(),
             pools: Vec::new(),
             mouths: Vec::new(),
             lakes: vec![Lake {

@@ -1,12 +1,13 @@
-// Wetter than any air: only water beside the ground brings a column here
-// (docs/BIOMES.md §5, step 6). Half its top is mud, in patches. The oak stands in for
-// oak 3 and birch 2 (step 5).
+// Wetter than any air: only water beside the ground brings a column here, and only
+// where the land lies flat (docs/BIOMES.md §5, step 6). Half its top is mud, in
+// patches; in the heart of those a third holds shallow water. The oak stands in for oak 3
+// and birch 2 (step 5).
 Biome(
     name:   "cubara:swamp",
     at:     Climate(t: 1600, wet: 1500),
     ground: (top: "cubara:grass", sub: "cubara:mud", sub_depth: 3),
     patch:  Some((block: "cubara:mud", share: 500)),
-    pools:  200,
+    pools:  330,
     bed:    "cubara:mud",
     trees:  (share: 180, mix: [("cubara:oak", 1)]),
 )

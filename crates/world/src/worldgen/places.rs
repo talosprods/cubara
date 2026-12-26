@@ -1084,8 +1084,8 @@ pub fn desert_river(gen: &WorldGen) -> Option<Eye> {
         .map(|(_, eye)| eye)
 }
 
-/// **An oasis**: a pond in a ring of green in the sand, from a dune by it (a walker's eye)
-/// and from the air. Of the first found the best view.
+/// **An oasis**: a pond in a ring of green in the sand, from the top of a dune by it (a
+/// walker's eye) and from the air. Of the first found the best view.
 pub fn oasis(gen: &WorldGen) -> Option<[Eye; 2]> {
     let desert = gen.surfaces()?.named("cubara:desert")?;
     let hydro = Hydro::new(gen.maps().clone());
@@ -1096,54 +1096,119 @@ pub fn oasis(gen: &WorldGen) -> Option<[Eye; 2]> {
         let ponds = near.lakes().iter().filter(|l| !l.dry);
         (ponds.map(|l| [l.x as i32, l.z as i32])).find(|&at| land_round(gen, at, 400, desert))
     };
-    let view = |at: [i32; 2], offs: &[i32], above: f64, [water, green]: [f64; 2]| {
-        let round = offs.iter().copied().max().unwrap_or(0);
-        let eyes = |tile: &WorldGen| eyes_round(tile, at, offs, above, &[at]);
-        best_view(gen, at, [round, 400], eyes, |seen| {
-            enough(seen.water, water)
-                * enough(seen.but(desert), green)
-                * enough(seen.of(desert), 0.3)
+    // The highest sand in each way, near enough to see the water and far enough to see all of
+    // the green.
+    let from_a_dune = |at: [i32; 2]| {
+        let to = [at[0], gen.surface_height(at[0], at[1]), at[1]].map(f64::from);
+        let eyes = |tile: &WorldGen| {
+            let tops = HEADINGS.iter().filter_map(|&(a, b)| {
+                (100..=240)
+                    .step_by(20)
+                    .map(|off| (at[0] + a * off / 10, at[1] + b * off / 10))
+                    .filter(|&(x, z)| tile.biome_at(x, z) == Some(desert))
+                    .max_by_key(|&(x, z)| tile.surface_height(x, z))
+            });
+            (tops.map(|top| Eye::over(tile, top, 1.62, to))).collect()
+        };
+        best_view(gen, at, [240, 400], eyes, |seen| {
+            enough(seen.water, 0.03) * enough(seen.but(desert), 0.1) * enough(seen.of(desert), 0.3)
         })
     };
-    squares_with_a_climate(gen, 80, is_desert_air)
+    let (at, dune) = squares_with_a_climate(gen, 80, is_desert_air)
         .filter_map(pond_in)
-        .take(5)
-        .filter_map(|at| Some((at, view(at, &[110, 150, 200], 1.62, [0.02, 0.08])?)))
-        .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
-        .and_then(|(at, dune)| Some([dune.1, view(at, &[130, 180], 90.0, [0.05, 0.2])?.1]))
+        .take(8)
+        .filter_map(|at| Some((at, from_a_dune(at)?)))
+        .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))?;
+    let eyes = |tile: &WorldGen| eyes_round(tile, at, &[130, 180], 90.0, &[at]);
+    let above = best_view(gen, at, [180, 400], eyes, |seen| {
+        enough(seen.water, 0.05) * enough(seen.but(desert), 0.2) * enough(seen.of(desert), 0.3)
+    })?;
+    Some([dune.1, above.1])
 }
 
-/// **A swamp**, from a walker's eye in the middle of it and from a hill beside it: of the
-/// first wet lowlands round the origin the one that is the most of a swamp.
-pub fn swamp(gen: &WorldGen) -> Option<[Eye; 2]> {
+/// **The heart of a swamp**: the place from which one can walk the farthest to every side and
+/// stand in it still, and how far that is, blocks. Of the first lowlands round the origin that
+/// lie flat in wet air: the first that is `wanted` wide, or else the widest of twelve.
+pub fn heart_of_a_swamp(gen: &WorldGen, wanted: i32) -> Option<([i32; 2], i32)> {
+    const STEP: i32 = 16;
+    const ACROSS: usize = 2048 / STEP as usize;
     let swamp = gen.surfaces()?.named("cubara:swamp")?;
     let is_wet = |c: &Climate| c.wet > 850 && (400..2200).contains(&c.t_sl);
-    let grid = |[x, z]: [i32; 2], step: i32| {
-        (-8..=8).flat_map(move |i| (-8..=8).map(move |j| [x + i * step, z + j * step]))
+    // Whether a third of a square lies flat: first by the land of map level 2, whose points lie
+    // 256 blocks apart (it costs next to nothing, and most squares are out by it).
+    let lies_flat = |&[x, z]: &[i32; 2]| {
+        let at = |k: i32| [x + 128 + k % 8 * 256, z + 128 + k / 8 * 256];
+        let wide = gen.maps().view(2, [x, z], [x + 2100, z + 2100]);
+        let hardly_climbs = |&[x, z]: &[i32; 2]| {
+            let own = wide.ground_lod(x, z);
+            let ways = [[128, 0], [0, 128]].map(|[a, b]| wide.ground_lod(x + a, z + b) - own);
+            own > 0 && ways.iter().all(|up| up.abs() < 128 * 256 / 20)
+        };
+        let flat = |&[x, z]: &[i32; 2]| gen.lies_flat(x, z);
+        (0..64).map(at).filter(hardly_climbs).count() >= 21
+            && (0..64).map(at).filter(flat).count() >= 21
     };
-    let share = |tile: &WorldGen, at: [i32; 2], step: i32| {
-        let of_it = |&[x, z]: &[i32; 2]| tile.biome_at(x, z) == Some(swamp);
-        grid(at, step).filter(of_it).count()
-    };
-    let at = squares_with_a_climate(gen, 80, is_wet)
-        .take(24)
-        .filter_map(|[x, z]| {
-            let tile = gen.tiled([x - 200, z - 200], [x + 2248, z + 2248]);
-            grid([x + 1024, z + 1024], 128)
-                .map(|at| (share(&tile, at, 24), at))
-                .max_by_key(|(share, _)| *share)
-        })
-        .max_by_key(|(share, _)| *share)?
-        .1;
+    let mut widest: Option<([i32; 2], i32)> = None;
+    let squares = squares_with_a_climate(gen, 80, is_wet).filter(lies_flat);
+    for [x, z] in squares.take(12) {
+        let tile = gen.tiled([x, z], [x + 2047, z + 2047]);
+        let at = |k: usize| {
+            [
+                x + (k % ACROSS) as i32 * STEP,
+                z + (k / ACROSS) as i32 * STEP,
+            ]
+        };
+        // The steps of swamp round a point: one more than its neighbours have, from the first
+        // corner on and then from the last. (Outside the square is no swamp.)
+        let mut steps: Vec<i32> = (0..ACROSS * ACROSS)
+            .map(at)
+            .map(|[x, z]| i32::from(tile.biome_at(x, z) == Some(swamp)))
+            .collect();
+        let all: Vec<usize> = (0..steps.len()).collect();
+        for (order, way) in [(all.clone(), -1), (all.into_iter().rev().collect(), 1)] {
+            for k in order {
+                let [i, j] = [k % ACROSS, k / ACROSS].map(|v| v as i32);
+                let beside = [[way, 0], [-1, way], [0, way], [1, way]].map(|[a, b]| [i + a, j + b]);
+                let inside =
+                    |[i, j]: [i32; 2]| [i, j].iter().all(|v| (0..ACROSS as i32).contains(v));
+                let least = (beside.into_iter())
+                    .map(|at| {
+                        if inside(at) {
+                            steps[at[1] as usize * ACROSS + at[0] as usize]
+                        } else {
+                            0
+                        }
+                    })
+                    .fold(i32::MAX, i32::min);
+                let own = if way < 0 { i32::MAX } else { steps[k] };
+                steps[k] = steps[k].signum() * own.min(least + 1);
+            }
+        }
+        let (k, most) = (0..).zip(&steps).max_by_key(|(_, n)| **n)?;
+        let far = (most - 1).max(0) * STEP;
+        if *most > 0 && widest.is_none_or(|(_, w)| far > w) {
+            widest = Some((at(k), far));
+        }
+        if far >= wanted {
+            break;
+        }
+    }
+    widest
+}
+
+/// **A swamp**, from a walker's eye in the heart of it and from over the trees beside it.
+pub fn swamp(gen: &WorldGen) -> Option<[Eye; 2]> {
+    let swamp = gen.surfaces()?.named("cubara:swamp")?;
+    let (at, _) = heart_of_a_swamp(gen, 120)?;
     let own = |seen: &Seen| (seen.of(swamp) + seen.water) / (seen.but(swamp) + 0.02);
     let inside = best_view(
         gen,
         at,
-        [100, 260],
+        [60, 260],
         |tile| {
-            let stands = grid(at, 12).filter(|&[x, z]| {
-                tile.column(x, z).water_top.is_none() && tile.biome_at(x, z) == Some(swamp)
-            });
+            let line = |v: i32| (-3..=3).map(move |k| v + k * 20);
+            let stands = line(at[0]).flat_map(|x| line(at[1]).map(move |z| [x, z]));
+            let stands = stands.filter(|&[x, z]| tile.column(x, z).water_top.is_none());
             let ways = [(9, 4), (4, -9), (-9, -4), (-4, 9)];
             (stands.flat_map(|[x, z]| ways.map(|(a, b)| ([x, z], [x + a * 4, z + b * 4]))))
                 .map(|([x, z], [tx, tz])| {
@@ -1157,8 +1222,8 @@ pub fn swamp(gen: &WorldGen) -> Option<[Eye; 2]> {
     let above = best_view(
         gen,
         at,
-        [300, 500],
-        |tile| eyes_round(tile, at, &[200, 300], 35.0, &[at]),
+        [250, 500],
+        |tile| eyes_round(tile, at, &[180, 250], 35.0, &[at]),
         |seen| enough(seen.of(swamp), 0.4) * enough(seen.water, 0.06),
     )?;
     Some([inside.1, above.1])
