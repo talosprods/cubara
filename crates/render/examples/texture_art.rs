@@ -891,14 +891,14 @@ const GRASS: Floor = Floor {
     ..STRAW
 };
 
-/// The savanna's grass: a pale golden straw, bright and warm.
+/// The savanna's grass: a warm gold, well away from the desert's pale sand.
 const SAVANNA: Floor = Floor {
-    ground: [[208, 171, 107], [196, 161, 101]],
+    ground: [[192, 155, 74], [183, 146, 69]],
     tones: &[
-        [228, 188, 118],
-        [216, 178, 111],
-        [176, 144, 90],
-        [186, 153, 96],
+        [209, 174, 92],
+        [203, 166, 84],
+        [169, 133, 62],
+        [177, 140, 66],
     ],
     strokes: 44,
     lengths: &[2, 3, 3],
@@ -1050,31 +1050,29 @@ fn mottled(under: &[Rgba], over: &[Rgba]) -> Vec<Rgba> {
 
 /// The meadow above the trees: short, fresh mountain grass.
 const ALPINE: Floor = Floor {
-    ground: [[130, 159, 60], [122, 149, 56]],
-    tones: &[
-        [142, 174, 66],
-        [135, 165, 62],
-        [110, 134, 50],
-        [116, 142, 53],
-    ],
+    ground: [[111, 157, 82], [104, 148, 77]],
+    tones: &[[121, 172, 90], [116, 163, 85], [94, 132, 69], [99, 140, 73]],
     strokes: 48,
     lengths: &[1, 2, 2],
     seed: 0xC3,
     ..STRAW
 };
-/// The meadow's flowers, a texel each: a daisy and a smaller one, a bud and a yellow one,
-/// in two loose clusters and no row or column of their own. Few: a drift repeats the tile,
-/// and many stood in a grid of dots.
+/// The meadow's flowers, two texels by two, so that one is still seen ten blocks off: two
+/// daisies with a yellow corner and a yellow flower, in no row or column of one another's.
+/// Few: a drift repeats the tile, and many stood in a grid of dots.
 const FLOWERS: &[(usize, usize, [u8; 3])] = &[
-    (4, 3, [232, 234, 222]),
-    (3, 4, [232, 234, 222]),
-    (4, 4, [232, 204, 66]),
-    (5, 4, [208, 214, 196]),
-    (6, 7, [208, 214, 196]),
-    (12, 10, [232, 234, 222]),
-    (11, 11, [208, 214, 196]),
-    (12, 11, [232, 204, 66]),
-    (10, 3, [206, 172, 52]),
+    (3, 3, [240, 242, 230]),
+    (4, 3, [240, 242, 230]),
+    (3, 4, [240, 242, 230]),
+    (4, 4, [236, 206, 64]),
+    (11, 9, [236, 206, 64]),
+    (12, 9, [216, 182, 50]),
+    (11, 10, [216, 182, 50]),
+    (12, 10, [236, 206, 64]),
+    (7, 13, [240, 242, 230]),
+    (8, 13, [236, 206, 64]),
+    (7, 14, [216, 222, 208]),
+    (8, 14, [240, 242, 230]),
 ];
 
 /// `floor` with [`FLOWERS`] in it.
@@ -1088,8 +1086,8 @@ fn flowering(mut floor: Vec<Rgba>) -> Vec<Rgba> {
 /// The floor of a needle wood: short needles across each other in dark brown and a darker
 /// one, and a green one here and there.
 const NEEDLES: Floor = Floor {
-    ground: [[102, 75, 52], [91, 67, 46]],
-    tones: &[[118, 88, 61], [112, 83, 57], [80, 59, 41], [85, 63, 44]],
+    ground: [[75, 63, 45], [66, 55, 40]],
+    tones: &[[90, 77, 54], [85, 72, 50], [55, 46, 35], [60, 50, 37]],
     strokes: 44,
     lengths: &[2, 3],
     ways: CROSSED,
@@ -1097,7 +1095,11 @@ const NEEDLES: Floor = Floor {
     grain: 0.07,
     seed: 0xE3,
 };
-const GREEN_NEEDLES: &[Fleck] = &[Fleck(4, [1, 1], [94, 90, 52], NEEDLES.seed ^ 0x55)];
+const GREEN_NEEDLES: &[Fleck] = &[
+    Fleck(7, [2, 1], [84, 112, 50], NEEDLES.seed ^ 0x55),
+    Fleck(4, [1, 2], [76, 101, 46], NEEDLES.seed ^ 0x56),
+    Fleck(5, [2, 1], [128, 94, 60], NEEDLES.seed ^ 0x57),
+];
 
 /// What lies strewn over a floor: how many, how wide and high, their tone, and the seed of
 /// their places.
