@@ -7,7 +7,7 @@ use crate::World;
 use cubara_voxel::{BiomeRegistry, BlockRegistry, ChunkCoord};
 
 /// The giant forest the game ships, with its crowns.
-fn forest() -> Wood {
+pub(super) fn forest() -> Wood {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let registry = BlockRegistry::load(&assets.join("blocks")).expect("assets/blocks");
     let structures =

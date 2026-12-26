@@ -25,6 +25,7 @@ use crate::worldgen::map::hashing::{hash, ASKED};
 use crate::worldgen::map::maps::{Maps, VALLEY_SQUARE};
 use crate::worldgen::river_ground::Rivers;
 use crate::worldgen::sinkholes::Sinkhole;
+use crate::worldgen::wood_tests::forest;
 use crate::worldgen::{maps_seed, Cover, Ground, Level0, WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
 use crate::DEFAULT_SEED;
 
@@ -492,6 +493,7 @@ fn a_narrow_canyon_with_a_river_from_wall_to_wall() {
             it_costs_one_read_a_column_and_no_noise,
             the_valleys_level_is_its_rivers,
             the_way_in_goes_by_small_steps,
+            a_wood_keeps_to_the_green,
         ],
     );
 }
@@ -520,6 +522,7 @@ fn a_wide_canyon_with_a_river_from_wall_to_wall() {
             it_costs_one_read_a_column_and_no_noise,
             the_valleys_level_is_its_rivers,
             the_way_in_goes_by_small_steps,
+            a_wood_keeps_to_the_green,
         ],
     );
 }
@@ -541,7 +544,7 @@ fn a_canyon_of_the_game_with_islands_in_its_river() {
     );
 }
 
-const GREEN: [Check; 12] = checks![
+const GREEN: [Check; 13] = checks![
     it_is_the_same_from_every_question,
     the_walls_and_the_land_are_as_they_were,
     it_does_not_wear_the_plains_grass,
@@ -554,6 +557,7 @@ const GREEN: [Check; 12] = checks![
     it_costs_one_read_a_column_and_no_noise,
     the_valleys_level_is_its_rivers,
     the_way_in_goes_by_small_steps,
+    a_wood_keeps_to_the_green,
 ];
 
 #[test]
@@ -567,7 +571,7 @@ fn a_wide_canyon_with_a_green_floor() {
 }
 
 /// What is asked of a dry one.
-const DRY: [Check; 11] = checks![
+const DRY: [Check; 12] = checks![
     it_is_the_same_from_every_question,
     the_walls_and_the_land_are_as_they_were,
     it_does_not_wear_the_plains_grass,
@@ -579,6 +583,7 @@ const DRY: [Check; 11] = checks![
     it_costs_one_read_a_column_and_no_noise,
     the_valleys_level_is_its_rivers,
     the_way_in_goes_by_small_steps,
+    a_wood_keeps_to_the_green,
 ];
 
 #[test]
@@ -1387,6 +1392,86 @@ fn a_tree_asks_for_a_floor_only_where_a_canyon_is(c: &Floored) {
         }) += 1;
     }
     assert!(without > 2_000 && on_a_floor > 20, "{without} {on_a_floor}");
+}
+
+/// **A wood stands in a canyon on the green of its floor** (`docs/BIOMES.md` §8.1), and on
+/// the land's own ground beside it: on no rock and no ledge of a wall, on nothing that lies
+/// loose at its foot, in no water and nowhere that the ground steps two blocks. From afar a
+/// wide cell with none of that green in it does not stand up as a wood either.
+fn a_wood_keeps_to_the_green(c: &Floored) {
+    const WIDE: i32 = 32;
+    let gen = c.gen.clone().with_wood(forest());
+    let green = |own: &crate::Column| {
+        matches!(own.cover, Cover::Land | Cover::Lush) && own.water_top.is_none()
+    };
+    // Per cover the trees drawn there, and those of them that stand; and of the drawn ones
+    // on green ground those that are level there, and those that are not.
+    let mut trees: BTreeMap<Cover, [usize; 2]> = BTreeMap::new();
+    let (mut level, mut steep, mut others) = (0, 0, 0);
+    for (at, half) in c.places(900.0) {
+        let r = half + 60.0;
+        let [lo, hi] = [-r, r].map(|d| at.map(|v| ((v + d).floor() as i32).div_euclid(WIDE)));
+        let tile = gen.tiled(lo.map(|v| v * WIDE - 2), hi.map(|v| v * WIDE + WIDE + 1));
+        let tile = tile.remembering();
+        for [i, j] in (lo[1]..=hi[1]).flat_map(|j| (lo[0]..=hi[0]).map(move |i| [i, j])) {
+            for square in (0..16).map(|k| [i * 4 + k % 4, j * 4 + k / 4]) {
+                let Some(tree) = tile.drawn_in(square) else {
+                    continue;
+                };
+                let own = tile.column(tree.x, tree.z);
+                let stands = tile.tree_in_square(square).is_some();
+                let steps = GROUND_DIRECTIONS.iter().any(|[dx, dz]| {
+                    let beside = tile.surface_height(tree.x + dx, tree.z + dz);
+                    (beside - own.surface).abs() >= 2
+                });
+                let of = trees.entry(own.cover).or_default();
+                of[0] += 1;
+                of[1] += usize::from(stands);
+                if green(&own) {
+                    *(if steps { &mut steep } else { &mut level }) += 1;
+                }
+                assert!(
+                    !stands || green(&own) && !steps,
+                    "{}: a tree at {} {}, on {own:?}",
+                    c.what,
+                    tree.x,
+                    tree.z
+                );
+            }
+            let [x0, z0] = [i, j].map(|v| v * WIDE);
+            let mut columns = WorldGen::sample_columns(x0, z0, WIDE, 4);
+            if !columns.any(|(x, z)| green(&tile.column(x, z))) {
+                others += 1;
+                let (_, _, stand) = tile.cell_sampled(x0, z0, WIDE, 4);
+                assert_eq!(stand, None, "{}: a wood at {x0} {z0}", c.what);
+            }
+        }
+    }
+    eprintln!(
+        "{}: trees drawn and standing {trees:?}; on green {level} level, {steep} not; \
+         {others} wide cells without any",
+        c.what
+    );
+    let of = |cover: Cover| trees.get(&cover).copied().unwrap_or_default();
+    let stand: usize = trees.values().map(|n| n[1]).sum();
+    // (A cave under the ground takes a few.)
+    assert!(stand * 10 >= level * 9, "{}: {stand} of {level}", c.what);
+    let loose: usize = trees
+        .iter()
+        .filter(|(k, _)| k.loose().is_some())
+        .map(|(_, n)| n[0])
+        .sum();
+    let seen = [
+        of(Cover::Bench)[0],
+        of(Cover::Bare)[0],
+        loose,
+        steep,
+        others,
+    ];
+    assert!(seen.iter().all(|&n| n > 0), "{}: {seen:?}", c.what);
+    if c.bottom == FloorKind::Green {
+        assert!(of(Cover::Lush)[1] > 0, "{}: {trees:?}", c.what);
+    }
 }
 
 /// Of the cells two and four blocks wide round `runs`, columns where a river of the land runs
