@@ -253,7 +253,7 @@ one, the steppe #365 names.
 Biome(
     name:   "cubara:savanna",
     at:     Climate(t: 2600, wet: 420),          // or AboveTheTrees, or TooColdForTrees (§6.2)
-    ground: (top: "cubara:dry_grass", sub: "cubara:soil", sub_depth: 3),
+    ground: (top: "cubara:savanna_grass", sub: "cubara:soil", sub_depth: 3),
     patch:  None,                                // or Some((block: "cubara:mud", share: 500))
     bed:    "cubara:sand",                       // the ground under water
     trees:  (share: 30, mix: [("cubara:acacia", 1)]),   // of 1,000 squares of 8 x 8 (§8.1)
@@ -262,16 +262,16 @@ Biome(
 
 | Biome | Point: °C, wetness | Top | Under it | Bed | Squares with a tree | Trees, by weight |
 |---|---|---|---|---|--:|---|
-| Tundra | too cold for trees | dry grass, a quarter gravel | soil 2 | gravel | 0 | |
+| Tundra | too cold for trees | **lichen**, a quarter gravel | soil 2 | gravel | 0 | |
 | Taiga | 0, 550 | **podzol** | soil 3 | gravel | 600 | spruce 9, birch 1 |
-| Giant forest | 13, 700 | grass | soil 4 | gravel | 650 | oak 5, giant 3, birch 2 |
+| Giant forest | 13, 700 | **moss** with fallen leaves | soil 4 | gravel | 650 | oak 5, giant 3, birch 2 |
 | Grassland | 12, 380 | grass | soil 4 | gravel | 12 | oak 3, birch 1 |
 | Steppe | 7, 130 | **dry grass** | soil 2 | gravel | 0 | |
-| Savanna | 26, 420 | dry grass, green in the wet half of the year (`SEASONS.md` §5.3) | soil 3 | sand | 30 | acacia |
+| Savanna | 26, 420 | **golden grass**, green in the wet half of the year (`SEASONS.md` §5.3) | soil 3 | sand | 30 | acacia |
 | Desert | 22, 60 | **sand** | sand 4 | sand | 0 | |
-| Rainforest | 26, 850 | grass | soil 5 | gravel | 750 | jungle tree 4, giant 1 |
+| Rainforest | 26, 850 | **full green grass** | soil 5 | gravel | 750 | jungle tree 4, giant 1 |
 | Swamp | 16, 1,500 | grass, half **mud** | mud 3 | mud | 180 | oak 3, birch 2 |
-| Alpine meadow | above the trees | grass | soil 1 | gravel | 0 | |
+| Alpine meadow | above the trees | **pale grass** with tiny flowers | soil 1 | gravel | 0 | |
 
 All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `stone_at`, that comes with the canyons (#348), and the ores (#570).
 `patch` has no noise of its own: it stands where the smaller octaves of the temperature's bend (§6.3: 256, 64 and 24 blocks, weighing 3, 3 and 1) are over the value
@@ -318,18 +318,30 @@ impl WorldGen {
   `top_block`, `top_cover` and `ground_faces` get a `SurfaceId` where they have a `GroundLayer`. The rule which column a wide cell shows stays: `top_pick`.
 - `World::over_test_land` keeps its one surface and its one oak, so the pictures that guard the drawing do not move (§13).
 
-### 7.4 The five blocks
+### 7.4 The ten blocks
 
 16 x 16, drawn by `crates/render/examples/texture_art.rs` like the others. Colours are the mean, 0 to 255; today's grass is (74, 145, 96),
 soil (104, 68, 44), stone (126, 129, 136) [M].
+
+**Every land has a ground of its own**, so that the ten are told apart at one glance, from a hill as from five kilometres: a wood's trees are not needed for it. The
+grassland keeps today's grass; the swamp shares it, and is known by its mud. Nothing in a picture stands out so much that it lies in rows, one a block, in a field of it.
 
 | Block | Looks like | Digs like | Gives |
 |---|---|---|---|
 | `sand` | (219, 202, 148). Quiet: three or four faint wavy lines a shade darker, a few light grains. The same on all sides | soil: 45 ticks, by hand | itself |
 | `gravel` | (134, 126, 116). Pebbles of 3 to 5 pixels in warm grey, light grey and two or three brown ones, dark gaps. Finer and warmer than cobble | 54 ticks, by hand | itself |
-| `dry_grass` | (186, 163, 88). Straw: short upright strokes, light and dark yellow. Sides: soil with a ragged straw fringe of 4 pixels, like the grass | as grass | soil, as grass does |
+| `dry_grass` | the steppe. (186, 163, 88). Straw: short upright strokes, light and dark yellow | as grass | soil, as grass does |
+| `savanna_grass` | (202, 145, 68). The same strokes in a warm gold, clearly redder than straw | as grass | soil |
+| `jungle_grass` | the rainforest. (74, 142, 35). The fullest and warmest green, longer blades | as grass | soil |
+| `forest_moss` | the giant forest. (94, 111, 49). Deep moss, short strokes every way, with fallen leaves in brown and ochre | as grass | soil |
+| `tundra_lichen` | (135, 135, 105). A grey olive with small rusty flecks | as grass | soil |
+| `alpine_grass` | (141, 174, 136). Pale and cool, with tiny flowers in white and yellow, hardly lighter than the grass | as grass | soil |
 | `mud` | (74, 62, 53). Smooth and dark, greyer than soil, with flat short streaks where water stands, lighter and cooler. Not two or three large spots: in a field those were dots in rows | soil | itself |
 | `podzol` | (120, 80, 40). A floor of needles: short crossing strokes in orange brown and dark brown, a rare green one. Lighter and warmer than was meant at first (104, 78, 38), which from a hill was soil. Sides: soil with a thin fringe of it | soil | soil |
+
+**The turf hangs deep over its side**: 8 to 12 pixels of the top's colour, 8 to 13 of the rainforest's, over the soil. From below one sees more side than top, and with 4
+pixels a hill of straw was brown, (131, 103, 59); now its side is (158, 134, 74) in the mean [M]. The far terrain's side colour is that mean, so it follows. Podzol keeps a
+thin fringe, for needles are no turf, and today's grass its own side until step 8 moves the pictures it is in.
 
 **Mud is not the cracked mud of a canyon's floor** (#630): that is the bed of a pool that has dried, red brown (150, 98, 72) and full of cracks; a swamp is wet and dark. The
 sand and the gravel are those of the canyons.
@@ -348,7 +360,7 @@ Structure(
     name:      "cubara:spruce",
     trunk:     (block: "cubara:spruce_log", heights: (10, 13, 16), width: 1),
     canopy:    (block: "cubara:spruce_leaves", radius: 3, from: 15, shape: Cone),   // from: per cent of the trunk that is bare
-    grows_on:  ["cubara:podzol", "cubara:grass", "cubara:dry_grass"],
+    grows_on:  ["cubara:podzol", "cubara:grass", "cubara:alpine_grass"],  // one to 12 blocks
     deciduous: false,
 )
 ```
@@ -366,6 +378,8 @@ Structure(
   A trunk of 2 x 2 counts distances from its middle, in half blocks.
 - **Three heights a kind**, not a range: every height is a model, and a model is a draw.
 - `density` goes out of the structure: how many there are is the biome's.
+- `grows_on` is a list since step 4: a sapling of the oak goes on the turf of every land and on podzol, on no rock, sand, gravel, mud or bare soil. In a world with
+  biomes it is asked for saplings only; where the generator plants trees is the biome's.
 - The registry refuses a crown radius over 5, a trunk wider than 2, and a tree that reaches more than 8 blocks out of its own square.
 
 ### 7.6 What grows on the ground
@@ -582,7 +596,7 @@ half, the levers of §8.3 go in, in their order. If all three are used up, the r
 | Design | How they meet |
 |---|---|
 | Rivers, lakes, delta (#569, #353 to #355) | They read `ClimateView::at` and `t_at`. **The climate at half scale has to be in before #569 measures its table of water**, or in the same version step. They give back the water's edge, `Lake::dry` and `delta_at` |
-| Seasons and growth (`SEASONS.md`) | Read `t_sl`, `amp`, `wet`, `wet_amp` and `t_at`. `LAPSE` moves numbers there, no formula (§4.2). A ground's file names its straw and snowed pictures: green grass turns to straw, and that straw is the top of `dry_grass`; the savanna's dry grass does the opposite and turns green in the wet half of the year; sand, gravel, mud, podzol and the steppe's dry grass get snow only. Its `places_on` is our `grows_on`, one list. A crown that stands as a square (§8.3) turns with the date as leaves do |
+| Seasons and growth (`SEASONS.md`) | Read `t_sl`, `amp`, `wet`, `wet_amp` and `t_at`. `LAPSE` moves numbers there, no formula (§4.2). A ground's file names its straw and snowed pictures: green grass turns to straw, and that straw is the top of `dry_grass`; the savanna's golden grass does the opposite and turns green in the wet half of the year; the other turfs are to be chosen there; sand, gravel, mud, podzol and the steppe's dry grass get snow only. Its `places_on` is our `grows_on`, one list. A crown that stands as a square (§8.3) turns with the date as leaves do |
 | Light (`LIGHT.md`) | Every leaves file says `light: Some(Dim)`. Under a wood that stands up there is no floor, so nothing to light |
 | Rock layers and ores (#570) | Begin under `sub_depth`. Basalt is one more rock colour of the far face (kind 14; 2 to 12 are the rocks, 13 lava, 15 ash) |
 | Canyons (§12.21) | Coloured bands are rock, no biome. A bench wears the biome's top |
@@ -669,7 +683,7 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | **1. A wood, and what it costs** (#364). `--biomes wood`: one giant forest of oaks over the whole land, no climate is read. Ends with the rule of §11 | a wood from inside, from a hill and to the horizon | `worldgen/trees.rs` (squares, grove), `worldgen/mod.rs` (`cell_top`), `world/src/far.rs`, `voxel/src/tree_shape.rs`, `oak.ron`, the renderer's `trees.rs`, `far_trees.rs`, `trees.wgsl`; the wood eye in `--bench gate` |
 | **2. The climate and the map** (#361, #362). Moves the rivers (§13) | the ten lands of any seed as a map, the lines on a mountain (`examples/climate_map.rs`) | `worldgen/climate.rs` (four constants, `LAPSE`, `inland`, the kept squares), `voxel/src/biome.rs` (the registry), `assets/biomes/*.ron`, `worldgen/biome.rs` (nearest point, bend) |
 | **3. One ground, near and far** (#362, #363) | beaches, beds of sand and gravel, bare steep rock, the same from near and from 100 km | `surfaces.ron`, sand and gravel (block, item, picture), `worldgen/biome.rs` (`surface_at`), `worldgen/mod.rs` (`layer_at`, `material_at`, `top_cover`, `ground_faces`), `render/src/far.rs`, `far.wgsl` |
-| **4. The ten grounds** (#365) | yellow steppe, needle floor, desert, mud, borders with bays | dry grass, podzol, mud, the `ground` and `patch` of the ten files |
+| **4. The ten grounds** (#365) | yellow steppe, needle floor, desert, mud, borders with bays | dry grass, podzol, mud, a turf of its own for five more lands, `grows_on` as a list, the `ground` and `patch` of the ten files |
 | **5. The other five trees** (#364, #365) | every land with its own trees, spruces that make way for oaks, bare heights | five structures, fifteen blocks and items, five recipes, the group in items and recipes, `tree_shape.rs` (`Tall`, `Cone`, `Flat`, 2 x 2), `worldgen/trees.rs` (kinds, belt, tree line) |
 | **6. Wet ground.** After the lakes are in the blocks and #569 has set the water | the green strip in the desert, an oasis, a swamp, a delta's meadows | `worldgen/biome.rs` (`soak_at`), `river_ground.rs` (which water wins a square), `map/lakes.rs` (the spring) |
 | **7. The dark volcano.** After `VOLCANOES.md`'s rock and cover (its PR 2) | a black cone over green land, near and far | rule 4 of §7.2 on that design's `Cover::Bare`, basalt and ash; the far face's rock colours |
@@ -717,8 +731,11 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | In a mild land the tops are white all year from 2,000 blocks, near the sea from 1,150 | only the very highest tops are white | follows from `LAPSE` |
 | Above the trees comes meadow with rock, then snow | bare rock at once | `alpine_meadow.ron` |
 | The driest grassland is yellow all year and has no trees | green everywhere, yellow in winter only | `steppe.ron` |
-| The cold plain is yellow grass with patches of gravel | snow all year | `tundra.ron` |
+| The cold plain is grey olive lichen with rusty flecks and patches of gravel | yellow grass, or snow all year | `tundra.ron` |
 | Between two lands runs one clean edge, with bays and tongues | both grounds mixed over a strip | the bend in `biome.rs` (`OCTAVES`, `BEND_T`, `BEND_WET`) |
+| Five lands have a turf of their own: a golden savanna, a full green rainforest, moss with fallen leaves under the giant trees, lichen on the tundra, a pale meadow with tiny flowers above the trees | the same green or the same straw, told apart by the trees alone | `ground:` in the biome files, `texture_art.rs` |
+| A turf hangs half a block deep over its side, so that a hill has its land's colour from below too | a thin edge, and brown hills | the same, `turf` |
+| A sapling can be planted on the turf of every land | on green grass only | `grows_on` in `oak.ron` |
 | A quarter of the cold plain is gravel and half of a swamp mud, in patches of 20 to 150 blocks with an edge like a border's | small spots, evenly spread | `patch:` in the biome files, `PATCH` |
 | The floor of a cold wood is a warm brown of needles, lighter than soil | darker, and from a hill hardly to be told from soil | the picture `podzol` |
 | A swamp's mud is dark and wet; the cracked red mud stays in the dry pools of the canyons | one mud for both | `mud.ron` |
