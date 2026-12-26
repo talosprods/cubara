@@ -399,10 +399,10 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-26 | Gate eye: pass, the same runs¹⁴⁸ | 1,390 | 1,059,952 | High 1,345 / 1,340; Medium 1,432 / 1,427; Low 1,614 / 1,616 | High 0.570 / 0.573 ms; Low 0.493 / 0.493 ms | High 1.093 / 1.066 ms; Low 0.972 / 0.975 ms | `a7969658` |
 | 2026-12-26 | **Gate eye: peak**, the same runs: over the gate at Low, under it at Medium and High¹⁴⁸ | 1,685 | 1,335,690 | High 932 / 930; Medium 967 / 962; Low 1,072 / 1,072 | High 0.709 / 0.711 ms; Low 0.623 / 0.622 ms | High 1.203 / 1.192 ms; Low 1.061 / 1.048 ms | `a7969658` |
 | 2026-12-26 | Gate eye: flight, the same runs: only far land and far trees in view¹⁴⁸ | 0 | 0 | High 3,116 / 3,119; Medium 4,352 / 4,327; Low 4,368 / 4,402 | High 0.150 / 0.150 ms; Low 0.107 / 0.106 ms | High 0.387 / 0.386 ms; Low 0.262 / 0.279 ms | `a7969658` |
-| 2026-12-26 | **Gate eye: valley** at Low with the woods of all lands off and on (#365), **on battery**, one run each: a frame hands over the far trees in its view, 20 corners each. **`GATE` met at Low with the lands on** at all four eyes¹⁴⁹ | off 1,395; on 1,795 | off 948,387; on 1,339,363 | off 1,781 (+4.2% on main `a7969658`); **on 1,358** (1,137 before, +19%) | off 0.366 ms; on 0.480 ms | off 0.709 ms; on 0.884 ms | `50d7100a` |
-| 2026-12-26 | Gate eye: pass, the same runs¹⁴⁹ | off 1,390; on 1,393 | off 1,059,952; on 1,085,074 | off 1,662 (+2.9%); **on 1,567** (1,408 before, +11%) | off 0.481 ms; on 0.499 ms | off 0.948 ms; on 0.992 ms | `50d7100a` |
-| 2026-12-26 | **Gate eye: peak**, the same runs: under the gate with the lands on before, over it now¹⁴⁹ | 1,685 | off 1,335,690; on 1,373,488 | off 1,088 (+1.5%); **on 1,065** (986 before, +8.0%) | off 0.612 ms; on 0.625 ms | off 1.104 ms; on 1.069 ms | `50d7100a` |
-| 2026-12-26 | Gate eye: flight, the same runs: only far land, no tree in reach¹⁴⁹ | 0 | 0 | off 4,452 (+1.5%); **on 4,289** (4,289 before) | off 0.107 ms; on 0.111 ms | off 0.279 ms; on 0.280 ms | `50d7100a` |
+| 2026-12-26 | **Gate eye: valley** at Low with the woods of all lands off and on (#365), **on battery**, one run each: a frame hands over the far trees in its view alone, of a near tree the faces toward the eye alone, and works the near trees' haze out at their corners, not at every pixel. **`GATE` met at Low with the lands on** at all four eyes¹⁴⁹ | off 1,395; on 1,795 | off 948,387; on 1,339,419 | off 2,617 (+53% on main `a7969658`); **on 2,043** (1,137 before, +80%) | off 0.248 ms; on 0.320 ms | off 0.518 ms; on 0.647 ms | `1faf39fa` |
+| 2026-12-26 | Gate eye: pass, the same runs¹⁴⁹ | off 1,390; on 1,393 | off 1,059,952; on 1,086,603 | off 2,180 (+35%); **on 2,173** (1,408 before, +54%) | off 0.327 ms; on 0.343 ms | off 0.647 ms; on 0.732 ms | `1faf39fa` |
+| 2026-12-26 | **Gate eye: peak**, the same runs: under the gate with the lands on before, 1.6 times it now¹⁴⁹ | 1,685 | off 1,335,690; on 1,375,405 | off 1,697 (+58%); **on 1,610** (986 before, +63%) | off 0.391 ms; on 0.409 ms | off 0.752 ms; on 0.768 ms | `1faf39fa` |
+| 2026-12-26 | Gate eye: flight, the same runs: only far land, no tree in reach¹⁴⁹ | 0 | 0 | off 4,405 (the same); on 4,273 (4,289 before) | off 0.106 ms; on 0.110 ms | off 0.272 ms; on 0.286 ms | `1faf39fa` |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 
@@ -4271,16 +4271,20 @@ rows of the Apple M3 and of the Linux laptop.** Runs of this flight have differe
 - **Main and the control stand at other places**: the eyes moved with the mountains¹⁴⁷. So the difference between them is no price of the mountains, only what a player gets at the gate's points of either land.
 - Far land is dearer than it was: from the flight's eye High draws 194 far patches where the control draws 134, with 65,487 far trees where it had 17,870, and the frame takes 0.32 ms where it took 0.21. The first far land takes 74 s of one thread where it took 29. Neither is near a limit in the game, where the workers share it; the second is worth a look when the land grows again.
 
-¹⁴⁹ **The Mac with the woods of all lands, on battery** (#365; 2026-12-26, 20:22 to 20:46, Apple M3, 8 GB, Metal, battery from 32% to 28%, quiet but for one agent that wrote during the run with the lands on). `--bench gate` at Low, 1920x1080, one run with `--biomes on` and one without. "Before" is the same land at `7c835c32`, with the lands switched on by hand for the measurement: the gate refused them then. Main is `a7969658`¹⁴⁸, the lands off.
+¹⁴⁹ **The Mac with the woods of all lands, on battery** (#365; 2026-12-26, 21:55 to 22:18, Apple M3, 8 GB, Metal, battery from 22% to 18%, quiet but for one agent that wrote a few lines during each run). `--bench gate` at Low, 1920x1080, one run with `--biomes on` and one without. "Before" is the same land at `7c835c32`, with the lands switched on by hand for the measurement: the gate refused them then. Main is `a7969658`¹⁴⁸, the lands off.
 
-- **What was slow**: a frame handed over every far tree round the eye, those beside and behind it too, 13,818 in the valley where 2,551 are seen, and ran 32 corners for each. It hands over the trees in its view now, and a box's faces share its corners (`docs/PHASE3_ARCHITECTURE.md` §9.16). The same frame also draws far birches, giants and spruces that were missing before: 1,738 of the 2,135 far trees seen at the peak.
-- **The ways of drawing them, by turns on one built scene** (`CUBARA_TRY`, five turns each, the middle one; FPS and ms a frame):
+- **What was slow, first: the near trees' haze.** Their fragment stage worked out fog, height haze and the sky's colour at every pixel, out of the frame's uniform. The voxels and the far terrain gave that up long ago, for the same reason⁶⁰; the trees had it still, and in open land with single oaks they cost a third of the frame. It is worked out at the corners of a face now.
+- **Second, the far trees**: a frame handed over every one round the eye, those beside and behind it too, 13,818 in the valley where 2,551 are seen, and ran 32 corners for each. It hands over those in its view now, and a box's faces share its corners (`docs/PHASE3_ARCHITECTURE.md` §9.16). Far birches, giants and spruces, missing before, are drawn as well: 1,738 of the 2,135 far trees seen at the peak.
+- **Third, the far side of the near trees**: half of a model's faces look away from the eye and were handed over all the same (§9.7).
+- **The near trees by turns on one built scene** (`CUBARA_TRY`, five turns each, the middle one; FPS and ms a frame; triangles of near trees in the turns' last frame):
 
-| | Peak | Valley |
-|---|--:|--:|
-| as before: all trees round the eye, 32 corners each | 989, 1.011 ms | 1,141, 0.877 ms |
-| all trees round the eye, 20 corners | 1,016, 0.984 ms | 1,208, 0.828 ms |
-| the trees in view, 32 corners | 1,057, 0.946 ms | 1,346, 0.743 ms |
-| **the game: the trees in view, 20 corners** | **1,069, 0.935 ms** | **1,366, 0.732 ms** |
+| | Peak | Triangles | Valley | Triangles |
+|---|--:|--:|--:|--:|
+| as before | 1,058, 0.945 ms | 31,968 | 1,334, 0.750 ms | 63,436 |
+| the faces toward the eye alone | 1,069, 0.935 ms | 15,984 | 1,408, 0.710 ms | 31,862 |
+| the haze at the corners alone | 1,571, 0.636 ms | 31,968 | 1,884, 0.531 ms | 63,436 |
+| **the game: both** | **1,606, 0.623 ms** | 15,984 | **2,043, 0.489 ms** | 31,862 |
+| no near trees at all | 1,695, 0.590 ms | 0 | 2,330, 0.429 ms | 0 |
 
-- **What a part of that frame costs**, by leaving it out (ms at the peak and in the valley): the far trees 0.038 and 0.043, the near trees' models 0.344 and 0.300, the far land 0.237 and 0.133, everything near 0.530 and 0.350.
+- **So the near trees cost a tenth of what they did at the peak, and a fifth in the valley**: 0.033 ms where they took 0.355, and 0.060 where they took 0.321.
+- **The far trees by turns**, an hour and a half before (`50d7100a`, battery 32%): as before 989 FPS at the peak and 1,141 in the valley; those in view alone 1,057 and 1,346; the shared corners alone 1,016 and 1,208; both 1,069 and 1,366. The gate gave 1,358, 1,567, 1,065 and 4,289 with the lands on then, and 1,781, 1,662, 1,088 and 4,452 with them off.
