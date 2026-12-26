@@ -1280,25 +1280,29 @@ fn a_closed_roof_of_leaves_is_not_one_of_stone() {
 fn an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light() {
     let (world, land, stone) = the_lands();
     let (mut rng, mut room) = (Rng(0x00F0_07ED), LightRoom::default());
+    // The highest row under the leaf that is the top one of a chunk. A chunk knows the blocks
+    // of the one over it and none above, so that nothing shades further down than from there:
+    // as far as the second chunk below, if the land lies so deep.
+    let last_row = |[ground, leaf]: [i32; 2]| {
+        let row = leaf - (leaf + 1).rem_euclid(SIZE);
+        (row >= ground + SIZE).then_some(row)
+    };
     let (mut changed, mut deep) = (0, 0);
     for at in TALL_WOODS {
-        let height = |column: &[i32; 2]| {
+        let under = |column: &[i32; 2]| -> Vec<_> {
             let tops = land.land_tops(&world, *column);
-            let heights = under_tall_trees(&tops).map(|(_, [ground, leaf])| leaf - ground);
-            heights.max()
+            let so_deep = |(cell, rows)| Some((cell, rows, last_row(rows)?));
+            under_tall_trees(&tops).filter_map(so_deep).collect()
         };
-        let at @ [cx, cz] = round(at).max_by_key(height).expect("columns");
-        let tall: Vec<_> = under_tall_trees(&land.land_tops(&world, at)).collect();
+        let count = |column: &[i32; 2]| under(column).len();
+        let at @ [cx, cz] = round(at).max_by_key(count).expect("columns");
+        let columns = under(&at);
         let mut lit = BTreeMap::new();
         // One block at a time: what is not named for it, another beside it would name.
-        for _ in 0..30 {
-            let ([x, z], [ground, leaf]) = rng.one_of(&tall);
-            let from = rng.one_of(&[ground + 1, leaf - 4]);
-            let pos = [
-                cx * SIZE + x as i32,
-                rng.within(from, leaf + 1),
-                cz * SIZE + z as i32,
-            ];
+        for turn in 0..30 {
+            let ([x, z], [ground, leaf], last) = rng.one_of(&columns);
+            let y = [rng.within(ground + 1, leaf + 1), last][turn % 2];
+            let pos = [cx * SIZE + x as i32, y, cz * SIZE + z as i32];
             let block = rng.one_of(&[stone, stone, BlockId::AIR]);
             let (mut edited, mut relit) = (world.clone(), EditLight::default());
             relit.note(&world, &land, pos, block);
@@ -1320,5 +1324,5 @@ fn an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light() {
         }
     }
     println!("{changed} chunks drawn in another light, {deep} of them deeper than light goes");
-    assert!(changed > 40 && deep > 2, "{changed}, {deep}");
+    assert!(changed > 40 && deep > 4, "{changed}, {deep}");
 }
