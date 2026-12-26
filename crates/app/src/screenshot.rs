@@ -179,7 +179,13 @@ pub fn starts(
         };
         let name = beside.with_file_name(format!("{stem}-{seed}.png"));
         let name = name.to_string_lossy().into_owned();
-        run(&name, Some(view), None, paths, hours, biomes, Some(world));
+        // A size under 16 asks for the lines alone: where the starts are, and how long
+        // the searches take.
+        if view.size.0 >= 16 {
+            run(&name, Some(view), None, paths, hours, biomes, Some(world));
+        }
+        std::fs::create_dir_all(beside.parent().unwrap_or(std::path::Path::new(".")))
+            .expect("a folder for the lines");
         // After each, so a run that is cut short keeps what it made.
         std::fs::write(beside.with_file_name(format!("{stem}.txt")), &lines).expect("write lines");
     }

@@ -675,9 +675,9 @@ mod tests {
     /// The starts of three worlds: the column, its surface, and the sixteenth of a turn
     /// and the degrees down a new player looks.
     const PIN: [(u64, [i32; 2], i32, i32, i32); 3] = [
-        (1, [0, 0], 0, 0, 0),
-        (2, [0, 0], 0, 0, 0),
-        (7, [0, 0], 0, 0, 0),
+        (1, [2944, -2432], 331, 0, 3),
+        (2, [-13376, 13760], 72, 14, 3),
+        (7, [-6492, -2224], 582, 0, 7),
     ];
 
     /// **The same start on every system** (Rule 1): the rings, the scores and the look
