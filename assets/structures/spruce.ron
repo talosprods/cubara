@@ -8,9 +8,10 @@ Structure(
     canopy:   (
         block: "cubara:spruce_leaves",
         radius: 6,
+        far_colour: 82,
         crowns: [
             (
-                share: 30, trunk: (11, 13), ragged: 350, grains: [23, 118, 341],
+                share: 30, trunk: (11, 13), ragged: 350, grains: [23, 118, 341], skirts: true,
                 bunches: [
                     ((0, 6, 0), (1, 5, 1)),
                     ((0, 2, 0), (3, 1, 1)),
@@ -27,7 +28,7 @@ Structure(
                 ],
             ),
             (
-                share: 45, trunk: (18, 21), ragged: 350, grains: [30, 125, 348],
+                share: 45, trunk: (18, 21), ragged: 350, grains: [30, 125, 348], skirts: true,
                 bunches: [
                     ((0, 6, 0), (1, 5, 1)),
                     ((0, 2, 0), (3, 1, 1)),
@@ -52,7 +53,7 @@ Structure(
                 ],
             ),
             (
-                share: 25, trunk: (26, 31), ragged: 350, grains: [37, 132, 355],
+                share: 25, trunk: (26, 31), ragged: 350, grains: [37, 132, 355], skirts: true,
                 bunches: [
                     ((0, 6, 0), (1, 5, 1)),
                     ((0, 2, 0), (3, 1, 1)),

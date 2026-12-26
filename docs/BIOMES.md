@@ -208,6 +208,11 @@ border, the second gives it bays and tongues, the last two an edge that is no ru
 
 - The border moves by 100 blocks in the middle, 400 in one place of ten, 1,070 in one of a hundred [C]. It gets tongues and bays, and now and
   then a loose patch: one of under 16 columns in some 20 km of border [C].
+- **Tundra and alpine meadow** are parted by the warmth at the sea's level alone (§6.2): neither the height of the land nor the wetness moves that border, as they
+  move all others. With the same bend for all it was the straightest of the sixteen pairs that meet often enough to measure: over 700 blocks its bays were 41 blocks deep in the middle of 67 places,
+  against 99 for the others [M]. So the bend counts three times in that warmth (`BEND_SEA`), but what that adds goes no further than half of what the height of the
+  land makes colder; now they are 93 [M]. Without that bound the belt of meadow between the last trees and the tundra was pinched to loose columns on land five to seven blocks
+  above the sea. With it no bend shuts the belt, and none lies by the sea.
 - **The air is mixed, not only the bend.** What a column's biome goes by is made at the points of an 8-block lattice: the climate, the fall with the height of the land, the
   bend, each rounded to a sixteenth of a centi-°C and of a per-mille. With the climate in whole centi-degrees and the land in whole blocks, as the rest of the
   world reads them, a border was a stair: one centi-degree is 20 blocks of level land, and one block up is one and a half, so it ran along ruler's lines.
@@ -268,7 +273,7 @@ Biome(
 | Biome | Point: °C, wetness | Top | Under it | Bed | Squares with a tree | Trees, by weight |
 |---|---|---|---|---|--:|---|
 | Tundra | too cold for trees | **lichen**, a quarter gravel | soil 2 | gravel | 4 | spruce, low |
-| Taiga | 0, 550 | **podzol** | soil 3 | gravel | 700 | spruce 9, birch 1 |
+| Taiga | 0, 550 | **podzol**, four tenths moss | soil 3 | gravel | 700 | spruce 9, birch 1 |
 | Giant forest | 13, 700 | **moss** with fallen leaves | soil 4 | gravel | 360 | oak 4, birch 1, giant 1 |
 | Grassland | 12, 380 | grass | soil 4 | gravel | 20, in a grove 380 more | oak 3, birch 1 |
 | Steppe | 7, 130 | **dry grass** | soil 2 | gravel | 2 | oak |
@@ -281,7 +286,9 @@ Biome(
 All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `stone_at`, that comes with the canyons (#348), and the ores (#570).
 `patch` has no noise of its own: it stands where the smaller octaves of the temperature's bend (§6.3: 256, 64 and 24 blocks, weighing 3, 3 and 1) are over the value
 that gives its share, a table measured once (`PATCH_OVER`). One octave alone looked like a leopard's skin: spots of one size, evenly spread. So a patch is 20 to 150
-blocks, with an edge like a border's, and lies three deep. Two biomes use it, no more: clean fields are what the owner likes.
+blocks, with an edge like a border's, and lies three deep; a turf
+as a patch (the taiga's moss) is that land's own ground, the turf over its soil, so that no step shows three green bands and no ground gets a second number. Three biomes use it, no more: clean fields are what the owner likes. The taiga's moss is
+the giant forest's `forest_moss`: without it the cold wood's floor was one flat brown to the horizon.
 
 ### 7.2 Rules that go before the biome
 
@@ -335,17 +342,17 @@ grassland keeps today's grass; the swamp shares it, and is known by its mud. Not
 |---|---|---|---|
 | `sand` | (219, 202, 148). Quiet: three or four faint wavy lines a shade darker, a few light grains. The same on all sides | soil: 45 ticks, by hand | itself |
 | `gravel` | (134, 126, 116). Pebbles of 3 to 5 pixels in warm grey, light grey and two or three brown ones, dark gaps. Finer and warmer than cobble | 54 ticks, by hand | itself |
-| `dry_grass` | the steppe. (194, 179, 118). Straw: short upright strokes, pale, between the savanna's gold and sand | as grass | soil, as grass does |
-| `savanna_grass` | (201, 149, 73). The same strokes in a warm gold, clearly redder than straw | as grass | soil |
-| `jungle_grass` | the rainforest. (67, 128, 38). The fullest and warmest green, longer blades | as grass | soil |
+| `dry_grass` | the steppe. (172, 166, 92). Hay: short upright strokes, well away from the desert's sand, with a few blades still green | as grass | soil, as grass does |
+| `savanna_grass` | (189, 152, 73). The same strokes in a warm gold, redder than straw, but not so red that a low sun makes orange of it | as grass | soil |
+| `jungle_grass` | the rainforest. (57, 118, 44). A deep emerald, longer blades, little contrast from pixel to pixel: more of it flickered near by | as grass | soil |
 | `forest_moss` | the giant forest. (81, 104, 49). Deep moss, short strokes every way, with a few fallen leaves in dull brown | as grass | soil |
-| `tundra_lichen` | (134, 134, 104). A grey olive with soft rusty flecks, none at a block's upper edge: there they stood in rows along every terrace | as grass | soil |
+| `tundra_lichen` | (147, 152, 133). Cool light lichen with two small cushions of a soft rust and a few crumbs, none at a block's upper edge: there they stood in rows along every terrace | as grass | soil |
 | `alpine_grass` | (141, 174, 136). Pale and cool, with tiny flowers in white and yellow, hardly lighter than the grass | as grass | soil |
 | `mud` | (74, 62, 53). Smooth and dark, greyer than soil, with flat short streaks where water stands, lighter and cooler. Not two or three large spots: in a field those were dots in rows | soil | itself |
-| `podzol` | (120, 80, 40). A floor of needles: short crossing strokes in orange brown and dark brown, a rare green one. Lighter and warmer than was meant at first (104, 78, 38), which from a hill was soil. Sides: soil with a thin fringe of it | soil | soil |
+| `podzol` | (98, 72, 50). A floor of needles: short crossing strokes in two dark browns, a rare green one. Darker and cooler than the orange brown of the first try. Sides: soil with a thin fringe of it | soil | soil |
 
 **The turf hangs deep over its side**: 8 to 12 pixels of the top's colour, 8 to 13 of the rainforest's, over the soil. From below one sees more side than top, and with 4
-pixels a hill of straw was brown, (131, 103, 59); now its side is (164, 146, 96) in the mean [M]. The far terrain's side colour is that mean, so it follows. Podzol keeps a
+pixels a hill of straw was brown, (131, 103, 59); now its side is (148, 136, 76) in the mean [M]. The far terrain's side colour is that mean, so it follows. Podzol keeps a
 thin fringe, for needles are no turf, and today's grass its own side until step 8 moves the pictures it is in.
 
 **Mud is not the cracked mud of a canyon's floor** (#630): that is the bed of a pool that has dried, red brown (150, 98, 72) and full of cracks; a swamp is wet and dark. The
@@ -387,6 +394,8 @@ the sticks and the wooden pick need no recipe of their own for each tree.
   What they add to a tree near by, its faces merged one kind of tree at a time outside the engine [C]: 13 to 28 logs and 98 to 182 triangles to an acacia of 380 to 702, 24 to 57 logs
   and 16 to 86 triangles to a jungle tree of 718 to 1,706, 48 to 87 logs and 40 to 68 triangles to a giant of 2,026 to 2,922. A birch is 206 to 586 triangles, a spruce 502 to 1,472.
 - **A tip, and a strand that hangs free**, is a bunch one block wide. The rule that drops loose leaves takes two blocks off its end, so it is written two longer.
+- **A birch's crown is closed** (`closed` in its file): what would be a window in a side of it, up to two cells wide, is filled, so a hole is only at
+  its edge. Seen from the side two such windows were two eyes.
 - A crown reaches 11 blocks at most, so a chunk asks the squares within that; a wide trunk turns about its own middle.
 - **The barks are drawn light**: a trunk stands in the shade of its crown and shows a tenth of its texture's light there. As dark as real bark they were nearly
   black (measured: 3 to 11 in 100 of the light of the ground beside them).
@@ -550,6 +559,10 @@ fewer trees.
 **As built** (step 1, #364). The first two levers are in, the third is not.
 
 - **Boxes from level 1 on**, in the leaves' own texture, as many as the outline of the crown asks (`Crown::boxes_within`): with its trunk a tree is some 50
+  A spruce's skirts lie a block thick, so its boxes are sought row by row (`skirts` in its file): looked through two rows at a time, the tallest was 34
+  hundredths off its outline, now 22. At most 8 boxes a crown. **Within 12 hundredths near by are oak, acacia and birch**; a giant is up to 17, a jungle
+  tree and a spruce up to 23, and more boxes would be faces on every far tree [M]. All kinds are within 25 further out.
+- **A far wood of spruces is darker than its needles** (`far_colour: 82`, PROVISIONAL): a square lies in the open light and a near spruce shades itself.
   triangles at level 1 and some 30 at level 2, and no tree is drawn as a model of its blocks.
 - **Fewer triangles a crown.** Two thirds of the first version's were small faces: every leaf had its own light and its own shade in the corners, so
   nothing merged. A leaf now has one shade a face, by how deep it sits (`leaf_ao`), and one of two lights: in the open, or under other leaves (`leaf_light`). And
@@ -772,7 +785,19 @@ the switch on, against the same world with nothing worn):
 - **A chunk** on level land and at a beach: the shore asks the climate and the bend a column.
 - **A far patch with trees at level 3** asks each tree candidate what it stands on; the widest patches pay for their climate (2.9 ms at level 12).
 
-**The cost of step 4** (the air at the lattice's points, the patches) is not measured yet: the numbers above are step 3's.
+**The cost of step 4** (the air at the lattice's points, the patches), with the switch on, beside step 3's grounds: `cost 7` of both by turns, twice, on one
+of GitHub's machines. The two turns lie within 4% of each other. With the switch off not one block differs and none of this is paid.
+
+| Microseconds, step 3 and step 4 | level land | a border | a beach | a bare flank | §11 allows |
+|---|--:|--:|--:|--:|--:|
+| A chunk at the surface | 79 and 82 | 80 and 102 | 580 and 586 | 472 and 478 | 5 µs more |
+| A node of level 1, made | 674 and 1,429 | 692 and 3,060 | 4,004 and 5,280 | 2,487 and 3,552 | |
+| A node of level 2, made | 1,636 and 2,412 | 1,151 and 3,626 | 6,504 and 7,730 | 4,375 and 5,233 | 2% |
+| A node of level 3, made | 2,512 and 2,762 | 4,547 and 5,678 | 14,744 and 15,248 | 10,194 and 10,599 | |
+
+**Over what §11 allows, and by much in the coarse nodes of levels 1 and 2**: at a border a node of level 1 takes four times as long to make, one of level 2 three
+times. A node is made and meshed on a worker, so it costs no frame, only how soon the land stands. Not looked into yet. A far patch costs the same as before
+(within 2%).
 
 Each step is one PR. Every new test is seen red once, with a table "injected, caught by" in the PR. A step that touches the world's making ends with
 `--bench worldgen` against §11, two runs, by the lead.
@@ -816,6 +841,9 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 5 | `the_foot_of_a_tall_tree_is_no_cellar`, `a_closed_roof_of_leaves_is_not_one_of_stone`; `an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light` | a rainforest whose floor is black, or black by the chunk where its crowns close; a platform under a giant that leaves the old light below it |
 | 5 | `a_house_where_trees_were_felled_is_dark`, `a_stone_in_the_place_of_a_bough_changes_no_light` | daylight in a room without windows, where a crown was; a shade that comes only when a chunk happens to be lit anew |
 | 5 | `every_kind_of_face_survives_the_packing` (each of the 62 colours of a far wood) | from the second kind of tree on every far wood was one dark colour |
+| 5 | `a_closed_crown_has_no_window_in_its_sides` | two dark holes in a birch, like eyes |
+| 5 | `every_kind_of_tree_has_its_outline_from_afar`, `a_tree_of_every_kind_has_the_next_forms_outline` (pinned where each kind was measured) | a tree that changes shape at a ring, unseen because only the oak was asked |
+| 5 | `a_far_wood_of_a_dark_kind_is_drawn_darker` | a far spruce wood lighter than the near one |
 | 6 | `the_strip_stops_where_the_land_rises`, `a_dry_bed_wets_nothing` | the green climbs out of its valley, or follows a river without water |
 | 6 | `a_desert_has_water_within_ten_km_nine_times_in_ten` (8 worlds; it sets `SPRING`) | no oasis, or one round every corner (over 99%) |
 | 6 | `a_delta_is_open_land` (a fifth of the trees beside it, at most) | `delta_at` is not read |
@@ -834,13 +862,13 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | In a mild land the tops are white all year from 2,000 blocks, near the sea from 1,150 | only the very highest tops are white | follows from `LAPSE` |
 | Above the trees comes meadow with rock, then snow | bare rock at once | `alpine_meadow.ron` |
 | The driest grassland is yellow all year and has no trees | green everywhere, yellow in winter only | `steppe.ron` |
-| The cold plain is grey olive lichen with rusty flecks and patches of gravel | yellow grass, or snow all year | `tundra.ron` |
-| Between two lands runs one clean edge, with bays and tongues | both grounds mixed over a strip | the bend in `biome.rs` (`OCTAVES`, `BEND_T`, `BEND_WET`) |
+| The cold plain is cool grey lichen with small cushions of rust red and patches of gravel | yellow grass, or snow all year | `tundra.ron` |
+| Between two lands runs one clean edge, with bays and tongues | both grounds mixed over a strip | the bend in `biome.rs` (`OCTAVES`, `BEND_T`, `BEND_WET`, `BEND_SEA`) |
 | Five lands have a turf of their own: a golden savanna, a full green rainforest, moss with fallen leaves under the giant trees, lichen on the tundra, a pale meadow with tiny flowers above the trees | the same green or the same straw, told apart by the trees alone | `ground:` in the biome files, `texture_art.rs` |
 | A turf hangs half a block deep over its side, so that a hill has its land's colour from below too | a thin edge, and brown hills | the same, `turf` |
 | A sapling can be planted on the turf of every land | on green grass only | `grows_on` in `oak.ron` |
-| A quarter of the cold plain is gravel and half of a swamp mud, in patches of 20 to 150 blocks with an edge like a border's | small spots, evenly spread | `patch:` in the biome files, `PATCH` |
-| The floor of a cold wood is a warm brown of needles, lighter than soil | darker, and from a hill hardly to be told from soil | the picture `podzol` |
+| A quarter of the cold plain is gravel, four tenths of a cold wood moss and half of a swamp mud, in patches of 20 to 150 blocks with an edge like a border's | small spots, evenly spread | `patch:` in the biome files, `PATCH` |
+| The floor of a cold wood is a dark needle brown, with moss over four tenths of it | one brown floor without moss; an orange brown | `taiga.ron`, the picture `podzol` |
 | A swamp's mud is dark and wet; the cracked red mud stays in the dry pools of the canyons | one mud for both | `mud.ron` |
 | Straw and needles give soil when he digs them, mud gives mud | each gives itself | `drops:` in the block files |
 | A valley or a canyon belongs to the land it is cut into | its own land down there, a little warmer | `still_air` in `wears.rs` |
