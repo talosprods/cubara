@@ -62,6 +62,7 @@ pub use worldgen::map;
 #[cfg(feature = "test-land")]
 pub use worldgen::places;
 pub use worldgen::sinkholes;
+pub use worldgen::start;
 pub use worldgen::wood;
 pub use worldgen::{
     maps_seed, CellGround, Column, Cover, GroundFaces, GroundLayer, OreGen, OreSet, TerrainBlocks,

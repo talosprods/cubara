@@ -480,8 +480,8 @@ impl Session {
             log::warn!("no spawn point yet -- refusing a connection until assets are set");
             return;
         };
-        let player =
-            cubara_sim::Player::new(spawn, cubara_voxel::Angle::ZERO, cubara_voxel::Angle::ZERO);
+        let (yaw, pitch) = self.server.world_look().unwrap_or_default();
+        let player = cubara_sim::Player::new(spawn, yaw, pitch);
         let id = self.server.sim.join(player);
         self.server.open_view(id);
         self.server.driven.insert(id);

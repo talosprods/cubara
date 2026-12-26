@@ -27,6 +27,7 @@ pub mod hydro;
 pub mod layers;
 pub mod map;
 mod ores;
+pub mod start;
 /// Places to stand on, by rule: for this crate's tests, and -- with the
 /// `test-land` feature, which only a dev-dependency switches on -- for the
 /// picture tests of the crates above.

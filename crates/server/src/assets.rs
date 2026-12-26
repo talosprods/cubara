@@ -23,7 +23,8 @@
 //! what a block *is*; they disagree only about whether it can be seen.
 
 use cubara_voxel::{
-    BlockRegistry, ItemRegistry, OreRegistry, RecipeBook, SmeltBook, StructureRegistry,
+    BiomeRegistry, BlockRegistry, ItemRegistry, OreRegistry, RecipeBook, SmeltBook,
+    StructureRegistry,
 };
 use std::path::{Path, PathBuf};
 
@@ -65,6 +66,13 @@ pub fn load_item_registry() -> ItemRegistry {
 pub fn load_structure_registry() -> StructureRegistry {
     StructureRegistry::load(&repo_root().join("assets/structures"))
         .expect("assets/structures must load")
+}
+
+/// Load `assets/biomes/*.ron`, the lands and what grows in each.
+pub fn load_biome_registry(blocks: &BlockRegistry) -> BiomeRegistry {
+    let trees = load_structure_registry();
+    BiomeRegistry::load(&repo_root().join("assets/biomes"), blocks, &trees)
+        .expect("assets/biomes must load")
 }
 
 /// Load `assets/ores/*.ron` — which ores exist, and how common they are.

@@ -130,6 +130,19 @@ pub fn starts(
             cubara_server::Server::over(crate::biomes::world(World::with_seed(seed), biomes));
         server.open(std::path::Path::new("cubara-nonexistent-start-picture"));
         let took = began.elapsed().as_millis();
+        // The two searches for a start, each over maps of its own: what a new world's
+        // opening waits for, as it was and as it is.
+        let fresh = || std::sync::Arc::new(crate::biomes::world(World::with_seed(seed), biomes));
+        let terrain = server.terrain.expect("assets are loaded");
+        server.world = fresh();
+        let clock = std::time::Instant::now();
+        server.land_spawn();
+        let was = clock.elapsed().as_millis();
+        server.world = fresh();
+        let clock = std::time::Instant::now();
+        cubara_world::start::find(&server.world, &lands, terrain);
+        let is = clock.elapsed().as_millis();
+        server.world = fresh();
         let player = server
             .local
             .and_then(|who| server.sim.get(who))
@@ -151,7 +164,7 @@ pub fn starts(
         let tree = gen.trunk_within(x, z, 512);
         let far = |d: Option<i32>| d.map_or("over 512".into(), |d| d.to_string());
         lines += &format!(
-            "seed {seed} | {land} | height {} | water {} | tree {} | at {x},{z} | yaw {:.0} pitch {:.0} | opened in {took} ms\n",
+            "seed {seed} | {land} | height {} | water {} | tree {} | at {x},{z} | yaw {:.0} pitch {:.0} | opened in {took} ms | search was {was} ms, is {is} ms\n",
             gen.surface_height(x, z) - cubara_world::SEA_LEVEL,
             far(water),
             far(tree),
