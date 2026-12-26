@@ -1340,7 +1340,6 @@ mod tests {
         let names: Vec<_> = structures.kinds().map(|k| k.name.clone()).collect();
         let crowns = structures.woods().expect("a wood");
         let mut most = std::collections::BTreeMap::new();
-        let began = std::time::Instant::now();
         for (k, crown) in crowns.forms().enumerate() {
             let boxes = crown.boxes(2);
             assert_eq!(boxes.len(), 2, "form {k}");
@@ -1369,7 +1368,6 @@ mod tests {
             let worst = most.entry(name).or_insert(0);
             *worst = (100 * off / all).max(*worst);
         }
-        println!("{:?} for the boxes of every form", began.elapsed());
         println!("off from the sides, in hundredths: {most:?}");
         let held = [
             ("cubara:acacia", 23),
