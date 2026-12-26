@@ -76,7 +76,7 @@ struct Near {
 
 /// The nodes the bench draws from `eye`, meshed and searched for sight as it does.
 fn near_of(
-    world: &World,
+    world: &cubara_world::World,
     registry: &cubara_voxel::BlockRegistry,
     layer_of: &dyn Fn(&str) -> u32,
     structures: &StructureRegistry,
