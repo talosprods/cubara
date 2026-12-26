@@ -1318,12 +1318,18 @@ impl WorldSnapshot {
     /// single per-cell lookup, matching how [`is_solid_at`](Self::is_solid_at)
     /// already does it -- not a second pass over `self.edits` per chunk.
     pub fn block_at(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> BlockId {
+        self.block_by(&self.worldgen, [x, y, z], blocks)
+    }
+
+    /// [`block_at`](Self::block_at) for who asks of thousands of blocks in one place: `land`
+    /// is this world's own generator over their columns, which works each out once
+    /// ([`WorldGen::tiled`], [`WorldGen::remembering`]). A wood asks for the ground of every
+    /// leaf's column, and that is most of what a block costs.
+    pub fn block_by(&self, land: &WorldGen, [x, y, z]: [i32; 3], blocks: TerrainBlocks) -> BlockId {
+        debug_assert!(Arc::ptr_eq(land.maps(), self.worldgen.maps()));
         match self.edits.get(&[x, y, z]) {
             Some(&block) => block,
-            None => self
-                .worldgen
-                .block_at(x, y, z, blocks)
-                .unwrap_or(BlockId::AIR),
+            None => land.block_at(x, y, z, blocks).unwrap_or(BlockId::AIR),
         }
     }
 
