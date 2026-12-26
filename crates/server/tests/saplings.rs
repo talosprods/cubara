@@ -155,11 +155,15 @@ fn every_shipped_tree_holds_its_own_leaves() {
 
 #[test]
 fn a_felled_tree_loses_its_crown_and_its_neighbour_keeps_his() {
-    let def = shipped_oak();
-    let (h, r) = (def.trunk.height.0, def.canopy.radius);
+    // Two crowns that touch, leaf against leaf, each held by its own trunk, and as wide as
+    // a third of the reach of the game's oak: so the far side of the one is out of the
+    // reach of the other's trunk. (Nearer by, his neighbour holds the crown of a felled
+    // tree, as in a dense wood.)
+    let trees = cubara_server::assets::load_structure_registry();
+    let reach = trees.get("cubara:oak").expect("an oak").leaf_reach as i32;
+    let (h, r) = (shipped_oak().trunk.height.0, reach / 3);
     let mut rig = Rig::new();
-    // Two trunks five apart: their crowns touch, leaf against leaf.
-    let (a, b) = ([60, SKY, 60], [65, SKY, 60]);
+    let (a, b) = ([60, SKY, 60], [60 + 2 * r + 1, SKY, 60]);
     rig.plant_oak(a, h, r);
     rig.plant_oak(b, h, r);
     assert_eq!(rig.s.world.due().len(), 0);

@@ -59,11 +59,11 @@ impl Dice {
 impl Rig {
     /// A world of this seed as it was generated.
     fn of_seed(seed: u64) -> Self {
-        Rig::over(World::with_seed(seed))
+        Rig::over(cubara_server::assets::world(seed))
     }
 
     fn generated(&self) -> World {
-        World::with_maps(self.s.world.seed(), Arc::clone(self.s.world.maps()))
+        self.s.world.untouched()
     }
 
     /// Shores with [`GROUND`] blocks of whole ground behind them, outward from the one

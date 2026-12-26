@@ -112,7 +112,7 @@ impl Harness {
         server.open_view(me);
 
         let seed = server.world.seed();
-        let mut world = World::with_seed(seed);
+        let mut world = cubara_server::assets::world(seed);
 
         // A clear lane to walk down. Forward at yaw 0 is -Z, and the default
         // terrain beside the spawn has a step a walking player cannot climb:
@@ -798,7 +798,7 @@ fn a_stale_correction_is_ignored() {
     server.place_player_on_ground();
     let blocks = server.terrain();
     let seed = server.world.seed();
-    let mut world = World::with_seed(seed);
+    let mut world = cubara_server::assets::world(seed);
     let start = *server.sim.player(server.local.expect("a local client"));
     let mut client = Prediction::new(seed, start);
 
@@ -838,7 +838,7 @@ fn a_repeat_of_the_same_sequence_still_applies() {
     server.place_player_on_ground();
     let blocks = server.terrain();
     let seed = server.world.seed();
-    let mut world = World::with_seed(seed);
+    let mut world = cubara_server::assets::world(seed);
     let start = *server.sim.player(server.local.expect("a local client"));
     let mut client = Prediction::new(seed, start);
 
@@ -875,7 +875,7 @@ fn an_unacknowledged_client_stops_predicting_rather_than_growing() {
     server.place_player_on_ground();
     let blocks = server.terrain();
     let seed = server.world.seed();
-    let mut world = World::with_seed(seed);
+    let mut world = cubara_server::assets::world(seed);
     let start = *server.sim.player(server.local.expect("a local client"));
     let mut client = Prediction::new(seed, start);
 
@@ -958,7 +958,7 @@ fn acks_mean_applied_through_a_bunched_and_starved_link() {
         .expect("the attached client has a player");
     let seed = session.server.world.seed();
     let blocks = session.server.terrain();
-    let mut world = World::with_seed(seed);
+    let mut world = cubara_server::assets::world(seed);
     let mut client = Prediction::new(seed, *session.server.sim.player(me));
 
     // Every input differs (a turn of a different size each tick), so an input
@@ -1114,7 +1114,7 @@ fn a_client_with_nothing_applied_is_not_told_input_zero_was() {
     ));
     server.place_player_on_ground();
     let blocks = server.terrain();
-    let mut world = World::with_seed(server.world.seed());
+    let mut world = server.world.untouched();
     let start = *server.sim.player(server.local.expect("a local client"));
     let mut client = Prediction::new(server.world.seed(), start);
 

@@ -33,7 +33,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        Self::over(World::new())
+        Self::over(cubara_server::assets::world(cubara_world::DEFAULT_SEED))
     }
 
     fn over(world: World) -> Self {
@@ -127,7 +127,7 @@ struct Replica {
 
 impl Replica {
     fn of(rig: &Rig, who: PlayerId) -> Self {
-        let world = World::with_seed(rig.s.world.seed());
+        let world = rig.s.world.untouched();
         Self { who, world }
     }
 
@@ -217,7 +217,7 @@ fn a_drained_flood_is_the_generated_world_again() {
     rig.put(source, BlockId::AIR);
     rig.settle();
     assert!(rig.s.world.fluids().is_empty(), "some of it waits");
-    let untouched = World::with_seed(rig.s.world.seed());
+    let untouched = rig.s.world.untouched();
     let floor = |p: Cell| p[1] == ledge - 1;
     for (p, block) in rig.s.world.edits().filter(|&(p, _)| !floor(p)) {
         let made = untouched.block_at(p[0], p[1], p[2], rig.blocks);

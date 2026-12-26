@@ -9,7 +9,6 @@ use std::sync::Arc;
 use cubara_server::{Action, Effect, Server};
 use cubara_sim::{Player, PlayerId, SLOT_COUNT};
 use cubara_voxel::{Angle, FixedVec3, ItemState};
-use cubara_world::World;
 
 const SKY: i32 = 400;
 
@@ -62,7 +61,7 @@ fn seed_answers_with_this_worlds_seed_and_only_to_whoever_asked() {
     let (mut s, who) = fixture();
     let other = join(&mut s);
     // Not 0 or 1, which a hard-coded answer could hit by accident.
-    s.world = Arc::new(World::with_seed(987_654_321));
+    s.world = Arc::new(cubara_server::assets::world(987_654_321));
     s.drain_effects_for(other);
 
     assert_eq!(run(&mut s, who, "seed"), ["seed: 987654321"]);
