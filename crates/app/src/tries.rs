@@ -6,6 +6,7 @@
 //! `game` for none of them.
 
 use cubara_render::far_trees::Drawn;
+use cubara_render::TreesDrawn;
 
 /// The parts of a frame left out, to learn what each costs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,6 +22,7 @@ pub struct LeftOut {
 pub struct Try {
     pub name: String,
     pub far_trees: Drawn,
+    pub near_trees: TreesDrawn,
     pub left_out: LeftOut,
 }
 
@@ -29,20 +31,30 @@ impl Try {
         let mut out = Self {
             name: name.to_string(),
             far_trees: Drawn::GAME,
+            near_trees: TreesDrawn::GAME,
             left_out: LeftOut::default(),
+        };
+        // As they were drawn before #365: every face of a model, its haze by the pixel.
+        const OLD_NEAR: TreesDrawn = TreesDrawn {
+            toward_the_eye: false,
+            haze_at_corners: false,
         };
         for switch in name.split(',') {
             match switch.trim() {
                 "game" => {}
-                // As it was drawn before #365: the two below together.
+                // As it was drawn before #365: all of the ways below together.
                 "old" => {
                     out.far_trees = Drawn {
                         in_view: false,
                         corners: false,
-                    }
+                    };
+                    out.near_trees = OLD_NEAR;
                 }
                 "all-round" => out.far_trees.in_view = false,
                 "own-corners" => out.far_trees.corners = false,
+                "old-near-trees" => out.near_trees = OLD_NEAR,
+                "all-faces" => out.near_trees.toward_the_eye = false,
+                "pixel-haze" => out.near_trees.haze_at_corners = false,
                 "no-near" => out.left_out.near = true,
                 "no-near-trees" => out.left_out.near_trees = true,
                 "no-far" => out.left_out.far = true,
@@ -119,6 +131,16 @@ mod tests {
             (Drawn::GAME, LeftOut::default())
         );
         assert_eq!(last.far_trees, drawn(true, false));
+        let near = |way: &str| Try::parse(way).expect("a way").near_trees;
+        let own = |toward_the_eye, haze_at_corners| TreesDrawn {
+            toward_the_eye,
+            haze_at_corners,
+        };
+        assert_eq!(near("game"), own(true, true));
+        assert_eq!(near("all-faces"), own(false, true));
+        assert_eq!(near("pixel-haze"), own(true, false));
+        assert_eq!(near("old-near-trees"), own(false, false));
+        assert_eq!(old.near_trees, own(false, false));
         assert!(last.left_out.far && !last.left_out.far_trees);
         assert!(Tries::of(Some("game/fast"), 3).is_err());
     }

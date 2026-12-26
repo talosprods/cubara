@@ -646,6 +646,8 @@ pub fn run(
     let mut virtual_t = 0.0f32;
     // The parts of the frame a way that is tried leaves out: none, for the game.
     let left_out = std::cell::Cell::new(LeftOut::default());
+    // How many triangles of the near trees' models the last frame handed over.
+    let tree_triangles = std::cell::Cell::new(0);
 
     // Records one frame (camera upload + frustum cull + indirect-list upload +
     // render-pass encode + submit) and returns the CPU time spent plus how many
@@ -770,7 +772,7 @@ pub fn run(
         // (through the one shared `encode_scene`, ARCHITECTURE.md Rule 5),
         // with bench-specific content rather than the live HUD's, since the
         // bench has no smoothed frame time or player position to show.
-        scene.encode_scene(
+        let encoded = scene.encode_scene(
             &device,
             &queue,
             &mut encoder,
@@ -803,6 +805,7 @@ pub fn run(
                 gpu_timestamps: gpu_slot.map(|slot| gpu_timer.unwrap().timestamps(slot)),
             },
         );
+        tree_triangles.set(encoded.tree_triangles);
         if let (Some(timer), Some(slot)) = (gpu_timer, gpu_slot) {
             timer.resolve(&mut encoder, slot);
         }
@@ -827,6 +830,9 @@ pub fn run(
                 if let Some(trees) = far_trees.as_mut() {
                     trees.draw_as(way.far_trees);
                 }
+                scene.draw_trees_as(&device, way.near_trees, || {
+                    cubara_render::load_whole_tree_models(&device, &queue, &mesh_assets)
+                });
                 let mut frame = |k: u32| {
                     submit_frame(
                         &mut arena,
@@ -853,10 +859,12 @@ pub fn run(
                 if let Some(trees) = far_trees.as_ref().filter(|_| turn == 0) {
                     let (draws, runs) = trees.handed_cost();
                     log::info!(
-                        "{}: {} of {} far trees in reach in its last frame, {draws} draws, {runs} vertex runs",
+                        "{}: {} of {} far trees in reach in its last frame, {draws} draws, {runs} vertex runs; \
+                         {} triangles of near trees",
                         way.name,
                         trees.handed(),
-                        trees.in_reach()
+                        trees.in_reach(),
+                        tree_triangles.get()
                     );
                 }
             }
@@ -953,6 +961,7 @@ pub fn run(
     let (mut far_trees_sum, mut far_tree_draws_sum, mut far_tree_runs_sum) = (0u64, 0u64, 0u64);
     let mut tree_work = cubara_render::TreeWork::default();
     let mut tree_rebuild_frames = 0u32;
+    let mut tree_triangles_sum = 0u64;
     let wall_start = Instant::now();
     for _ in 0..MEASURE_FRAMES {
         cubara_render::Profiler::new_frame();
@@ -973,6 +982,7 @@ pub fn run(
         let work = trees.last_work();
         tree_work += work;
         tree_rebuild_frames += u32::from(work.rebuilt > 0);
+        tree_triangles_sum += u64::from(tree_triangles.get());
         if let Some(f) = far_terrain.as_ref() {
             far_patches_sum += f.drawn() as u64;
             far_triangles_sum += f.drawn_triangles();
@@ -1047,6 +1057,10 @@ pub fn run(
         );
     }
 
+    log::info!(
+        "near trees handed to the GPU: avg {:.0} triangles (of each model the faces toward the eye)",
+        tree_triangles_sum as f64 / MEASURE_FRAMES as f64
+    );
     log::info!(
         "{}",
         tree_work_line(tree_work, tree_rebuild_frames, MEASURE_FRAMES)

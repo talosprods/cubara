@@ -26,7 +26,7 @@ use crate::render::{
 };
 use crate::text::font;
 use crate::text::TextRenderer;
-use crate::trees::{TreeModel, TreeModels};
+use crate::trees::{TreeModel, TreeModels, TreesDrawn};
 use crate::water::{self, WaterArena};
 
 /// What [`SceneRenderer::encode_scene`] put in the frame's main pass: whether
@@ -46,6 +46,9 @@ pub struct Encoded {
     /// listed. None for a frame with no lamp in view, which binds no second
     /// pipeline.
     pub lamps: u32,
+    /// Triangles of the trees' models handed over: their faces toward the eye
+    /// ([`crate::trees::face_slots`]).
+    pub tree_triangles: u32,
     /// Far trees drawn (handed to the GPU, which drops those off screen or
     /// faded out): none when their block was skipped.
     pub far_trees: u32,
@@ -68,6 +71,13 @@ pub struct Encoded {
     /// The frame was drawn with the per-fragment haze pipelines: its eye
     /// was in water, and no other frame's is.
     pub under_water_pipelines: bool,
+}
+
+/// The trees drawn another way than the game's ([`SceneRenderer::draw_trees_as`]).
+struct TreesTried {
+    drawn: TreesDrawn,
+    whole: TreeModels,
+    hazed_by_pixel: wgpu::RenderPipeline,
 }
 
 /// What one frame draws, beyond the camera (already uploaded via
@@ -533,6 +543,9 @@ pub struct SceneRenderer {
     /// *instances* (where each one stands) change, which is
     /// [`crate::trees::TreeArena`]'s job, not this struct's.
     tree_models: TreeModels,
+    /// What the ways of drawing the trees that are held beside the game's need
+    /// ([`draw_trees_as`](Self::draw_trees_as)): none in the game.
+    trees_tried: Option<TreesTried>,
     /// Rebuilt every frame from the players in sight, and grown when it has to
     /// be. A figure is 216 vertices, so this stays small enough that reusing
     /// one buffer beats managing per-player ones.
@@ -750,6 +763,7 @@ impl SceneRenderer {
             tree_pipelines,
             cover_pipelines,
             tree_models,
+            trees_tried: None,
             figure_vertex_buffer,
             figure_capacity,
             props: Vec::new(),
@@ -784,8 +798,38 @@ impl SceneRenderer {
         // Where swaps dissolve no tree is swept: a tree stretched on one
         // frame is a jump, and what the sweep hides is a tree's height of
         // sky (issue #492).
-        self.tree_pipelines
-            .for_frame(arena.any_late() && self.dissolve.is_none())
+        let late = arena.any_late() && self.dissolve.is_none();
+        match &self.trees_tried {
+            Some(tried) if !tried.drawn.haze_at_corners && !late => &tried.hazed_by_pixel,
+            _ => self.tree_pipelines.for_frame(late),
+        }
+    }
+
+    /// **Draw the trees as `drawn` says** (#365), in every frame in which no node stands
+    /// late: how `--bench gate` holds another way beside the game's. `whole` are the models
+    /// with every face handed over ([`crate::render::load_whole_tree_models`]), asked for
+    /// once.
+    pub fn draw_trees_as(
+        &mut self,
+        device: &wgpu::Device,
+        drawn: TreesDrawn,
+        whole: impl FnOnce() -> TreeModels,
+    ) {
+        let format = self.format;
+        let tried = self.trees_tried.get_or_insert_with(|| TreesTried {
+            drawn,
+            whole: whole(),
+            hazed_by_pixel: crate::render::build_tried_tree_pipeline(device, format),
+        });
+        tried.drawn = drawn;
+    }
+
+    /// The models this frame's trees are drawn with.
+    fn models_drawn(&self) -> &TreeModels {
+        match &self.trees_tried {
+            Some(tried) if !tried.drawn.toward_the_eye => &tried.whole,
+            _ => &self.tree_models,
+        }
     }
 
     /// Whether [`tree_pipeline`](Self::tree_pipeline) is the one that
@@ -1636,7 +1680,7 @@ impl SceneRenderer {
                         }
                         pass.set_bind_group(1, origins, &[]);
                     }
-                    let models = self.tree_models.of(kind);
+                    let models = self.models_drawn().of(kind);
                     debug_assert_eq!(
                         ranges.len(),
                         models.len(),
@@ -1660,6 +1704,7 @@ impl SceneRenderer {
                             wgpu::IndexFormat::Uint32,
                         );
                         pass.draw_indexed(0..model.index_count, 0, 0..range.len() as u32);
+                        encoded.tree_triangles += model.index_count / 3 * range.len() as u32;
                     }
                 }
             }

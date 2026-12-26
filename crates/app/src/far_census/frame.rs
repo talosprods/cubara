@@ -14,7 +14,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use cubara_render::far_trees::{self, Fade, FarTreeSet, TreesInReach, REACH_MARGIN};
-use cubara_render::{faces_facing, TreeModelMesh, TreePlacement, TreeShapes};
+use cubara_render::{
+    face_slots, faces_facing, TreeModelMesh, TreePlacement, TreeShapes, TreeSlots,
+};
 use cubara_voxel::{Mesh, StructureRegistry};
 use cubara_world::{far_wood, light::FactsCache, TerrainBlocks};
 use glam::Mat4;
@@ -171,6 +173,11 @@ fn frame_of(gate_eye: &GateEye, biomes: Biomes) -> Counts {
     );
     let shapes = TreeShapes::of(&structures);
     let (oaks, silhouettes) = cubara_render::tree_model_meshes(&registry, &structures, &layer_of);
+    // And as they are handed over: of two faces of a model the one on the eye's side.
+    let slots_of = |models: &[TreeModelMesh]| -> Vec<TreeSlots> {
+        models.iter().map(|m| face_slots(m, false)).collect()
+    };
+    let (oak_slots, silhouette_slots) = (slots_of(&oaks), slots_of(&silhouettes));
 
     let schedule = node::schedule_within(rings.schedule(), rings.reach_chunks());
     let (min, max) = node::covered_box_3d(ChunkCoord::from_world_pos(gate_eye.eye), &schedule);
@@ -250,9 +257,9 @@ fn frame_of(gate_eye: &GateEye, biomes: Biomes) -> Counts {
             if n.trees.is_empty() || !frustum.intersects_aabb(&n.with_trees) {
                 continue;
             }
-            let models: &[TreeModelMesh] = match n.tree_model {
-                cubara_render::TreeModel::Oak => &oaks,
-                cubara_render::TreeModel::Silhouette => &silhouettes,
+            let (models, slots) = match n.tree_model {
+                cubara_render::TreeModel::Oak => (&oaks, &oak_slots),
+                cubara_render::TreeModel::Silhouette => (&silhouettes, &silhouette_slots),
             };
             for t in &n.trees {
                 let model = &models[shapes.form(t)];
@@ -264,6 +271,29 @@ fn frame_of(gate_eye: &GateEye, biomes: Biomes) -> Counts {
                     let at = [t3[0], t3[1], t3[2]]
                         .map(|i| on_tree(model.vertices[i as usize].position, foot, t.look.turn));
                     add(&mut counts, key.clone(), fate(at, (eye, view_proj)));
+                }
+                let key = (
+                    "near trees' models, handed over",
+                    format!("level {}", n.level),
+                );
+                for slot in slots[shapes.form(t)].corners.chunks(4) {
+                    let own = |k: usize, side: usize| {
+                        on_tree(slot[k].faces[side].position, foot, t.look.turn)
+                    };
+                    // Where the slot's one face goes over into the other, and which way the
+                    // axis they lie across runs, on the tree as it is turned.
+                    let [axis, at] = slot[0].slot;
+                    let unit = |of: f32| {
+                        let mut p = [0.5, 0.0, 0.5];
+                        p[axis as usize] = of;
+                        on_tree(p, foot, t.look.turn)
+                    };
+                    let way = unit(at + 1.0) - unit(at);
+                    let side = usize::from((eye - unit(at)).dot(way) <= 0.0);
+                    for [a, b, c] in [[0, 1, 2], [0, 2, 3]] {
+                        let at = [own(a, side), own(b, side), own(c, side)];
+                        add(&mut counts, key.clone(), fate(at, (eye, view_proj)));
+                    }
                 }
                 let key = ("near trees", format!("level {}", n.level));
                 add(&mut counts, key, [1.0, 0.0, 0.0, 0.0]);

@@ -213,6 +213,26 @@ pub fn load_tree_models(
     queue: &wgpu::Queue,
     assets: &MeshAssets,
 ) -> crate::trees::TreeModels {
+    tree_models_of(device, queue, assets, false)
+}
+
+/// [`load_tree_models`] with every face of a model handed over, those that look away from
+/// the eye too: for `--bench gate` to hold beside it
+/// ([`TreesDrawn`](crate::trees::TreesDrawn), #365).
+pub fn load_whole_tree_models(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    assets: &MeshAssets,
+) -> crate::trees::TreeModels {
+    tree_models_of(device, queue, assets, true)
+}
+
+fn tree_models_of(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    assets: &MeshAssets,
+    each_its_own: bool,
+) -> crate::trees::TreeModels {
     let layer_of = |name: &str| assets.layers.layer_of(name);
     crate::trees::build_tree_models(
         device,
@@ -220,6 +240,7 @@ pub fn load_tree_models(
         &assets.registry,
         &assets.structures,
         &layer_of,
+        each_its_own,
     )
 }
 
@@ -3276,38 +3297,41 @@ pub fn build_figure_pipeline(
     })
 }
 
-/// What `trees.wgsl` reads of a tree-model vertex **at rest** (`vs_main`):
-/// everything but [`TreeVertex::upper`](crate::trees::TreeVertex::upper),
+/// What `trees.wgsl` reads of a corner of a tree model **at rest** (`vs_main`):
+/// everything but [`TreeCorner::upper`](crate::trees::TreeCorner::upper),
 /// which only a late node's sweep reads ([`TREE_LATE_VERTEX_ATTRS`]).
-const TREE_VERTEX_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
-    0 => Float32x3, // position
-    1 => Float32x3, // normal
-    2 => Float32x2, // uv
-    3 => Float32,   // layer
-    4 => Float32x3, // color
-    5 => Float32,   // open
+const TREE_VERTEX_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    0 => Float32x3,  // the face that looks the positive way: position
+    1 => Float32x4,  // uv, layer, open
+    2 => Float32x3,  // color
+    3 => Float32x3,  // the face that looks the other way: the same three
+    4 => Float32x4,
+    5 => Float32x3,
+    10 => Float32x2, // the slot's axis, and where along it the eye goes over
 ];
 
 /// [`TREE_VERTEX_ATTRS`] and `upper` behind them, for `vs_late` (issue
 /// #423): the same offsets, one attribute more.
-const TREE_LATE_VERTEX_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
-    0 => Float32x3, // position
-    1 => Float32x3, // normal
-    2 => Float32x2, // uv
-    3 => Float32,   // layer
-    4 => Float32x3, // color
-    5 => Float32,   // open
-    9 => Float32,   // upper: which way the corner sweeps when its node is late
+const TREE_LATE_VERTEX_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+    0 => Float32x3,
+    1 => Float32x4,
+    2 => Float32x3,
+    3 => Float32x3,
+    4 => Float32x4,
+    5 => Float32x3,
+    10 => Float32x2,
+    9 => Float32x2, // upper: which way each corner sweeps when its node is late
 ];
 
-/// One tree-model vertex (`crate::trees::TreeVertex`): local position,
-/// normal, this corner's own tile coordinate, texture layer (or negative for
-/// "use `color`"), a flat colour, and how open the corner is (its baked AO)
+/// One corner of a slot of a tree model (`crate::trees::TreeCorner`): per face of the
+/// slot its local position, its own tile coordinate, texture layer (or negative for
+/// "use `color`") and how open it is (its baked AO), and a flat colour; and
+/// between which places of the eye the one goes over into the other
 /// -- and, with `late`, which way a late node's sweep moves it (`upper`).
-/// One buffer for both: its stride is the whole vertex's either way.
+/// One buffer for both: its stride is the whole corner's either way.
 pub const fn tree_vertex_layout(late: bool) -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
-        array_stride: std::mem::size_of::<crate::trees::TreeVertex>() as wgpu::BufferAddress,
+        array_stride: std::mem::size_of::<crate::trees::TreeCorner>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: if late {
             &TREE_LATE_VERTEX_ATTRS
@@ -3440,6 +3464,30 @@ pub(crate) fn build_tree_dissolve_pipeline(
         immediate_size: 0,
     });
     let entry = ("vs_dissolve", "fs_dissolve");
+    tree_pipeline_of(device, format, &shader, &layout, entry, false)
+}
+
+/// The resting trees' pipeline with the haze worked out at every pixel (#365;
+/// `trees_tried.wgsl`), for `--bench gate` to hold beside the game's
+/// ([`TreesDrawn`](crate::trees::TreesDrawn)).
+pub(crate) fn build_tried_tree_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("tree-tried-shader"),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::trees_tried_wgsl().into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tree-tried-layout"),
+        bind_group_layouts: &[
+            Some(&camera_bind_group_layout(device)),
+            Some(&origins_bind_group_layout(device)),
+            Some(&crate::materials::bind_group_layout(device)),
+        ],
+        immediate_size: 0,
+    });
+    let entry = ("vs_pixel", "fs_pixel");
     tree_pipeline_of(device, format, &shader, &layout, entry, false)
 }
 
@@ -4281,6 +4329,100 @@ mod tests {
         let far = |(a, b): (&u8, &u8)| a.abs_diff(*b);
         let most = shared.iter().zip(&old).map(far).max();
         assert!(most <= Some(2), "off by {most:?} of 255");
+    }
+
+    /// **However its near trees are drawn, a frame is the same picture** (#365,
+    /// [`TreesDrawn`](crate::trees::TreesDrawn)): handing over only the faces on the eye's side
+    /// changes no pixel -- of trees turned every way, over and under the eye -- and the haze
+    /// worked out at a face's corners is that of every pixel of it, but for rounding.
+    #[test]
+    fn a_frame_is_the_same_however_its_near_trees_are_drawn() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        use crate::trees::{TreeModel, TreePlacement, TreesDrawn};
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 100.0, 8.0),
+            look_dir: glam::Vec3::new(1.0, -0.1, 0.2).normalize(),
+        };
+        let Some((mut r, assets)) = Renderer::offscreen(960, 540, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu(
+                "a_frame_is_the_same_however_its_near_trees_are_drawn",
+            );
+            return;
+        };
+        // From close by to where the haze is thick, on both sides of the view.
+        let field: Vec<TreePlacement> = (0..400)
+            .map(|k: i32| {
+                let away = 20 + 3 * k;
+                TreePlacement {
+                    base: [
+                        8 + away,
+                        100 - away / 4 + k * 7 % 40,
+                        8 + (k * 13 % 17 - 6) * away / 12,
+                    ],
+                    height: 5 + k % 3,
+                    morph: 0,
+                    rise: 0,
+                    drop: 0,
+                    boxes: false,
+                    look: cubara_voxel::TreeLook {
+                        turn: (k % 4) as u8,
+                        ..Default::default()
+                    },
+                }
+            })
+            .collect();
+        let of = |toward_the_eye, haze_at_corners| TreesDrawn {
+            toward_the_eye,
+            haze_at_corners,
+        };
+        for model in [TreeModel::Oak, TreeModel::Silhouette] {
+            r.set_standin_trees(3, model, Vec::new());
+            // (The first frame after a start may still be without its own light.)
+            bare_frame(&mut r, pose);
+            bare_frame(&mut r, pose);
+            let bare = r.read_frame().expect("an offscreen frame").pixels;
+            r.set_standin_trees(3, model, field.clone());
+            let mut drawn = |way: TreesDrawn| {
+                let (device, queue) = (r.device.clone(), r.queue.clone());
+                r.scene.draw_trees_as(&device, way, || {
+                    load_whole_tree_models(&device, &queue, &assets)
+                });
+                bare_frame(&mut r, pose);
+                let frame = r.read_frame().expect("an offscreen frame").pixels;
+                (frame, r.last_work().encoded.tree_triangles)
+            };
+            let (whole, all) = drawn(of(false, true));
+            let (game, handed) = drawn(TreesDrawn::GAME);
+            let trees = whole.chunks(4).zip(bare.chunks(4));
+            let shown = trees.filter(|(a, b)| a != b).count();
+            assert!(shown > 50_000, "{model:?}: only {shown} pixels of trees");
+            assert!(
+                10 * handed <= 6 * all && handed > 0,
+                "{model:?}: {handed} of {all} triangles handed over"
+            );
+            let off = |a: &[u8], b: &[u8]| {
+                let far = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b));
+                (far.clone().filter(|&d| d > 0).count(), far.max())
+            };
+            assert_eq!(
+                off(&game, &whole),
+                (0, Some(0)),
+                "{model:?}: a face is missing"
+            );
+            let (by_pixel, _) = drawn(of(true, false));
+            let (changed, most) = off(&game, &by_pixel);
+            println!(
+                "{model:?}: {shown} pixels of trees, haze off by {most:?} in {changed} numbers"
+            );
+            assert!(
+                most <= Some(1),
+                "{model:?}: the haze is off by {most:?} of 255"
+            );
+            let (old, _) = drawn(of(false, false));
+            assert_eq!(off(&old, &by_pixel), (0, Some(0)), "{model:?}: by pixel");
+        }
     }
 
     #[test]
