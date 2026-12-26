@@ -1798,7 +1798,7 @@ fn main() {
                 let line = if whole {
                     bench::gate_line(&tries, 1000.0).1
                 } else {
-                    bench::some_eyes_line(&tries)
+                    bench::some_eyes_line(&tries, &ways)
                 };
                 log::info!("{line} | {}", bench::eyes_line(&eyes));
                 return;

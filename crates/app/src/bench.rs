@@ -1236,10 +1236,14 @@ pub fn eyes_named(eyes: &[GateEye], names: Option<&str>) -> Result<Vec<GateEye>,
 }
 
 /// What [`gate_line`] would say, for a run that is not the whole gate: some of its eyes, or
-/// ways that are tried. Never that the gate is met.
+/// ways that are tried, whose rates stand in lines of their own. Never that the gate is met.
 pub fn some_eyes_line(
     tries: &[(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)],
+    ways: &Tries,
 ) -> String {
+    if !ways.each.is_empty() {
+        return "NOT THE GATE: read the lines that begin with WAY".to_string();
+    }
     let each = tries.iter().map(|(quality, results)| {
         let (_, parts) = verdict_at(results, 1000.0);
         format!("{}: {parts}", quality.name())
@@ -1705,8 +1709,6 @@ mod tests {
         assert_eq!(best_quality(&t, 1000.0), None);
     }
 
-    /// `Off` cannot pass the gate: without the far terrain the flight eye
-    /// sees nothing, and it must see something.
     /// Some of the gate's eyes, or a way that is tried, never read as the gate met.
     #[test]
     fn a_part_of_the_gate_is_not_the_gate() {
@@ -1717,11 +1719,21 @@ mod tests {
         let fast = eyes
             .into_iter()
             .map(|eye| (eye, Outcome::Measured { fps: 5000.0 }));
-        let line = some_eyes_line(&[(FarQuality::Low, fast.collect())]);
+        let fast = [(FarQuality::Low, fast.collect())];
+        let line = some_eyes_line(&fast, &Tries::default());
         assert!(line.contains("flight 5000 FPS"), "{line}");
         assert!(!line.contains("GATE: MET"), "{line}");
+        // (With ways tried the rate of the last one is nobody's result.)
+        let ways = Tries::of(Some("game/no-near"), 1).expect("ways");
+        let line = some_eyes_line(&fast, &ways);
+        assert!(
+            !line.contains("FPS") && !line.contains("GATE: MET"),
+            "{line}"
+        );
     }
 
+    /// `Off` cannot pass the gate: without the far terrain the flight eye
+    /// sees nothing, and it must see something.
     #[test]
     fn off_never_meets_the_gate() {
         let off = vec![(

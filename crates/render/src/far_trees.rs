@@ -2019,6 +2019,26 @@ mod tests {
                         t.foot
                     );
                 }
+                // And by the boxes it is drawn as, not by the box it is held against the view
+                // with: none with a corner in the view is missing.
+                for t in in_reach.trees.iter().filter(|t| !handed.contains(&key(t))) {
+                    let s = &stand_ins[t.height as usize];
+                    let foot = Vec3::from(t.foot);
+                    let away = (foot + Vec3::Y * (s.tall / 2.0)).distance(eye);
+                    if tree_scale(s.seen, away, k, Fade::GAME) == 0.0 {
+                        continue;
+                    }
+                    let mut corners = s.boxes.iter().flat_map(|b| {
+                        let at = move |i: usize, a: usize| [b.min[a], b.max[a]][(i >> a) & 1];
+                        (0..8).map(move |i| Vec3::new(at(i, 0) - 0.5, at(i, 1), at(i, 2) - 0.5))
+                    });
+                    let seen = |p: Vec3| frustum.intersects_aabb(&Aabb::new(foot + p, foot + p));
+                    assert!(
+                        !corners.any(seen),
+                        "{height} rows, eye {eye}: form {} at {foot} is in view, not handed over",
+                        t.height
+                    );
+                }
                 shown += out.len();
                 trials += 1;
             }
@@ -2141,19 +2161,17 @@ mod tests {
             let mut across = columns.filter(|&x| (0..height).any(|y| changed(x, y)));
             let first = across.next().expect("a tree");
             let across = across.next_back().unwrap_or(first) + 1 - first;
+            // By its boxes: a crown's topmost leaves may stand out of them.
             let side =
                 |end: fn(&StandInBox) -> f32| s.boxes.iter().map(end).fold(f32::MIN, f32::max);
             let wide = (side(|b| b.max[2]) + side(|b| -b.min[2])) * a_block;
+            let tall = (side(|b| b.max[1]) + side(|b| -b.min[1])) * a_block;
             // (Its crown is some blocks nearer than its trunk, so a little larger than that.)
             let is = |seen: u32, own: f32| {
                 let seen = seen as f32;
                 seen > own - 2.0 && seen < own * 1.08 + 2.0
             };
-            assert!(
-                is(down, s.tall * a_block),
-                "form {k}, {} blocks: {down} rows",
-                s.tall
-            );
+            assert!(is(down, tall), "form {k}: {down} rows for {tall}");
             assert!(is(across, wide), "form {k}: {across} columns for {wide}");
         }
     }
