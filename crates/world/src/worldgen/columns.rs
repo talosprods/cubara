@@ -1,7 +1,8 @@
 //! The columns one job asks for, each worked out once.
 
+use super::biome::BiomeId;
 use super::Column;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 /// **The columns of an area, worked out when they are first asked for**
 /// ([`WorldGen::remembering`](super::WorldGen::remembering)).
@@ -21,16 +22,49 @@ pub(super) struct Columns {
     side: [usize; 2],
     /// [`Column::packed`], row by row (`z` outer); 0 for one not asked yet.
     words: Vec<AtomicU64>,
+    /// In the same order one more than the number of its biome: a node asks that of a column
+    /// for its top and for every side that shows. 0 for one not asked yet; empty in a world
+    /// without biomes.
+    lands: Vec<AtomicU8>,
 }
 
 impl Columns {
-    /// Nothing yet, for the columns of `[min, max]` (blocks, inclusive).
-    pub(super) fn over(min: [i32; 2], max: [i32; 2]) -> Self {
+    /// Nothing yet, for the columns of `[min, max]` (blocks, inclusive) of a world with
+    /// `biomes` or without.
+    pub(super) fn over(min: [i32; 2], max: [i32; 2], biomes: bool) -> Self {
         let side = [0, 1].map(|k| (max[k] - min[k] + 1) as usize);
+        let lands = if biomes { side[0] * side[1] } else { 0 };
         Self {
             min,
             side,
             words: (0..side[0] * side[1]).map(|_| AtomicU64::new(0)).collect(),
+            lands: (0..lands).map(|_| AtomicU8::new(0)).collect(),
+        }
+    }
+
+    /// Where the column `(x, z)` is kept, for one inside the area.
+    #[inline]
+    fn slot(&self, x: i32, z: i32) -> Option<usize> {
+        let (i, j) = (x.wrapping_sub(self.min[0]), z.wrapping_sub(self.min[1]));
+        // A negative one is past the end as well, unsigned.
+        let (i, j) = (i as u32 as usize, j as u32 as usize);
+        (i < self.side[0] && j < self.side[1]).then_some(j * self.side[0] + i)
+    }
+
+    /// The biome of the column `(x, z)`, from `ask` the first time; every time, for one
+    /// outside the area.
+    #[inline]
+    pub(super) fn land(&self, x: i32, z: i32, ask: impl FnOnce() -> BiomeId) -> BiomeId {
+        let Some(slot) = self.slot(x, z).and_then(|i| self.lands.get(i)) else {
+            return ask();
+        };
+        match slot.load(Ordering::Relaxed) {
+            0 => {
+                let land = ask();
+                slot.store(land.0 + 1, Ordering::Relaxed);
+                land
+            }
+            kept => BiomeId(kept - 1),
         }
     }
 
@@ -38,13 +72,9 @@ impl Columns {
     /// every time, for one outside the area.
     #[inline]
     pub(super) fn get(&self, x: i32, z: i32, work_out: impl FnOnce() -> Column) -> Column {
-        let (i, j) = (x.wrapping_sub(self.min[0]), z.wrapping_sub(self.min[1]));
-        // A negative one is past the end as well, unsigned.
-        let (i, j) = (i as u32 as usize, j as u32 as usize);
-        if i >= self.side[0] || j >= self.side[1] {
+        let Some(slot) = self.slot(x, z).map(|i| &self.words[i]) else {
             return work_out();
-        }
-        let slot = &self.words[j * self.side[0] + i];
+        };
         let word = slot.load(Ordering::Relaxed);
         if word != 0 {
             return Column::unpacked(word);
@@ -117,14 +147,22 @@ mod tests {
         assert_eq!(distinct.len(), words.len(), "two columns share a word");
     }
 
-    /// Inside the area a column is worked out once and then read; outside it,
-    /// right beside every edge, it is worked out every time and never taken
+    /// Inside the area a column is worked out once and then read, and so is its land;
+    /// outside it, right beside every edge, it is worked out every time and never taken
     /// for a column inside.
     #[test]
     fn a_column_is_worked_out_once_inside_the_area_only() {
         let (min, max) = ([-7, 12], [4, 20]);
-        let columns = Columns::over(min, max);
+        let columns = Columns::over(min, max, true);
         let calls = std::cell::Cell::new(0);
+        let lands = std::cell::Cell::new(0);
+        let land = |x: i32, z: i32| BiomeId((x * 7 + z).rem_euclid(9) as u8);
+        let ask_land = |x: i32, z: i32| {
+            columns.land(x, z, || {
+                lands.set(lands.get() + 1);
+                land(x, z)
+            })
+        };
         let ask = |x: i32, z: i32| {
             columns.get(x, z, || {
                 calls.set(calls.get() + 1);
@@ -141,6 +179,9 @@ mod tests {
                     let worked_out = calls.get() - before;
                     let expected = usize::from(round == 0 || !inside(x, z));
                     assert_eq!(worked_out, expected, "({x}, {z}), round {round}");
+                    let before = lands.get();
+                    assert_eq!(ask_land(x, z), land(x, z), "({x}, {z})");
+                    assert_eq!(lands.get() - before, expected, "({x}, {z}), round {round}");
                 }
             }
         }

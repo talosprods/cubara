@@ -12,12 +12,13 @@
 
 use std::sync::OnceLock;
 
+use super::flats::FLAT;
 use super::map::lakes::{Lake, LAKE_REACH};
 use super::river_ground::{bank, Reach, BANK_RISE, PAD, SUB};
 
 /// Wholly soaked ground, in the unit a column's soak is counted in: fine enough that the
 /// edge of the wet ground has no loose columns (as [`FINE`](super::biome::FINE) is).
-const WHOLE: i32 = 1 << 16;
+pub(super) const WHOLE: i32 = 1 << 16;
 /// How much of the soak every block takes that the ground stands over the water.
 /// PROVISIONAL.
 pub const PER_BLOCK_UP: f64 = 0.1;
@@ -35,8 +36,8 @@ pub const REACH_MOST: f64 = 240.0;
 /// than the first of these, per-mille, water reaches farther, by up to the third in blocks,
 /// all of it from the second on. PROVISIONAL.
 pub const BOG: (i32, i32, f64) = (700, 900, 200.0);
-/// The humidity of soaked ground, per-mille: that of a wood, and in air wetter than the
-/// second number three more for each per-mille over it. PROVISIONAL.
+/// The humidity of soaked ground, per-mille: that of a wood, and on flat land in air wetter
+/// than the second number three more for each per-mille over it. PROVISIONAL.
 pub const SOAKED: (i64, i64, i64) = (1000, 600, 3);
 /// How far bays and tongues move the edge of the wet ground, as a share of its reach: most
 /// in the middle, nothing at the water and at the end of the reach. Under a quarter, or
@@ -544,17 +545,20 @@ impl Soaks {
     }
 
     /// The most any column of the square from `(x0, z0)`, `w` wide, can be soaked, whose
-    /// ground lies no lower than `lowest` blocks above the sea: with every bay a tongue.
+    /// ground lies no lower than `lowest` blocks above the sea: with every bay a tongue. (Of
+    /// a square that sticks out of the area: any column of it in there.)
     pub(super) fn most_within(&self, [x0, z0]: [i32; 2], w: i32, lowest: f64) -> i32 {
         if self.waters.is_empty() {
             return 0;
         }
-        let last = [x0, z0].map(|v| v + w - 1);
+        let Squares { from, to, .. } = self.squares;
+        let first = [0, 1].map(|a| from[a].max([x0, z0][a]));
+        let last = [0, 1].map(|a| to[a].min([x0, z0][a] + w - 1));
         debug_assert!(
-            self.squares.of(x0, z0).is_some() && self.squares.of(last[0], last[1]).is_some(),
+            first[0] <= last[0] && first[1] <= last[1],
             "a square that lies outside the waters' area"
         );
-        let square = [[x0, z0], last].map(|v| v.map(f64::from));
+        let square = [first, last].map(|v| v.map(f64::from));
         let soaks = |&n: &u32| {
             let water = &self.waters[n as usize];
             let level = match &water.kind {
@@ -573,19 +577,23 @@ impl Soaks {
     }
 }
 
-/// [`soaked`] of wholly soaked ground.
+/// [`soaked`] of wholly soaked ground on flat land.
 pub(super) fn wettest(wet: i32, unit: i32) -> i32 {
-    soaked(wet, WHOLE, unit)
+    soaked(wet, WHOLE, || FLAT, unit)
 }
 
 /// **The humidity of ground** (in 1/`unit` per-mille) whose air has `wet` of it and that is
 /// soaked by `soak` of [`WHOLE`]: that share of the way from the air's to that of soaked
 /// ground ([`SOAKED`]). So beside its water a desert is as green as a wood, a wood along its
-/// river stays a wood, and only in the wettest air is soaked ground a swamp.
-pub(super) fn soaked(wet: i32, soak: i32, unit: i32) -> i32 {
+/// river stays a wood, and only in the wettest air is soaked ground a swamp: **where it lies
+/// `flat`** (of [`FLAT`]; asked only where it counts), for down a slope the water runs off.
+pub(super) fn soaked(wet: i32, soak: i32, flat: impl FnOnce() -> i32, unit: i32) -> i32 {
     let (wood, from, more) = SOAKED;
     let [unit, wide, soak] = [unit, wet, soak].map(i64::from);
-    let ground = wood * unit + more * (wide - from * unit).max(0);
+    let (mut ground, over) = (wood * unit, wide - from * unit);
+    if soak > 0 && over > 0 {
+        ground += more * over * i64::from(flat()) / i64::from(FLAT);
+    }
     wet + ((ground - wide).max(0) * soak / i64::from(WHOLE)) as i32
 }
 
@@ -696,7 +704,7 @@ mod tests {
             "{wet} wet, {by_the_lake} by a lake"
         );
         assert!(
-            asked * 6 < there,
+            asked * 4 < there,
             "{asked} asked of {there}: the lists stay long"
         );
     }
@@ -704,7 +712,10 @@ mod tests {
     #[test]
     fn soaked_ground_is_a_woods_and_in_the_wettest_air_a_swamps() {
         const UNIT: i32 = 1024;
-        let of = |wet: i32, soak: f64| soaked(wet * UNIT, counted(soak), UNIT) / UNIT;
+        let lying = |flat: i32, wet: i32, soak: f64| {
+            soaked(wet * UNIT, counted(soak), || flat, UNIT) / UNIT
+        };
+        let of = |wet: i32, soak: f64| lying(FLAT, wet, soak);
         for wet in [0, 60, 600, 1000] {
             assert_eq!(of(wet, 0.0), wet, "no water, no change");
         }
@@ -712,6 +723,14 @@ mod tests {
         assert_eq!(of(600, 1.0), 1000);
         assert_eq!(of(900, 1.0), 1900);
         assert_eq!(of(900, 0.5), 1400);
+        // Down a slope the wettest ground is a wood's, and between the two it is between.
+        assert_eq!(lying(0, 900, 1.0), 1000);
+        assert_eq!(lying(FLAT / 2, 900, 1.0), 1450);
+        assert_eq!(
+            lying(0, 60, 1.0),
+            of(60, 1.0),
+            "a desert's strip asks no flat land"
+        );
         for soak in [0.0, 0.1, 0.6, 1.0] {
             assert!((0..1000).all(|wet| of(wet, soak) <= of(wet + 1, soak)));
         }

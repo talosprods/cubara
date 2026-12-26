@@ -1966,6 +1966,12 @@ impl View<'_> {
         Tile { i0, j0, w, h, g }
     }
 
+    /// [`ground_lod`](Self::ground_lod) at a column, or at the nearest one of the view's area.
+    pub(crate) fn ground_in_reach(&self, x: i32, z: i32) -> i32 {
+        let ([x0, z0], [x1, z1]) = self.area;
+        self.ground_lod(x.clamp(x0, x1), z.clamp(z0, z1))
+    }
+
     /// As [`Maps::ground_lod`]: the ground with the rise that stands in for the
     /// finer levels this view's map level leaves out. The rises add up: map level
     /// 1 stands in for 2 and for 3.

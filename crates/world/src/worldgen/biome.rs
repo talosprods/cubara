@@ -124,10 +124,11 @@ impl Air {
         }
     }
 
-    /// The air over ground that the water beside it soaks by `soak`: the humidity is then
-    /// the ground's ([`soaked`](super::soak::soaked)).
-    pub fn soaked(self, soak: i32) -> Self {
-        let wet = super::soak::soaked(self.wet, soak, FINE);
+    /// The air over ground that the water beside it soaks by `soak` and that lies as `flat`
+    /// as [`flats`](super::flats) says: the humidity is then the ground's
+    /// ([`soaked`](super::soak::soaked)).
+    pub fn soaked(self, soak: i32, flat: impl FnOnce() -> i32) -> Self {
+        let wet = super::soak::soaked(self.wet, soak, flat, FINE);
         Self { wet, ..self }
     }
 
@@ -582,6 +583,11 @@ impl Surfaces {
         wet + BEND_WET * FINE < self.pools_from
     }
 
+    /// Whether `land` has pools.
+    pub fn has_pools(&self, land: BiomeId) -> bool {
+        self.pools[usize::from(land.0)].is_some()
+    }
+
     /// Whether a place whose patches' value is `patch` lies as deep in one as the pools of any
     /// land do.
     pub fn is_deep_in_a_patch(&self, patch: i32) -> bool {
@@ -690,7 +696,16 @@ pub struct AirView {
     i0: i32,
     j0: i32,
     n: usize,
-    nodes: Vec<(OnceLock<Air>, OnceLock<Bend>)>,
+    nodes: Vec<Kept>,
+}
+
+/// What is kept of a point: its air, its bend, and of the cell it is the lowest corner of the
+/// one biome of all its columns, if there is one.
+#[derive(Default)]
+struct Kept {
+    still: OnceLock<Air>,
+    bend: OnceLock<Bend>,
+    land: OnceLock<Option<BiomeId>>,
 }
 
 impl AirView {
@@ -709,7 +724,7 @@ impl AirView {
         }
     }
 
-    fn kept(&self, i: i32, j: i32) -> Option<&(OnceLock<Air>, OnceLock<Bend>)> {
+    fn kept(&self, i: i32, j: i32) -> Option<&Kept> {
         let (a, b) = (i - self.i0, j - self.j0);
         if a < 0 || b < 0 || a as usize >= self.n {
             return None;
@@ -720,19 +735,25 @@ impl AirView {
     /// The air at the point `(i, j)`, its bend not in it.
     pub fn still(&self, i: i32, j: i32, make: impl Fn() -> Air) -> Air {
         self.kept(i, j)
-            .map_or_else(&make, |(air, _)| *air.get_or_init(&make))
+            .map_or_else(&make, |kept| *kept.still.get_or_init(&make))
     }
 
     /// The bend at the point `(i, j)`.
     pub fn bend(&self, i: i32, j: i32, make: impl Fn() -> Bend) -> Bend {
         self.kept(i, j)
-            .map_or_else(&make, |(_, bend)| *bend.get_or_init(&make))
+            .map_or_else(&make, |kept| *kept.bend.get_or_init(&make))
+    }
+
+    /// The one biome of every column of the cell whose lowest corner is `(i, j)`.
+    pub fn land(&self, i: i32, j: i32, make: impl Fn() -> Option<BiomeId>) -> Option<BiomeId> {
+        self.kept(i, j)
+            .map_or_else(&make, |kept| *kept.land.get_or_init(&make))
     }
 }
 
 /// The air at a column: `node(i, j)` is that at the lattice's point `(i, j)`.
 pub fn air_between(x: i32, z: i32, node: impl Fn(i32, i32) -> Air) -> Air {
-    Air::of_values(mixed(x, z, |i, j| node(i, j).values()))
+    Air::of_values(mixed(NODE, x, z, |i, j| node(i, j).values()))
 }
 
 /// The bend at a point of the lattice.
@@ -768,18 +789,22 @@ pub fn bend_node(seed: u64, x: i32, z: i32) -> Bend {
 
 /// The bend at a column of the maps' seed.
 pub fn bend_at(seed: u64, x: i32, z: i32) -> Bend {
-    let [t, wet, patch] = mixed(x, z, |i, j| {
+    let [t, wet, patch] = mixed(NODE, x, z, |i, j| {
         let b = bend_node(seed, i * NODE, j * NODE);
         [b.t, b.wet, b.patch]
     });
     Bend { t, wet, patch }
 }
 
-/// The one mix: `node(i, j)` is what lies at the lattice's point `(i, j)`; the four round
-/// a column by their share of its cell, which is a whole number of 64ths ([`FINE`]). A
-/// point that has no share in it is not asked.
-fn mixed<const N: usize>(x: i32, z: i32, node: impl Fn(i32, i32) -> [i32; N]) -> [i32; N] {
-    let n = NODE;
+/// The one mix: `node(i, j)` is what lies at the point `(i, j)` of a lattice `n` blocks apart;
+/// the four round a column by their share of its cell, which is a whole number of `n * n`ths
+/// ([`FINE`]). A point that has no share in it is not asked.
+pub(super) fn mixed<const N: usize>(
+    n: i32,
+    x: i32,
+    z: i32,
+    node: impl Fn(i32, i32) -> [i32; N],
+) -> [i32; N] {
     let (i, j) = (x.div_euclid(n), z.div_euclid(n));
     let (u, v) = (x - i * n, z - j * n);
     let mut sum = [n * n / 2; N];

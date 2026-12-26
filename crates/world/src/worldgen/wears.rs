@@ -15,10 +15,11 @@ use super::biome::{
     Surfaces, NODE,
 };
 use super::climate::{ClimateRow, ClimateView};
+use super::flats::{self, Flats, FLAT};
 use super::hydro::Hydro;
 use super::map::steepness::Steepness;
 use super::river_ground::{Reach, PAD};
-use super::soak::{Lies, Soaks};
+use super::soak::{Lies, Soaks, WHOLE};
 use super::{
     ChunkCells, Column, Cover, Ground, GroundLayer, WorldGen, GROUND_DIRECTIONS, PICKED_GROUND,
     SEA_LEVEL, SOIL_DEPTH,
@@ -29,9 +30,9 @@ use super::{
 /// asked lie too far apart to share a point).
 const AIR_KEPT_SIDE: i32 = 1_024;
 
-/// The widest far quad that shows what a river wets: on wider ones no strip is whole
-/// ([`Soaks::over`]).
-const SOAKED_QUAD: i32 = 256;
+/// The widest far quad that shows what a river wets: a strip or a swamp is a few hundred
+/// blocks wide, and of wider quads no chain without a gap ([`Soaks::over`]).
+pub(super) const SOAKED_QUAD: i32 = 64;
 
 /// The widest far quad that shows a swamp. What makes one are the brooks of map level 3, which
 /// the lines of wider quads' own levels do not have: up to this width a patch asks for them,
@@ -40,12 +41,23 @@ const SWAMP_QUAD: (i32, i32) = (64, 750);
 /// The quads that ask the lines of map level 3.
 const BROOKS: i32 = 32;
 
+/// **Where a swamp holds shallow water** ([`WorldGen::with_pools`]): on one step of the land in
+/// so many. A patch of mud is some three steps wide: it holds one sheet of water, or two far
+/// apart, and never a stair of them. PROVISIONAL, as the next two are.
+const POOL_EVERY: i32 = 3;
+/// How flat the land must lie for it (of [`FLAT`]).
+const POOL_FLAT: i32 = FLAT * 2 / 5;
+/// How much of a block its bed must stand over the next step down: the bank of mud on that side.
+const POOL_BANK: f64 = 0.2;
+
 /// What a job's area knows of the climate, taken once: an accelerator, never a
 /// source. A column outside it is answered as one asked alone.
 #[derive(Clone, Default)]
 pub(crate) struct Skies {
     climate: Option<Arc<ClimateView>>,
     air: Option<Arc<AirView>>,
+    /// How flat the land lies, for a job over single columns.
+    flats: Option<Arc<Flats>>,
     /// The waters of a far patch of wide quads, whose own ground has no river in it. Every
     /// other job has them with its rivers ([`WorldGen::with_soaks`]).
     soaks: Option<Arc<FarSoaks>>,
@@ -134,6 +146,7 @@ impl WorldGen {
         Skies {
             climate: Some(self.maps.climate_square(x, z)),
             air: narrow.then(|| Arc::new(AirView::over(min, max))),
+            flats: Some(Arc::new(Flats::over(min, max))),
             soaks: None,
         }
     }
@@ -148,6 +161,7 @@ impl WorldGen {
         Skies {
             climate: Some(Arc::new(ClimateView::of_quads(&self.maps, min, max, q))),
             air: None,
+            flats: None,
             soaks: (q <= SOAKED_QUAD).then(|| {
                 Arc::new(FarSoaks {
                     q,
@@ -258,30 +272,64 @@ impl WorldGen {
 
     /// [`soaked_air`](Self::soaked_air) of a column whose own `air` is known.
     fn soaked(&self, [x, z]: [i32; 2], air: Air) -> Air {
-        air.soaked(self.with_soaks(x, z, |soaks| {
+        let soak = self.with_soaks(x, z, |soaks| {
             soaks.at([x, z], || self.land_height(x, z), air.patch, || None)
-        }))
+        });
+        air.soaked(soak, || self.flat_at(x, z))
     }
 
-    /// **The shallow pools of a swamp** (§5): in the heart of its mud a column's top block is
-    /// water instead, where the ground holds it: no column beside it stands lower. So a pool
-    /// is as level as the terrace it lies on and closed all round, on the edge of a step its
-    /// rim is left standing, and no water of a pool runs. (Wide far quads show the swamp
+    /// How flat the land lies round a column, of [`FLAT`].
+    fn flat_at(&self, x: i32, z: i32) -> i32 {
+        let height = |x, z| self.plane_before_rivers(x, z);
+        match self.skies.flats.as_deref().filter(|f| f.covers(x, z)) {
+            Some(flats) => flats.at(x, z, height),
+            None => Flats::over([x, z], [x, z]).at(x, z, height),
+        }
+    }
+
+    /// Whether the land round a column lies flat enough for the pools of a swamp.
+    #[cfg(any(test, feature = "test-land"))]
+    pub(super) fn lies_flat(&self, x: i32, z: i32) -> bool {
+        self.flat_at(x, z) >= POOL_FLAT
+    }
+
+    /// The same for the middle of a wide far quad, from the ground its patch is drawn from.
+    fn flat_from_afar(&self, x: i32, z: i32) -> i32 {
+        let height = |x, z| match &self.lod {
+            Some(far) => far.view.ground_in_reach(x, z),
+            None => self.plane_before_rivers(x, z),
+        };
+        let beside = |[a, b]: [i32; 2]| height(x + a * flats::APART, z + b * flats::APART);
+        flats::flat_of(height(x, z), GROUND_DIRECTIONS.map(beside))
+    }
+
+    /// **The shallow pools of a swamp** (§5): in its mud a column's top block is water instead,
+    /// on one step of the land in three ([`POOL_EVERY`]), where the land lies flat and the
+    /// ground holds it: no column beside it stands lower. So a pool is one level sheet with a
+    /// bank of mud round it, and no water of a pool runs. (Wide far quads show the swamp
     /// alone.)
     pub(super) fn with_pools(&self, surfaces: &Surfaces, own: Ground, [x, z]: [i32; 2]) -> Ground {
         let holds_none = own.water.is_some() || own.bank.is_some() || own.dry_bed || own.sunk;
-        let out_of_place = holds_none || own.cover != Cover::Land || own.surface <= SEA_LEVEL;
+        let out_of_place = holds_none
+            || own.surface.rem_euclid(POOL_EVERY) != 0
+            || own.cover != Cover::Land
+            || own.surface <= SEA_LEVEL;
         let still = |i: i32, j: i32| self.still_node(i, j);
         // (What costs the least comes first: nearly every column is out here.)
         if out_of_place
             || self.lod.is_some()
+            || self.skies.air.is_some()
+                && (self.biome_of_cell([x, z])).is_some_and(|land| !surfaces.has_pools(land))
             || surfaces.too_dry_for_pools(air_between(x, z, still).wet)
             || !self.with_soaks(x, z, |soaks| soaks.may_wet(x, z))
         {
             return own;
         }
         let air = self.air_at(x, z);
+        let on_the_edge = || self.land_height(x, z).rem_euclid(1.0) < POOL_BANK;
         if !surfaces.is_deep_in_a_patch(air.patch)
+            || self.flat_at(x, z) < POOL_FLAT
+            || on_the_edge()
             || !surfaces.is_pool(&self.soaked([x, z], air))
             || (GROUND_DIRECTIONS.iter())
                 .any(|[dx, dz]| self.ground_without_pools(x + dx, z + dz).surface < own.surface)
@@ -297,16 +345,43 @@ impl WorldGen {
         }
     }
 
-    /// The biome of a column. The bend costs more than all the rest together, and is asked
-    /// only where it can matter.
+    /// The biome of a column, out of what the job remembers where it remembers.
     fn biome_here(&self, biomes: &Biomes, [x, z]: [i32; 2]) -> BiomeId {
-        if self.with_soaks(x, z, |soaks| soaks.may_wet(x, z)) {
-            return biomes.pick(&self.soaked_air([x, z]));
+        let ask = || self.biome_worked_out(biomes, [x, z]);
+        match &self.columns {
+            Some(kept) => kept.land(x, z, ask),
+            None => ask(),
+        }
+    }
+
+    /// [`biome_here`](Self::biome_here) worked out. The bend and the soak cost more than all
+    /// the rest together, and are asked only where they can matter.
+    fn biome_worked_out(&self, biomes: &Biomes, at @ [x, z]: [i32; 2]) -> BiomeId {
+        if self.skies.air.is_some() {
+            let whole = self.biome_of_cell(at);
+            return whole.unwrap_or_else(|| biomes.pick(&self.soaked_air(at)));
         }
         let still = air_between(x, z, |i, j| self.still_node(i, j));
-        biomes
-            .certain(&Air::whatever_the_bend([still; 2]))
-            .unwrap_or_else(|| biomes.pick(&self.air_at(x, z)))
+        let mut any = Air::whatever_the_bend([still; 2]);
+        if self.with_soaks(x, z, |soaks| soaks.may_wet(x, z)) {
+            any[1] = any[1].soaked(WHOLE, || self.flat_at(x, z));
+        }
+        (biomes.certain(&any)).unwrap_or_else(|| biomes.pick(&self.soaked_air(at)))
+    }
+
+    /// The one biome of every column of the cell of the air's lattice that holds a column, or
+    /// `None` where a border may run through it. The job keeps it: most of the world is
+    /// settled so, for 64 columns at once.
+    fn biome_of_cell(&self, [x, z]: [i32; 2]) -> Option<BiomeId> {
+        const LOWEST: i32 = i32::MIN / 2;
+        let [i, j] = [x, z].map(|v| v.div_euclid(NODE));
+        let make = || self.biome_round([x, z], [i * NODE, j * NODE], NODE, LOWEST);
+        // (Of a cell that sticks out of the job's area its answer holds for the columns in it.)
+        let inside = (self.rivers.as_ref()).is_some_and(|rivers| rivers.contains(x, z));
+        match &self.skies.air {
+            Some(view) if inside => view.land(i, j, make),
+            _ => make(),
+        }
     }
 
     /// How steep the land is at a column, blocks climbed per block walked: what a river's
@@ -396,7 +471,8 @@ impl WorldGen {
                     let steep = || Some(self.steep_at(x, z));
                     soaks.at([x, z], || self.land_height(x, z), air.patch, steep)
                 });
-                surfaces.biomes().pick(&air.soaked(soak))
+                let flat = || self.flat_from_afar(x, z);
+                surfaces.biomes().pick(&air.soaked(soak, flat))
             }),
             inland: self.climate_row(x, z).at(x).inland,
             surfaces,
@@ -427,8 +503,15 @@ impl WorldGen {
     /// the square's points hold for, every column of it does. They are asked without their
     /// bend first, which settles most of the world. No column of it has its surface under
     /// `lowest`: high over its water ground stays dry.
-    pub(crate) fn biome_of_square(
+    pub(crate) fn biome_of_square(&self, square: [i32; 2], w: i32, lowest: i32) -> Option<BiomeId> {
+        self.biome_round(square, square, w, lowest)
+    }
+
+    /// [`biome_of_square`](Self::biome_of_square) for the columns of it that `at`, one of
+    /// them, shares its waters with: those of the job, where `at` is one of the job's.
+    fn biome_round(
         &self,
+        at: [i32; 2],
         [x0, z0]: [i32; 2],
         w: i32,
         lowest: i32,
@@ -443,8 +526,15 @@ impl WorldGen {
         };
         // The ground is at least as wet as its air, and at most as wet as water makes it.
         let lowest = f64::from(lowest - SEA_LEVEL);
-        let most = self.with_soaks(x0, z0, |soaks| soaks.most_within([x0, z0], w, lowest));
-        let wetted = |[lo, hi]: [Air; 2]| [lo, hi.soaked(most)];
+        let most = self.with_soaks(at[0], at[1], |soaks| soaks.most_within([x0, z0], w, lowest));
+        let height = |x, z| self.plane_before_rivers(x, z);
+        let flat = || match self.skies.flats.as_deref() {
+            Some(flats) if flats.covers(x0, z0) && flats.covers(x0 + w - 1, z0 + w - 1) => {
+                flats.most_within([x0, z0], w, height)
+            }
+            _ => FLAT,
+        };
+        let wetted = |[lo, hi]: [Air; 2]| [lo, hi.soaked(most, flat)];
         let still = within(&|i, j| self.still_node(i, j));
         biomes
             .certain(&wetted(Air::whatever_the_bend(still)))
@@ -514,8 +604,8 @@ impl ChunkCells {
                     continue;
                 }
                 let air = || self.gen.air_at(x, z);
-                let soaked = || self.gen.soaked_air([x, z]);
-                let biome = || once.unwrap_or_else(|| surfaces.biomes().pick(&soaked()));
+                let here = || self.gen.biome_here(surfaces.biomes(), [x, z]);
+                let biome = || once.unwrap_or_else(here);
                 let beside = || GROUND_DIRECTIONS.map(|[dx, dz]| self.surface(x + dx, z + dz));
                 let inland = || self.gen.climate_row(x, z).at(x).inland;
                 *wears = surfaces.pick(Place::from(&column), biome, beside, inland, air);

@@ -23,6 +23,7 @@ pub mod climate;
 mod columns;
 pub mod cracks;
 pub mod eyes;
+pub mod flats;
 pub mod hydro;
 pub mod layers;
 pub mod map;
@@ -1556,7 +1557,8 @@ impl WorldGen {
         if self.columns.is_none() {
             self.columns = self.tile.as_ref().map(|tile| {
                 let (min, max) = tile.area();
-                std::sync::Arc::new(columns::Columns::over(min, max))
+                let biomes = self.surfaces.is_some();
+                std::sync::Arc::new(columns::Columns::over(min, max, biomes))
             });
         }
         self
@@ -1777,7 +1779,7 @@ impl WorldGen {
 
     /// How high the land stands at a column with its rivers and canyons, in blocks above the
     /// sea, to the 256th: what its surface block is cut from.
-    fn land_height(&self, x: i32, z: i32) -> f64 {
+    pub fn land_height(&self, x: i32, z: i32) -> f64 {
         let (carved, _) = self.carved_at(x, z);
         f64::from(self.with_canyons(carved, x, z).ground) / 256.0
     }

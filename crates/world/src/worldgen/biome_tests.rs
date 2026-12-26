@@ -158,7 +158,9 @@ fn every_biome_occurs() {
                 s.spawn(move || {
                     let land = Land::new(seed);
                     let grounds = Arc::new(surfaces());
-                    let gen = WorldGen::new(seed).with_biomes(grounds.clone());
+                    // (The world whose maps these are: its own seed is another number.)
+                    let gen = WorldGen::with_maps(maps_seed(seed), land.maps.clone())
+                        .with_biomes(grounds.clone());
                     let swamp = grounds.named("cubara:swamp").expect("a swamp");
                     let mut count = vec![0; kinds];
                     let mut wet = 0;
@@ -186,6 +188,7 @@ fn every_biome_occurs() {
             .map(|w| w.join().expect("a world"))
             .collect::<Vec<Vec<i32>>>()
     });
+    let mut missing = Vec::new();
     for (seed, count) in SEEDS.iter().zip(worlds) {
         let all: i32 = count.iter().sum();
         let shares: Vec<String> = count
@@ -200,11 +203,10 @@ fn every_biome_occurs() {
             })
             .collect();
         eprintln!("seed {seed}: {all} land, {}", shares.join(", "));
-        for (i, &c) in count.iter().enumerate() {
-            let biome = &registry.all()[i].name;
-            assert!(c * 200 >= all, "seed {seed}: {biome} {c} of {all}");
-        }
+        let rare = (0..).zip(count).filter(|&(_, c)| c * 200 < all);
+        missing.extend(rare.map(|(i, c): (usize, i32)| (seed, &registry.all()[i].name, c, all)));
     }
+    assert!(missing.is_empty(), "too little of {missing:?}");
 }
 
 #[test]
