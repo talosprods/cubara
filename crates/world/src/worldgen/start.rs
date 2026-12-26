@@ -511,3 +511,51 @@ fn best_of(
     }
     best.map(|(_, start)| start)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use cubara_voxel::{BiomeRegistry, BlockRegistry, StructureRegistry};
+
+    use super::*;
+    use crate::biome::Surfaces;
+    use crate::wood::Wood;
+
+    /// The starts of three worlds: the column, its surface, and the sixteenth of a turn
+    /// and the degrees down a new player looks.
+    const PIN: [(u64, [i32; 2], i32, i32, i32); 3] = [
+        (1, [0, 0], 0, 0, 0),
+        (2, [0, 0], 0, 0, 0),
+        (7, [0, 0], 0, 0, 0),
+    ];
+
+    /// **The same start on every system** (Rule 1): the rings, the scores and the look
+    /// are whole numbers, and these worlds have this start on each of them.
+    #[test]
+    fn a_start_is_the_same_on_every_system_pinned() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let blocks = BlockRegistry::load(&assets.join("blocks")).expect("assets/blocks");
+        let trees = StructureRegistry::load(&assets.join("structures")).expect("assets/structures");
+        let lands =
+            BiomeRegistry::load(&assets.join("biomes"), &blocks, &trees).expect("assets/biomes");
+        let surfaces = Arc::new(Surfaces::load(&assets, &blocks).expect("surfaces"));
+        let wood = Wood::of_the_lands(&blocks, &lands, &trees.in_a_wood()).expect("the trees");
+        let terrain = TerrainBlocks::from_registry(&blocks).with_oak(&trees.in_a_wood(), &blocks);
+        let found = PIN.map(|(seed, ..)| {
+            let world = World::with_seed(seed)
+                .with_biomes(surfaces.clone())
+                .with_wood(wood.clone());
+            let start = find(&world, &lands, terrain).expect("a start");
+            let way = (start.yaw.raw() as u32 >> 28) as i32;
+            (
+                seed,
+                start.at,
+                start.surface,
+                way,
+                -start.pitch.raw() / DEGREE,
+            )
+        });
+        assert_eq!(found, PIN);
+    }
+}
