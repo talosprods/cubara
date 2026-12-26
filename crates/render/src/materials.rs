@@ -968,7 +968,8 @@ mod tests {
             }
             assert_eq!(a[3], b[3], "alpha moved");
         }
-        assert!(green >= 48 && soil >= 128, "{green} green, {soil} soil");
+        // The turf hangs 8 to 12 of 16 rows deep: at least 4 rows are soil.
+        assert!(green >= 48 && soil >= 64, "{green} green, {soil} soil");
         // The soil under the green edge is the soil of the block below it:
         // the same colour, to within the two textures' own difference.
         let soil_part: Vec<u8> = after
