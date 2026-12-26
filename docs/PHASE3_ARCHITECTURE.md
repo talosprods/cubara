@@ -1865,6 +1865,25 @@ uses, riding the ground it stands on.** (`cubara_render::trees`,
   it out (two pixels of the goldens moved by one level). The instance packs
   its node's slot, the morph's level and its lift into one word laid out as
   a vertex's word 2, so it stays 16 bytes.
+- **Handed over as the half that faces the eye** (#365). Culling by direction,
+  as the voxels' nodes have it, would take a draw per direction and per quarter
+  turn, a few trees each. So a model lies on the GPU as *slots* of two faces that
+  no eye sees both (`face_slots`): one looks along an axis' positive way, the
+  other the opposite way, and it does not lie past the first. The vertex stage
+  takes the one on the eye's side, found in the tree's own frame with its turn
+  taken back (`trees.wgsl`'s `facing`). As many draws as before, nothing for the
+  CPU to sort, half the triangles and half the corners; what is left out was
+  culled before, so no pixel changes. Within each way the faces keep the model's
+  order: where two boxes of a crown share a plane, the first drawn shows.
+- **Its haze at its corners** (#365). A model's fragment stage worked out the
+  edge fog, the height haze and the sky's colour at every pixel, out of the
+  frame's uniform -- right for a few hundred lone oaks, but a wood covers much of
+  the screen, and on the M3 a fragment stage that reads the frame costs in one
+  step what nothing else in it does (`BENCHMARKS.md` ⁶⁰; the voxels and the far
+  terrain shade at their corners for it). Now a corner hands on what is left of
+  its texture's colour (light, AO and what the haze lets through, in one) and the
+  haze's own light, and a pixel is one sample, a product and a sum. Over a face of
+  a tree that is the same colour but for rounding: 1 of 255 at most.
 
 **After** (this rule; the same 48 trees):
 
