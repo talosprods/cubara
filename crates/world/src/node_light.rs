@@ -24,18 +24,24 @@
 //!
 //! Between two coarse levels there is no such difference over the ground, so
 //! a coarse node's parent light is its own.
+//!
+//! **Under a wood** (`wood_shade`) the ground is dim at every level: each block of it at
+//! level 0, each cell in the mean of its columns at the levels that draw trees over it, and
+//! there the level above shows its own cell's mean.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::sync::Arc;
 
 use cubara_voxel::{
-    BlockRegistry, CellLight, Channel, Chunk, ChunkLight, LightPass, NodeChunk, MAX_LIGHT,
+    under_a_roof, BlockRegistry, CellLight, Channel, Chunk, ChunkLight, LightPass, NodeChunk,
+    MAX_LIGHT, UNDER_LEAVES,
 };
 
 use crate::coarse_light::{coarse_sky, CellTop};
 use crate::light::{chunk_light, FactsCache, LandTops, LightRoom};
 use crate::mesh::NeighbourBlocks;
 use crate::node::NodeKey;
+use crate::wood_shade::mean_level;
 use crate::world::WorldSnapshot;
 
 const SIZE: i32 = Chunk::SIZE as i32;
@@ -79,13 +85,19 @@ impl NodeLight<'_> {
     /// everywhere shows that light on these faces too, whatever their depth:
     /// asking cell by cell for them alone would take the short way from most
     /// nodes.
+    ///
+    /// **Where a wood stands up** (`docs/BIOMES.md` §8.3) its side is the side it has where
+    /// nothing covers it, and the land under it darkens from the shade of the crowns on: the
+    /// level beside draws the trees one by one, and one sees in between them.
     pub(crate) fn covered(&self, x: i32, y: i32, z: i32) -> CellLight {
-        let over_the_top = match self {
+        let sky = match self {
             NodeLight::Uniform(all) => return *all,
-            NodeLight::Fine(fine) => fine.floor + y - fine.lowest_top(x, z),
-            NodeLight::Coarse(coarse) => coarse.corner[1] + y - coarse.lowest_top(x, z),
+            NodeLight::Fine(fine) => covered_sky(fine.floor + y - fine.lowest_top(x, z)),
+            NodeLight::Coarse(coarse) => {
+                let (row, lowest) = (coarse.corner[1] + y, coarse.lowest_top(x, z));
+                coarse_covered_sky(row, coarse.top(x, z), lowest)
+            }
         };
-        let sky = covered_sky(over_the_top);
         CellLight {
             sky,
             parent_sky: sky,
@@ -100,6 +112,17 @@ impl NodeLight<'_> {
 /// something built, in the open.
 fn covered_sky(over_the_top: i32) -> u8 {
     (i32::from(MAX_LIGHT) + over_the_top.min(0)).max(0) as u8
+}
+
+/// [`covered_sky`] in a coarse cell that draws `top`, for the face whose front cell is in the
+/// block row `row`, `lowest` the lowest top of the bare land there: in the shade where a wood
+/// stands up on it.
+fn coarse_covered_sky(row: i32, top: CellTop, lowest: i32) -> u8 {
+    covered_sky(match top.ground > top.land {
+        true if row > top.land => 0,
+        true => (row - lowest).min(0) - SHADE,
+        false => row - lowest,
+    })
 }
 
 /// Whether a chunk whose lowest row is `floor` lies so far under
@@ -192,9 +215,29 @@ impl Fine<'_> {
     /// The top of the bare land in the column `(x, z)`, -1 to 16 each from
     /// the chunk's corner.
     fn bare_top(&self, x: i32, z: i32) -> i32 {
+        let (tops, [x, z]) = self.column(x, z);
+        tops.bare_at(x, z)
+    }
+
+    /// The tops the column is one of, and its place there.
+    fn column(&self, x: i32, z: i32) -> (&LandTops, [usize; 2]) {
         let [x, z] = [x, z].map(|c| (c + SIZE) as usize);
         let tops = &self.bare[z / Chunk::SIZE * 3 + x / Chunk::SIZE];
-        tops.bare_at(x % Chunk::SIZE, z % Chunk::SIZE)
+        (tops, [x % Chunk::SIZE, z % Chunk::SIZE])
+    }
+
+    /// The leaf that closes a wood's roof over the column, if there is one.
+    fn roof(&self, x: i32, z: i32) -> Option<i32> {
+        let (tops, [x, z]) = self.column(x, z);
+        tops.roof_at(x, z)
+    }
+
+    /// What level 1 shows on the ground of the column: its cell is two blocks wide.
+    fn mean_of_the_cell(&self, x: i32, z: i32) -> u8 {
+        let [x, z] = [x, z].map(|c| c.div_euclid(2) * 2);
+        let columns = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[dx, dz]| [x + dx, z + dz]);
+        let under = columns.iter().filter(|[x, z]| self.roof(*x, *z).is_some());
+        mean_level(under.count() as u32, 4)
     }
 
     /// The lowest top any level a face is seen from draws there: this one's,
@@ -221,14 +264,37 @@ impl Fine<'_> {
             return None;
         }
         let sky = self.light.sky.at([x, y, z]);
-        let over_the_land = self.floor + y > self.bare_top(x, z);
+        let over_the_land = self.floor + y - self.bare_top(x, z);
+        let block = self.light.block.at([x, y, z]);
+        if over_the_land <= 0 {
+            return Some(CellLight {
+                sky,
+                parent_sky: sky,
+                block,
+            });
+        }
+        // (Where all of the daylight falls, whoever felled the trees over it.)
+        let roofed = || self.roof(x, z).is_some_and(|roof| self.floor + y < roof);
+        let dim = sky < MAX_LIGHT && roofed();
+        let under = |light: u8| if dim { under_a_roof(light) } else { light };
         Some(CellLight {
-            sky,
-            parent_sky: if over_the_land { MAX_LIGHT } else { sky },
-            block: self.light.block.at([x, y, z]),
+            sky: under(sky),
+            // On the ground the level above has its own cell's; higher up it draws the
+            // trees themselves, trunks and all, as dim as they are here.
+            parent_sky: match self.around.world.worldgen().wood() {
+                Some(_) if over_the_land == 1 => self.mean_of_the_cell(x, z),
+                _ => under(MAX_LIGHT),
+            },
+            block,
         })
     }
 }
+
+/// The last level that draws a wood's trees as trees.
+const MODELS_TO: u32 = 2;
+
+/// How many levels of the daylight a wood's crowns take.
+const SHADE: i32 = (MAX_LIGHT - UNDER_LEAVES) as i32;
 
 /// How many cells beyond the node's own a coarse node's light asks the tops
 /// of: one for the cells its faces read, and as far as light goes sideways
@@ -248,7 +314,13 @@ pub(crate) struct Coarse<'a> {
     /// The tops of its cells and of those round them, each asked once: most
     /// are never asked for, since a cell over its own ground asks no other.
     tops: Vec<Cell<Option<CellTop>>>,
+    /// How many of the columns of its cells, and of the two round them, stand under a
+    /// crown; `None` where no tree stands as a tree ([`shade`](Self::shade)).
+    crowned: OnceCell<Option<Vec<u16>>>,
 }
+
+/// The cells along a side of [`Coarse::crowned`].
+const CROWNED: i32 = SIZE + 4;
 
 impl<'a> Coarse<'a> {
     fn of(around: Around<'a>) -> Self {
@@ -256,6 +328,7 @@ impl<'a> Coarse<'a> {
             w: around.node.extent_chunks(),
             corner: around.node.world_origin(),
             tops: vec![Cell::new(None); (SIDE * SIDE) as usize],
+            crowned: OnceCell::new(),
             around,
         }
     }
@@ -272,11 +345,29 @@ impl<'a> Coarse<'a> {
         top
     }
 
+    /// The daylight on the ground of the cell `(x, z)` under the crowns of a wood, and
+    /// what the level above has there.
+    fn shade(&self, x: i32, z: i32) -> [u8; 2] {
+        let gen = self.around.world.worldgen();
+        let crowned = self.crowned.get_or_init(|| {
+            let corner = [self.corner[0], self.corner[2]].map(|v| v - 2 * self.w);
+            (self.around.node.level <= MODELS_TO).then(|| gen.crowned(corner, self.w, CROWNED))?
+        });
+        let Some(crowned) = crowned else {
+            return [MAX_LIGHT; 2];
+        };
+        let at = |x: i32, z: i32| u32::from(crowned[((z + 2) * CROWNED + x + 2) as usize]);
+        let [x0, z0] = [x, z].map(|c| c.div_euclid(2) * 2);
+        let four = at(x0, z0) + at(x0 + 1, z0) + at(x0, z0 + 1) + at(x0 + 1, z0 + 1);
+        let of = (self.w * self.w) as u32;
+        [mean_level(at(x, z), of), mean_level(four, 4 * of)]
+    }
+
     /// The lowest top any level a face is seen from draws there: this one's,
     /// or a neighbour's at another level ([`NodeLight::covered`]).
     fn lowest_top(&self, x: i32, z: i32) -> i32 {
         let others = self.around.neighbours.lowest_top(x, z);
-        self.top(x, z).highest().min(others)
+        self.top(x, z).bare().min(others)
     }
 
     fn cell(&self, x: i32, y: i32, z: i32) -> Option<CellLight> {
@@ -291,9 +382,21 @@ impl<'a> Coarse<'a> {
             |[dx, dz]| self.top(x + dx, z + dz),
             |row| self.around.passes(x, row - floor, z),
         );
+        let [own, parent] = match self.around.world.worldgen().wood() {
+            Some(_) => match self.top(x, z) {
+                top if sky == MAX_LIGHT && floor + y == top.ground + 1 => self.shade(x, z),
+                // In a wood that stands up: the shade of its crowns, as from nearer by. To
+                // the formula it is a cellar, and that drew soot on the ground beside it.
+                top if (top.land + 1..=top.ground).contains(&(floor + y)) => {
+                    [sky.max(UNDER_LEAVES); 2]
+                }
+                _ => [sky; 2],
+            },
+            None => [sky; 2],
+        };
         Some(CellLight {
-            sky,
-            parent_sky: sky,
+            sky: own,
+            parent_sky: parent,
             block: 0,
         })
     }
@@ -325,5 +428,30 @@ mod tests {
             [3, 0, -1, -14, -15, -40].map(covered_sky),
             [15, 15, 14, 1, 0, 0]
         );
+    }
+
+    /// **The land under a wood that stands up darkens from the shade of its crowns on, a level
+    /// a block** (`docs/BIOMES.md` §8.3), and what stands on it has the daylight of a side in
+    /// the open. Without a wood the top of the land is in daylight.
+    #[test]
+    fn the_land_under_a_wood_darkens_a_level_a_block() {
+        let top = |ground, land| CellTop {
+            ground,
+            land,
+            water: None,
+        };
+        let (wood, bare) = (top(30, 20), top(20, 20));
+        for under in 0..20 {
+            let want = |lit: u8| lit.saturating_sub(under as u8);
+            assert_eq!(coarse_covered_sky(20 - under, wood, 20), want(UNDER_LEAVES));
+            assert_eq!(coarse_covered_sky(20 - under, bare, 20), want(MAX_LIGHT));
+            // A level beside it that draws its land lower: from there on down.
+            let lower = |top| coarse_covered_sky(20 - under, top, 15);
+            assert_eq!(lower(wood), want(UNDER_LEAVES + 5).min(UNDER_LEAVES));
+            assert_eq!(lower(bare), want(MAX_LIGHT + 5).min(MAX_LIGHT));
+        }
+        for over in 1..=10 {
+            assert_eq!(coarse_covered_sky(20 + over, wood, 20), MAX_LIGHT);
+        }
     }
 }

@@ -144,6 +144,8 @@ fn veil_scene(test: &str) -> Option<(Renderer, CameraPose, NodeId, impl Fn(bool)
                     morph: 0,
                     rise: 0,
                     drop: 0,
+                    boxes: false,
+                    look: Default::default(),
                 }]
             } else {
                 Vec::new()
@@ -489,6 +491,8 @@ fn rebase_cost_report() {
                 morph: 0,
                 rise: 0,
                 drop: 0,
+                boxes: false,
+                look: Default::default(),
             }]
         } else {
             Vec::new()

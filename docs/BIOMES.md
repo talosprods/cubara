@@ -357,6 +357,12 @@ Structure(
 - `density` goes out of the structure: how many there are is the biome's.
 - The registry refuses a crown radius over 5, a trunk wider than 2, and a tree that reaches more than 8 blocks out of its own square.
 
+**The oak of a wood, as built** (step 1: `assets/structures/forest_oak.ron`, `voxel/src/crowns.rs`). One round crown on one kind of trunk, a thousand times
+over, was green drums on posts. So the oak of a wood is **seven forms of crown, each written down as a few balls of leaves**: small ones on trunks of 6 or 7,
+larger ones on 8 to 12, and a giant on 15 to 17, three trees in a hundred and only in the heart of a wood. A trunk is as tall as its crown says. A form
+stands there in **three outlines**, a block more or less here and there and never more than one; a tree is turned by quarters and has one of four greens. The
+blocks and the models are grown from the same data, so another crown is another line in the file. Until step 8 only `--biomes wood` grows it.
+
 ## 8. Trees
 
 ### 8.1 Where they stand
@@ -364,16 +370,17 @@ Structure(
 **The ground is divided in squares of 8 x 8, and a square holds one tree or none.** So at most four trees a chunk column. A chunk asks the 4 x 4
 squares that can reach it (it asks 3 x 3 chunk columns now).
 
-1. One hash of the seed and the square gives everything: the place of the trunk in the middle 6 x 6 of the square, the draw, the kind, the height.
-   Trunks are at least 3 apart.
+1. One hash of the seed and the square gives the place of the trunk in the middle 6 x 6 of the square, the draw and the kind; a second one its look: its
+   crown, which way it is turned, its green, and how tall it is within what its crown says (§7.5). Trunks are at least 3 apart.
 2. The square follows the biome of its trunk's column, or near a border now and then the one across it (§6.3). So a walk from a taiga into a giant forest
    shows spruces, spruces with an oak between, half and half, oaks with a spruce, over 6 km.
 3. It holds a tree if the draw is under `share * grove / 1000`. `grove` is a slow noise from 0 to 2,000, of 256 and 64 blocks: a forest has
    clearings, and the grassland has small woods.
-4. The kind goes by the weights, the height is one of its three.
-5. As now: not where a cave opened the ground or water stands, and only on a block of `grows_on`. New: not where the ground steps 2 or more (#359).
+4. The kind goes by the weights, the height is one of its three (the oak's: §7.5). Where a wood is thin only the small crowns stand.
+5. As now: not where a cave opened the ground or water stands, and only on a block of `grows_on`. New: not where the ground steps 2 or more (#359); and in a
+   canyon only on its lush floor, not on a ledge of its wall or on what lies loose under it (`wood::grows_on`).
 
-Seen from above the crowns cover about 45% of the giant forest, 55% of the jungle, 30% of the taiga, 3% of the savanna [C]. From inside a trunk
+Seen from above the crowns cover about 45% of the giant forest (**as built 45%**), 55% of the jungle, 30% of the taiga, 3% of the savanna [C]. From inside a trunk
 stands every ten steps. Today's oak wood is one tree in 48 squares.
 
 ### 8.2 Near, and in open land: as now
@@ -413,6 +420,41 @@ In the middle of a forest a frame of 1.0 ms becomes 1.35 to 1.5 ms on the M3 [E:
 93,000 that do not at 1.0 ns, its costs of `PHASE3` §9.8]. **This is the largest risk of this document, so it is built and measured first**
 (step 1), with oaks alone. The levers, in this order: the three boxes from 160 blocks (that alone gives 1.2 to 1.25 ms [E]); fewer triangles a crown;
 fewer trees.
+
+**As built** (step 1, #364). The first two levers are in, the third is not.
+
+- **Boxes from level 1 on**, in the leaves' own texture, as many as the outline of the crown asks (`Crown::boxes_within`): with its trunk a tree is some 50
+  triangles at level 1 and some 30 at level 2, and no tree is drawn as a model of its blocks.
+- **Fewer triangles a crown.** Two thirds of the first version's were small faces: every leaf had its own light and its own shade in the corners, so
+  nothing merged. A leaf now has one shade a face, by how deep it sits (`leaf_ao`), and one of two lights: in the open, or under other leaves (`leaf_light`). And
+  a crown is ragged by tufts of two blocks, not by crumbs of one.
+- **A crown's boxes are lit alike**: each face that way as open and as much in daylight as the crown's own faces are that way in the mean. Box by box,
+  two sets of boxes of one crown differed by 2.6 of 255 at 288. **Their tops go a step toward the next form** (`TOPS_OPEN`, PROVISIONAL): a top in blocks
+  is a stair that shades itself, about 0.83 of the square's open top in the mean; the boxes to 288 go a quarter of the way from there to the open sky
+  (about 0.87), those to 512 half of it (about 0.91), and the square is 1. The three brightnesses are of the shade in the corners alone and are rough.
+- **The shade under the crowns** (`under_a_roof`, `wood_shade.rs`). Under three leaves or more the ground lies in the shade, as light at the trunk as at the
+  edge of the crown, with the sun on it wherever there are fewer over it. By the rule of `LIGHT.md` alone it was full daylight or, between the trunks, a black
+  cellar. It is a rule of the picture, not of the world: no animal and no crop reads it. Levels 1 and 2 give their ground the mean of the same shade, so nothing
+  jumps at a ring; under standing squares no ground is drawn. A felled tree leaves none. Where standing squares end at a node that draws trees, their side is the
+  side they have everywhere: a level of light less a block, as rock has it there, was a black hole in a green hillside. The cells inside a standing square have
+  the shade too: to the coarse levels' light they were a cellar, and the slope beside a square had soot in its corners.
+- **A row of level 3 keeps its ground.** A stored row there is four blocks and holds one block. The row with the ground's top in it holds the ground, and
+  the wood over that top is kept beside it, as the water over a column is (`AnisoChunk::with_stands`). Handed to the wood whole, it took up to three rows of the
+  ground with it, and a side of a hill showed trunk where it has soil.
+- **A wood's own colours**: the four greens, a lighter bark, a floor of moss, and a tile of leaves without the lattice that the lone oak's shows by the hundred.
+- **A tree does not bend into its next form.** The game changes level by dissolving one form into the other, each at its own height. The morph above ("no tree
+  jumps") is for `--transition morph` alone: there a tree moves with its ground, and its form changes at the ring.
+- At the rings of 288 and 512 a tree and its next form differ by at most 1.9 and 6.3 of 255 in colour, on the same ground.
+
+| Triangles in view from the wood eye (40 blocks up, the mean of ten directions), on the land with the mountains | No wood | A wood: land + leaves + trunks | More |
+|---|--:|--:|--:|
+| to 160 blocks: blocks | 52,822 | 72,186 + 109,389 + 11,882 | 140,635 |
+| 160 to 288, level 1: boxes | 66,279 | 74,560 + 48,655 | 56,936 |
+| 288 to 512, level 2: fewer boxes | 96,163 | 96,541 + 81,406 | 81,784 |
+| 512 to 1,024, level 3: squares that stand up | 171,329 | 48,383 + 95,785 | −27,161 |
+| **All of it** | **386,593** | **638,787**, for 3,588 trees and the squares | **252,194** |
+
+The rule above allowed some 255,000 more. (Before the mountains this eye stood elsewhere: 316,302 and 514,957, 198,655 more.) The frame's time is measured on the laptops and the M3 (`--bench wood`, the row in `BENCHMARKS.md`).
 
 ## 9. Special places
 
@@ -472,6 +514,22 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
 | A frame in a forest | | 0.35 to 0.5 ms more [E, §8.3] | step 1 |
 | Memory; a tick of the server | | 0.3 MB of climate, 2 KB of colours, no surface is kept; nothing a tick | step 2 |
 
+**Step 1, as measured**, the wood off and on by turns in one run, a job on one thread of GitHub's Linux (`--bench wood --turns 0`, twice, 1% apart at most):
+
+| A job at the wood eye, in ms | No wood | A wood | |
+|---|--:|--:|--:|
+| Level 0, a chunk that holds the surface | 1.52 | 2.51 | +65% |
+| Level 1 | 5.36 | 7.36 | +37% |
+| Level 2 | 11.03 | 12.60 | +14% |
+| Level 3 | 18.65 | 20.48 | +10% |
+| A far patch, quads of 8 / 16 / 32 / 64 | 105 / 138 / 323 / 223 | 107 / 144 / 326 / 240 | +2 / 5 / 1 / 7% |
+
+**A chunk in a wood is dearer than the table above guessed**, two thirds more and not a quarter, for its four times as many faces. On the land before the mountains, at
+another eye and on another of GitHub's machines, it was 0.86 to 1.36 ms (+59%), a level-1 node 1.53 to 1.73 and a level-2 node 3.94 to 4.27: why level 1 takes 2 ms more
+in a wood here was not looked into. Two things pay for part of it: a job works out the trees over its columns once, and the mesher reads each block once. Timed there beside
+the old mesher in the same program, that took 7 to 12% off the job of a chunk or a node without a wood and 8 to 13% off one in a wood; a far patch meshes no blocks and
+gains nothing. What is left at level 0 is leaves; the third lever, fewer trees, would take it off.
+
 **Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, at an eye of its own: 40 blocks above a
 giant forest that fills the view. It is measured on the laptops that build it (the GTX 1060 and the RTX 4060), and nothing waits for the M3: that machine is
 the owner's own, and is measured when it is free. **Step 8, on in the game, does wait for the M3's number.** The gate's eyes keep their bar of 1,000. The
@@ -497,7 +555,8 @@ half, the levers of §8.3 go in, in their order. If all three are used up, the r
 - **Worlds that exist.** `WORLDGEN_VERSION` goes up twice: with the climate (step 2, because the rivers read it; in one go with #569 if that is still open) and when the
   biomes go on (step 8). The lead gives the numbers. A world of an older version is set aside untouched and a new one starts, as at every change of the land.
   Blocks are saved by name, so the new ones move nothing.
-- **Until step 8 a switch**: `WorldGen::with_biomes`, off in the game, with `--biomes on` for `--screenshot`, `--bench` and `--world <test dir>`. Off, no pin moves.
+- **Until step 8 a switch**, off in the game: `--biomes off|wood|on`, for `--screenshot` and `--world <test dir>`. `on` is `WorldGen::with_biomes`, `wood` step 1's
+  forest over the game's own land (`WorldGen::with_wood`), which the benches take too. Off, no pin moves.
   **Step 2 put the climate's own numbers behind the switch too** (the halved scale, `LAPSE` 150, the one swing, and the lapse the water's evaporation reads), so
   nothing of it shows in the game and no pin or version moved with it. Where this section and §15 say that step 2 moves the climate, the rivers or the world's version, that happens at step 8.
 - **Golden pictures.** Those on the game's own land change: `maps_coast`, `maps_horizon`, `maps_mountains` in the renderer, `fresh_world_before_the_far_terrain` and
@@ -565,7 +624,7 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 
 | Step | He sees | Files |
 |---|---|---|
-| **1. A wood, and what it costs** (#364). `--biomes wood`: one giant forest of oaks over the whole land, no climate is read. Ends with the rule of §11 | a wood from inside, from a hill and to the horizon | `worldgen/trees.rs` (squares, grove), `worldgen/mod.rs` (`cell_top`), `world/src/far.rs`, `voxel/src/tree_shape.rs`, `oak.ron`, the renderer's `trees.rs`, `far_trees.rs`, `trees.wgsl`; the wood eye in `--bench gate` |
+| **1. A wood, and what it costs** (#364). `--biomes wood`: one giant forest of oaks over the whole land, no climate is read. Ends with the rule of §11 | a wood from inside, from a hill and to the horizon | `worldgen/trees.rs` (squares, grove), `worldgen/mod.rs` (`cell_top`), `world/src/far.rs`, `voxel/src/tree_shape.rs`, `oak.ron`, the renderer's `trees.rs`, `far_trees.rs`, `trees.wgsl`; the wood eye: `--bench wood` |
 | **2. The climate and the map** (#361, #362). Moves the rivers (§13) | the ten lands of any seed as a map, the lines on a mountain (`examples/climate_map.rs`) | `worldgen/climate.rs` (four constants, `LAPSE`, `inland`, the kept squares), `voxel/src/biome.rs` (the registry), `assets/biomes/*.ron`, `worldgen/biome.rs` (nearest point, bend) |
 | **3. One ground, near and far** (#362, #363) | beaches, beds of sand and gravel, bare steep rock, the same from near and from 100 km | `surfaces.ron`, sand and gravel (block, item, picture), `worldgen/biome.rs` (`surface_at`), `worldgen/mod.rs` (`layer_at`, `material_at`, `top_cover`, `ground_faces`), `render/src/far.rs`, `far.wgsl` |
 | **4. The ten grounds** (#365) | yellow steppe, needle floor, desert, mud, borders with bays | dry grass, podzol, mud, the `ground` and `patch` of the ten files |
@@ -616,9 +675,9 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | Between two lands runs one clean edge, with bays | both grounds mixed over a strip | the bend in `biome.rs` |
 | The kinds of trees change over a walk of twenty minutes | over a few hundred blocks | `BELT` |
 | A wood is dense: seen from above about half of the ground is under leaves, with clearings | a third: more open, and lighter for the computer | `trees:` in the biome files |
-| Trees are big: an oak 7 to 9 blocks, a giant up to 32 on a trunk of four logs | the small trees of today | `assets/structures/` |
+| Trees are big: an oak in a wood stands 9 to 17 blocks tall, one in thirty is a giant of 21 to 23 (as built, step 1); in the jungle a giant up to 32 on a trunk of four logs | the small trees of today | `assets/structures/` |
 | Every kind of wood gives planks of its own colour, and a recipe takes any of them | the same planks from every tree | the item files, `group:` in the recipes |
-| From half a kilometre a wood is blocks of leaves, not single trees | single trees further out, and fewer of them | `WOOD_FROM` in `trees.rs` |
+| From half a kilometre a wood is blocks of leaves, not single trees | single trees further out, and fewer of them | `WOOD_FROM` in `wood.rs` |
 | In a desert nine places in ten have an oasis or a river within 10 km | rarer: a real find | `SPRING` |
 | A desert river has 55 to 160 blocks of green on both sides | a narrow line, or nothing | `soak` |
 | A swamp lies only beside the water of the wettest forests, and is rare | a land as large as the others | `swamp.ron` |
@@ -635,6 +694,7 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 ## 17. Left out on purpose
 
 - **Flowers, high grass, reeds, cactus, bushes.** No issue names them. Their place is a `plants` list in the biome's file, and the small pass that saplings bring.
+- **Undergrowth** on the floor of a wood (ferns, young trees, a fallen trunk): an idea for the grounds (#365), from the first wood that was walked in.
 - **Falling sand and gravel.** They should fall in the end, as in the classic game. It is a change to the simulation, not to the land; the list of things that will
   happen (`SEASONS.md` §8.1) is its home.
 - **Snow, ice, autumn, rain.** The seasons'. **Animals and villages** by biome: later blocks, that read the biome from `surface_at`.

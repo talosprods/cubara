@@ -2573,6 +2573,7 @@ mod m4 {
                 water: glam::Vec3::new(0.1, 0.2, 0.5),
                 rock: [glam::Vec3::splat(0.4); cubara_voxel::rock::ROCKS.len()],
                 rock_mean: glam::Vec3::splat(0.4),
+                wood: [glam::Vec3::splat(0.4); cubara_render::far::WOODS],
                 grounds: cubara_render::FarGrounds::all(
                     glam::Vec3::ONE,
                     glam::Vec3::ONE,
@@ -3696,6 +3697,7 @@ mod tests {
             base,
             height,
             canopy_radius: 2,
+            look: Default::default(),
         }
     }
 

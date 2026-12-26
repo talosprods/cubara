@@ -23,6 +23,7 @@ use cubara_voxel::{
 
 use crate::keep::Keep;
 use crate::world::{ChunkEdits, WorldSnapshot};
+use crate::worldgen::wood::Canopy;
 use crate::worldgen::{Column, TerrainBlocks, PIT_FLOOR_SEARCH};
 
 const SIZE: i32 = Chunk::SIZE as i32;
@@ -216,12 +217,27 @@ pub(crate) struct LandTops {
     /// levels draw a tree as a model, and it does not shade their ground).
     bare: SkyTops,
     highest: i32,
+    /// What the trees of a wood fill of the column; `None` where none reaches it.
+    canopy: Option<Canopy>,
+    roofs: Option<SkyTops>,
 }
 
 impl LandTops {
+    /// The wood over the column, if one is.
+    pub(crate) fn canopy(&self) -> Option<&Canopy> {
+        self.canopy.as_ref()
+    }
+
     /// The top of the bare land in the column `(x, z)`, 0 to 15 each.
     pub(crate) fn bare_at(&self, x: usize, z: usize) -> i32 {
         self.bare.at(x, z)
+    }
+
+    /// The leaf that closes the roof of a wood over the bare land of that column, if one
+    /// does ([`Canopy::roofs`]).
+    pub(crate) fn roof_at(&self, x: usize, z: usize) -> Option<i32> {
+        let roof = self.roofs.as_ref()?.at(x, z);
+        (roof > self.bare.at(x, z)).then_some(roof)
     }
 }
 
@@ -283,16 +299,15 @@ impl FactsCache {
     pub(crate) fn land_tops(&self, world: &WorldSnapshot, [cx, cz]: [i32; 2]) -> Arc<LandTops> {
         let make = || {
             let (x0, z0) = (cx * SIZE, cz * SIZE);
-            let land = world
-                .worldgen
-                .tiled([x0, z0], [x0 + SIZE - 1, z0 + SIZE - 1]);
+            let land = world.worldgen.for_a_chunk_of_trees([cx, cz]);
+            let land = land.tiled([x0, z0], [x0 + SIZE - 1, z0 + SIZE - 1]);
             let trees = land.trees_near(cx, cz, self.blocks);
             // Each column's top with its trees, and without.
             let both: [[i32; 2]; Chunk::SIZE * Chunk::SIZE] = std::array::from_fn(|i| {
                 let (x, z) = (x0 + i as i32 % SIZE, z0 + i as i32 / SIZE);
                 let column = land.column(x, z);
                 let ground = ground_top(&column, |y| land.solid_on(x, y, z, column.surface));
-                let tree = self.blocks.oak.and_then(|oak| trees.top_at(x, z, oak));
+                let tree = trees.top_at(x, z);
                 let bare = column.water_top.map_or(ground, |water| water.max(ground));
                 [tree.map_or(bare, |tree| tree.max(bare)), bare]
             });
@@ -301,6 +316,8 @@ impl FactsCache {
                 highest: tops.iter().copied().max().expect("a chunk has columns"),
                 tops: SkyTops(tops),
                 bare: SkyTops(both.map(|[_, bare]| bare)),
+                roofs: trees.canopy().map(|canopy| SkyTops(canopy.roofs())),
+                canopy: trees.into_canopy(),
             }
         };
         self.tops.get([cx, cz], make).0

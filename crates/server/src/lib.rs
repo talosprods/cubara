@@ -603,7 +603,7 @@ impl Server {
     }
 
     /// [`new`](Self::new) over an unedited world made elsewhere. The worlds that come
-    /// after it, a loaded one and a new one, have the biomes it has.
+    /// after it, a loaded one and a new one, have the biomes and the woods it has.
     pub fn over(world: World) -> Self {
         let mut server = Self {
             world: Arc::new(world),
@@ -673,9 +673,13 @@ impl Server {
         items: ItemRegistry,
         recipes: RecipeBook,
     ) {
+        let mut structures = assets::load_structure_registry();
+        if self.world.worldgen().wood().is_some() {
+            structures = structures.in_a_wood();
+        }
         self.terrain = Some(
             TerrainBlocks::from_registry(&registry)
-                .with_oak(&assets::load_structure_registry(), &registry)
+                .with_oak(&structures, &registry)
                 .with_ores(&assets::load_ore_registry(), &registry),
         );
         self.lit_twins = ["cubara:furnace", "cubara:blast_furnace"]
@@ -1502,13 +1506,16 @@ impl Server {
         }
     }
 
-    /// An unedited world of `seed` with the biomes this server's world has.
+    /// An unedited world of `seed` with the biomes and the woods this server's world has.
     fn unedited(&self, seed: u64) -> World {
-        let world = World::with_seed(seed);
-        match self.world.worldgen().surfaces() {
-            Some(surfaces) => world.with_biomes(surfaces.clone()),
-            None => world,
+        let (mut world, land) = (World::with_seed(seed), self.world.worldgen());
+        if let Some(surfaces) = land.surfaces() {
+            world = world.with_biomes(surfaces.clone());
         }
+        if let Some(wood) = land.wood() {
+            world = world.with_wood(wood.clone());
+        }
+        world
     }
 
     /// Replace this world with a fresh one on `seed` -- the pause menu's New

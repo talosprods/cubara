@@ -15,14 +15,21 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Deserialize;
+
+use crate::crowns::{CrownDef, Crowns};
 
 /// A canopy: which block, and how far it reaches from the trunk.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CanopyDef {
     pub block: String,
     pub radius: i32,
+    /// The crowns the trees of a wood have (`docs/BIOMES.md` §7.5). Absent: every tree
+    /// has the one crown of [`tree_part_at`](crate::tree_part_at).
+    #[serde(default)]
+    pub crowns: Vec<CrownDef>,
 }
 
 /// One structure, as authored.
@@ -48,6 +55,10 @@ pub struct StructureDef {
     #[serde(default = "default_leaf_reach")]
     pub leaf_reach: u32,
 }
+
+/// The oak of a wood (`docs/BIOMES.md` §7.5), until the biomes go on and every
+/// oak is this one.
+pub const FOREST_OAK: &str = "cubara:forest_oak";
 
 /// The reach of a leaf, in leaves, when a structure's file says nothing.
 pub const DEFAULT_LEAF_REACH: u32 = 6;
@@ -128,6 +139,8 @@ impl std::error::Error for StructureError {}
 #[derive(Debug, Default)]
 pub struct StructureRegistry {
     by_name: HashMap<String, StructureDef>,
+    /// The crowns of its woods ([`in_a_wood`](Self::in_a_wood)).
+    woods: Option<Arc<Crowns>>,
 }
 
 impl StructureRegistry {
@@ -190,7 +203,10 @@ impl StructureRegistry {
             files.insert(def.name.clone(), file);
             by_name.insert(def.name.clone(), def);
         }
-        Ok(Self { by_name })
+        Ok(Self {
+            by_name,
+            woods: None,
+        })
     }
 
     pub fn get(&self, name: &str) -> Option<&StructureDef> {
@@ -199,6 +215,25 @@ impl StructureRegistry {
 
     pub fn is_empty(&self) -> bool {
         self.by_name.is_empty()
+    }
+
+    /// These structures for a world of woods (`--biomes wood`): its oak is the
+    /// larger one of the woods ([`FOREST_OAK`]), under the oak's own name. So
+    /// whoever draws "the oak" draws the one that grows there.
+    pub fn in_a_wood(mut self) -> Self {
+        let forest_oak = self.by_name.get(FOREST_OAK);
+        let crowns = forest_oak.and_then(|oak| Crowns::of(&oak.canopy.crowns));
+        if let (Some(crowns), Some(mut oak)) = (crowns, self.by_name.remove(FOREST_OAK)) {
+            oak.name = "cubara:oak".to_string();
+            self.by_name.insert(oak.name.clone(), oak);
+            self.woods = Some(Arc::new(crowns));
+        }
+        self
+    }
+
+    /// The crowns of the trees of a world of woods; `None` for any other.
+    pub fn woods(&self) -> Option<&Arc<Crowns>> {
+        self.woods.as_ref()
     }
 }
 
@@ -218,6 +253,7 @@ mod tests {
                 canopy: CanopyDef {
                     block: "cubara:oak_leaves".to_string(),
                     radius: 2,
+                    crowns: Vec::new(),
                 },
                 grows_on: "cubara:grass".to_string(),
                 density,
@@ -243,6 +279,20 @@ mod tests {
             "the trunk must be taller than the canopy is wide, or the leaves \
              sit on the ground"
         );
+    }
+
+    /// The oak of a wood says of itself what its crowns are: how high and how far it
+    /// reaches is asked of the structure too (`WorldGen::highest_generated_over`).
+    #[test]
+    fn the_oak_of_a_wood_is_as_large_as_its_crowns() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/structures");
+        let r = StructureRegistry::load(&dir).expect("assets/structures must load");
+        assert!(r.woods().is_none(), "the game has no woods yet");
+        let r = r.in_a_wood();
+        let (oak, crowns) = (r.get("cubara:oak").expect("an oak"), r.woods());
+        let crowns = crowns.expect("the crowns of a wood");
+        assert_eq!(oak.trunk.height, crowns.trunks());
+        assert_eq!(oak.canopy.radius, crowns.reach());
     }
 
     #[test]

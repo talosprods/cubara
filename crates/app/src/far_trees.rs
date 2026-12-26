@@ -15,6 +15,7 @@ pub fn to_far_trees(p: &PatchHeights) -> Vec<FarTreePlacement> {
         .map(|t| FarTreePlacement {
             base: [t.x, t.base, t.z],
             height: t.height,
+            look: t.look,
         })
         .collect()
 }
@@ -25,7 +26,8 @@ pub fn to_far_trees(p: &PatchHeights) -> Vec<FarTreePlacement> {
 fn tallest(blocks: TerrainBlocks) -> Option<f32> {
     let oak = blocks.oak?;
     let (_, max) = cubara_voxel::tree_bounds(oak.height.1, oak.canopy_radius);
-    Some(max[1] as f32 + 1.0)
+    // (A wood's trees count as no taller than that, whatever they are.)
+    Some((max[1] as f32 + 1.0).min(cubara_render::crowns::SEEN_AS))
 }
 
 /// **The coarsest patch level that can hold a tree drawn one by one**, for

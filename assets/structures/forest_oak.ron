@@ -1,0 +1,72 @@
+// The oak of a wood (docs/BIOMES.md 7.5): larger than the lone oak of oak.ron, which
+// it replaces when the biomes go on (15, step 8). Until then only `--biomes wood`
+// grows it. How many stand is the biome's `trees`, not `density`.
+//
+// Its crowns go from small to large, and a tree's trunk is as tall as its crown says.
+// A crown is a few bunches of leaves: the middle of a ball and its half widths, in half
+// blocks, from the topmost block of the trunk (crates/voxel/src/crowns.rs). Each grain
+// knocks other corners out of it, so that few trees are alike. PROVISIONAL.
+Structure(
+    name:     "cubara:forest_oak",
+    trunk:    (block: "cubara:oak_log", height: (6, 17)),
+    canopy:   (
+        block: "cubara:oak_leaves",
+        radius: 6,
+        crowns: [
+            (
+                share: 17, trunk: (6, 7), ragged: 900, grains: [161, 86, 305],
+                bunches: [
+                    ((0, 0, 0), (6, 5, 6)),
+                    ((0, 4, 0), (3, 3, 3)),
+                ],
+            ),
+            (
+                share: 17, trunk: (6, 7), ragged: 900, grains: [175, 317, 114],
+                bunches: [
+                    ((0, 0, 0), (5, 5, 5)),
+                    ((0, 4, 0), (3, 3, 3)),
+                ],
+            ),
+            (
+                share: 20, trunk: (8, 10), ragged: 900, grains: [63, 367, 266],
+                bunches: [
+                    ((0, -1, 0), (8, 6, 8)),
+                    ((0, 4, 0), (4, 4, 4)),
+                ],
+            ),
+            (
+                share: 20, trunk: (8, 10), ragged: 900, grains: [152, 132, 183],
+                bunches: [
+                    ((0, -1, 0), (7, 6, 7)),
+                    ((0, 4, 0), (4, 4, 4)),
+                ],
+            ),
+            (
+                share: 12, trunk: (10, 12), ragged: 800, grains: [37, 76, 254],
+                bunches: [
+                    ((0, -1, 0), (10, 8, 10)),
+                    ((0, 6, 0), (5, 4, 5)),
+                ],
+            ),
+            (
+                share: 11, trunk: (10, 12), ragged: 800, grains: [269, 360, 120],
+                bunches: [
+                    ((0, -1, 0), (9, 8, 9)),
+                    ((0, 6, 0), (5, 4, 5)),
+                ],
+            ),
+            (
+                share: 3, trunk: (15, 17), ragged: 500, grains: [90, 243, 58],
+                bunches: [
+                    ((0, -2, 0), (12, 9, 12)),
+                    ((1, 5, 0), (7, 5, 7)),
+                    ((1, 9, 0), (4, 3, 4)),
+                ],
+            ),
+        ],
+    ),
+    grows_on: "cubara:grass",
+    density:  12,
+    // The furthest leaf of the widest crown is 8 leaves from the trunk.
+    leaf_reach: 9,
+)

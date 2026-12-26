@@ -265,35 +265,47 @@ pub fn level_0_tree(setup: &Setup, snapshot: &WorldSnapshot, site: TreeSite) -> 
         };
         let origin = Vec3::from(geometry.origin.map(|c| c as f32));
         let mesh = &geometry.mesh;
-        for six in mesh.indices.chunks(6) {
-            let base = *six.iter().min().expect("six indices") as usize;
-            let corners = &mesh.vertices[base..base + 4];
-            let layer = corners[0].tex_layer();
+        for (layer, quad) in mesh_quads(setup, mesh, origin) {
             if !tree_layers.contains(&layer) {
                 continue;
             }
-            let pos: [Vec3; 4] = std::array::from_fn(|k| {
-                let c = corners[k];
-                origin + Vec3::new(c.x() as f32, c.y() as f32, c.z() as f32)
-            });
-            if !pos.iter().all(|&p| inside(p)) {
+            if !quad.corners.iter().all(|&p| inside(p)) {
                 stray += 1;
                 continue;
             }
-            let ao = std::array::from_fn(|k| {
-                let c = corners[k];
-                ao_fraction(c.ao(), c.ao_width_log2(), setup.lighting.ao_floor) as f64
-            });
-            let shade = quad_mean(ao, six[0] as usize == base) as f32;
-            let normal = Vec3::from(corners[0].face().normal());
-            quads.push(TreeQuad {
-                corners: pos,
-                dir: direction_of(normal),
-                lit: setup.colour(layer) * face_light(normal, &setup.lighting) * shade,
-            });
+            quads.push(quad);
         }
     }
     (DrawnTree { quads }, stray)
+}
+
+/// The quads of a mesh the game makes of blocks, standing at `origin`, each with its
+/// texture's layer: lit and shaded as `mesh.wgsl` does it.
+pub fn mesh_quads<'a>(
+    setup: &'a Setup,
+    mesh: &'a cubara_voxel::Mesh,
+    origin: Vec3,
+) -> impl Iterator<Item = (u32, TreeQuad)> + 'a {
+    mesh.indices.chunks(6).map(move |six| {
+        let base = *six.iter().min().expect("six indices") as usize;
+        let corners = &mesh.vertices[base..base + 4];
+        let layer = corners[0].tex_layer();
+        let ao = std::array::from_fn(|k| {
+            let c = corners[k];
+            ao_fraction(c.ao(), c.ao_width_log2(), setup.lighting.ao_floor) as f64
+        });
+        let shade = quad_mean(ao, six[0] as usize == base) as f32;
+        let normal = Vec3::from(corners[0].face().normal());
+        let quad = TreeQuad {
+            corners: std::array::from_fn(|k| {
+                let c = corners[k];
+                origin + Vec3::new(c.x() as f32, c.y() as f32, c.z() as f32)
+            }),
+            dir: direction_of(normal),
+            lit: setup.colour(layer) * face_light(normal, &setup.lighting) * shade,
+        };
+        (layer, quad)
+    })
 }
 
 /// A tree model's quads (`cubara_render`'s `TreeModelMesh`) standing with
@@ -306,7 +318,8 @@ pub fn model_tree(setup: &Setup, model: &cubara_render::TreeModelMesh, at: Vec3)
         let vs = &model.vertices[base..base + 4];
         let normal = Vec3::from(vs[0].normal);
         let colour = if vs[0].layer >= 0.0 {
-            setup.colour(vs[0].layer as u32)
+            // (The share of the daylight: 1, but in the shade of a wood's crowns.)
+            setup.colour(vs[0].layer as u32) * vs[0].color[1]
         } else {
             Vec3::from(vs[0].color)
         };

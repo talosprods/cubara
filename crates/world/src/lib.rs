@@ -23,6 +23,7 @@ pub mod durable;
 pub mod far;
 pub mod far_rock;
 pub mod far_trees;
+pub mod far_wood;
 pub mod fluid;
 mod keep;
 pub mod light;
@@ -35,6 +36,7 @@ pub mod raycast;
 pub mod region;
 pub mod streaming;
 pub mod visibility;
+mod wood_shade;
 mod world;
 mod worldgen;
 
@@ -60,6 +62,7 @@ pub use worldgen::map;
 #[cfg(feature = "test-land")]
 pub use worldgen::places;
 pub use worldgen::sinkholes;
+pub use worldgen::wood;
 pub use worldgen::{
     maps_seed, CellGround, Column, Cover, GroundFaces, GroundLayer, OreGen, OreSet, TerrainBlocks,
     TopRule, TreeSite, WorldGen, CONTINENT_SEED_MIX, GROUND_DIRECTIONS, LUSH_TREES, MAX_ORES,

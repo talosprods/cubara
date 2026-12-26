@@ -198,6 +198,10 @@ pub struct Palette {
     /// The colour bare soil averages to, as sRGB bytes; `None` leaves the
     /// textures as they are. See [`recolour_soil`].
     pub soil: Option<[u8; 3]>,
+    /// The trees are those of a world of woods (`--biomes wood`): the models are made of
+    /// [`StructureRegistry::in_a_wood`](cubara_voxel::StructureRegistry::in_a_wood), and
+    /// their leaves have the shades of [`LEAF_GREENS`].
+    pub wood: bool,
 }
 
 impl Palette {
@@ -278,7 +282,8 @@ pub fn mean_color(name: &str) -> Option<[f32; 3]> {
 /// array is given under it ([`load_tile`]).
 pub fn mean_color_in(name: &str, palette: &Palette) -> Option<[f32; 3]> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures");
-    if !dir.join(format!("{name}.png")).exists() {
+    let file = name.split('~').next().unwrap_or(name);
+    if !dir.join(format!("{file}.png")).exists() {
         return None;
     }
     Some(linear_mean(&load_tile(&dir, name, palette)?))
@@ -294,7 +299,29 @@ pub fn mean_color_in(name: &str, palette: &Palette) -> Option<[f32; 3]> {
 /// Recoloured by `palette` where it asks ([`Palette`]); the default returns
 /// the file's own bytes.
 fn load_tile(textures_dir: &Path, name: &str, palette: &Palette) -> Option<Vec<u8>> {
-    let mut tile = read_tile(textures_dir, name)?;
+    // `oak_leaves~2`: the leaves in that shade of green.
+    let (file, shade) = name.split_once('~').unwrap_or((name, "0"));
+    let drawn = match file {
+        "oak_leaves" if palette.wood => LEAF_TILE,
+        _ => file,
+    };
+    let mut tile = read_tile(textures_dir, drawn)?;
+    if palette.wood {
+        let of_leaves = shade.parse().ok().and_then(|k: usize| LEAF_GREENS.get(k));
+        match file {
+            "oak_leaves" => tint(&mut tile, *of_leaves?),
+            "oak_log_side" => tint(&mut tile, WOOD_BARK),
+            // (Of the grass block's side the green edge, not the soil.)
+            "grass_top" | "grass_side" => {
+                for texel in tile.as_chunks_mut::<4>().0 {
+                    if texel[1] > texel[0] {
+                        tint(texel, WOOD_GRASS);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     if let Some(target) = palette.soil {
         if SOIL_TEXTURES.contains(&name) {
             let soil_mean = linear_mean(&read_tile(textures_dir, SOIL_TEXTURE)?);
@@ -302,6 +329,36 @@ fn load_tile(textures_dir: &Path, name: &str, palette: &Palette) -> Option<Vec<u
         }
     }
     Some(tile)
+}
+
+/// **The shades of green of a wood's leaves**, each [`LEAF_TILE`] times this in
+/// linear light: as it is, warm, cool, deep. A tree has one of them, in blocks and as a
+/// model alike, and together they are the texture's own green in the mean, which is what
+/// a wood far away shows. And after those the dark under the crowns, as a wood's edge
+/// shows it from afar between its trunks. PROVISIONAL.
+const LEAF_GREENS: [[f32; 3]; cubara_voxel::LEAF_SHADES + 1] = [
+    [1.0, 1.0, 1.0],
+    [1.62, 1.2, 0.92],
+    [0.72, 0.9, 1.22],
+    [0.66, 0.9, 0.86],
+    [0.42, 0.34, 0.4],
+];
+/// The texture of a wood's leaves, as green as the lone oak's in the mean: seen by the
+/// hundred the lone oak's own show their tile. PROVISIONAL.
+const LEAF_TILE: &str = "forest_leaves";
+/// The bark in a wood, lighter and greyer than a lone tree's: it stands in the shade of its
+/// crown, where the oak's own bark is a dark red post. PROVISIONAL.
+const WOOD_BARK: [f32; 3] = [2.2, 3.0, 4.3];
+/// The grass of a wood's floor: moss, warmer and darker than a field's. PROVISIONAL.
+const WOOD_GRASS: [f32; 3] = [1.6, 0.62, 0.3];
+
+/// Each texel of the tile times `by`, in linear light.
+fn tint(tile: &mut [u8], by: [f32; 3]) {
+    for texel in tile.as_chunks_mut::<4>().0 {
+        for c in 0..3 {
+            texel[c] = linear_to_srgb((srgb_to_linear(texel[c]) * by[c]).min(1.0));
+        }
+    }
 }
 
 /// The file's own bytes, for [`load_tile`].
@@ -513,6 +570,8 @@ pub fn bind_group(
 pub struct MeshAssets {
     pub registry: BlockRegistry,
     pub layers: TextureLayers,
+    /// What the tree models are made of ([`Palette::wood`]).
+    pub structures: cubara_voxel::StructureRegistry,
 }
 
 impl MeshAssets {
@@ -545,6 +604,33 @@ pub fn water_layer(registry: &BlockRegistry, layers: &TextureLayers) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A wood's greens are its leaves' green in the mean**, which is what it shows from
+    /// afar, where a quad is many trees; they differ, and so does the floor from a field's;
+    /// and in a world without woods every texture is its file.
+    #[test]
+    fn a_woods_greens_are_its_leaves_in_the_mean() {
+        let wood = Palette {
+            wood: true,
+            ..Palette::default()
+        };
+        let of = |name: &str, palette: &Palette| mean_color_in(name, palette).expect(name);
+        let shades = (0..cubara_voxel::LEAF_SHADES).map(|k| of(&format!("oak_leaves~{k}"), &wood));
+        let shades: Vec<[f32; 3]> = shades.collect();
+        let own = of("oak_leaves", &Palette::default());
+        for c in 0..3 {
+            let mean = shades.iter().map(|shade| shade[c]).sum::<f32>() / shades.len() as f32;
+            assert!((mean / own[c] - 1.0).abs() < 0.02, "{shades:?} for {own:?}");
+        }
+        for (k, shade) in shades.iter().enumerate() {
+            assert!(!shades[..k].contains(shade), "shade {k} is there twice");
+        }
+        for name in ["grass_top", "grass_side", "oak_log_side"] {
+            let (field, floor) = (of(name, &Palette::default()), of(name, &wood));
+            assert_ne!(field, floor, "{name}");
+            assert_eq!(Some(field), mean_color(name), "{name}");
+        }
+    }
 
     /// **The rock's textures are the table's colours** (`cubara_voxel::rock`,
     /// `docs/PHASE3_ARCHITECTURE.md` §12.21.9): each colour has its texture,
@@ -784,7 +870,10 @@ mod tests {
     fn a_soil_colour_moves_the_soil_and_nothing_else() {
         let dir = textures_dir();
         let target = [0x59, 0x3c, 0x25];
-        let palette = Palette { soil: Some(target) };
+        let palette = Palette {
+            soil: Some(target),
+            ..Default::default()
+        };
         let plain = Palette::default();
 
         let got = encoded(mean_color_in("soil", &palette).unwrap());

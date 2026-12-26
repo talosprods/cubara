@@ -170,13 +170,27 @@ pub fn load_mesh_assets_in(
     queue: &wgpu::Queue,
     palette: &materials::Palette,
 ) -> (MeshAssets, wgpu::TextureView, wgpu::Sampler) {
-    let registry = load_registry();
+    let mut registry = load_registry();
+    let mut structures = load_structures();
+    if palette.wood {
+        structures = structures.in_a_wood();
+        // The mesher's own: a chunk of a wood has its leaves in several shades.
+        registry = registry.with_leaf_shades(WOOD_LEAVES);
+    }
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let textures_dir = repo_root.join("assets/textures");
     let (view, sampler, layers) =
         materials::build(device, queue, &registry, &textures_dir, palette);
-    (MeshAssets { registry, layers }, view, sampler)
+    let assets = MeshAssets {
+        registry,
+        layers,
+        structures,
+    };
+    (assets, view, sampler)
 }
+
+/// The leaves of a wood's oaks, which it has in more than one shade of green.
+pub const WOOD_LEAVES: &str = "cubara:oak_leaves";
 
 /// `assets/structures/*.ron`, loaded independently of `cubara-server`'s own
 /// copy (`cubara_server::assets::load_structure_registry`) -- this crate
@@ -202,9 +216,14 @@ pub fn load_tree_models(
     queue: &wgpu::Queue,
     assets: &MeshAssets,
 ) -> crate::trees::TreeModels {
-    let structures = load_structures();
     let layer_of = |name: &str| assets.layers.layer_of(name);
-    crate::trees::build_tree_models(device, queue, &assets.registry, &structures, &layer_of)
+    crate::trees::build_tree_models(
+        device,
+        queue,
+        &assets.registry,
+        &assets.structures,
+        &layer_of,
+    )
 }
 
 /// The trees on the far terrain (issue #433 item 1), empty, against
@@ -216,13 +235,13 @@ pub fn load_far_trees(
     assets: &MeshAssets,
     anchor: Anchor,
 ) -> crate::far_trees::FarTrees {
-    let structures = load_structures();
+    let structures = &assets.structures;
     let layer_of = |name: &str| assets.layers.layer_of(name);
-    let stand_ins = crate::far_trees::stand_ins(&assets.registry, &structures, &layer_of);
+    let stand_ins = crate::far_trees::stand_ins(&assets.registry, structures, &layer_of);
     crate::far_trees::FarTrees::new(
         device,
         queue,
-        &crate::trees::TreeShapes::of(&structures),
+        &crate::trees::TreeShapes::of(structures),
         stand_ins,
         anchor,
     )
@@ -1162,12 +1181,15 @@ impl Renderer {
     /// `time_gpu` asks for the GPU work reading ([`gpu_work_ms`](Self::gpu_work_ms))
     /// where the adapter has timestamps: pass-scoped timestamp writes on the
     /// scene pass, so a window that is itself a measurement says `false`.
+    ///
+    /// `palette` is what the world is made of ([`load_mesh_assets_in`]).
     pub fn new(
         window: Arc<Window>,
         camera: CameraPose,
         choose_present: impl FnOnce(&[wgpu::PresentMode]) -> wgpu::PresentMode,
         time_gpu: bool,
         arena_capacity: ArenaCapacity,
+        palette: &materials::Palette,
     ) -> (Self, MeshAssets) {
         let size = window.inner_size();
 
@@ -1256,7 +1278,7 @@ impl Renderer {
             (format, width, height),
             camera,
             time_gpu,
-            arena_capacity,
+            (arena_capacity, palette),
         )
     }
 
@@ -1307,7 +1329,7 @@ impl Renderer {
             camera,
             // A measurement's renderer is left exactly as it was.
             false,
-            arena_capacity,
+            (arena_capacity, &materials::Palette::default()),
         ))
     }
 
@@ -1319,16 +1341,16 @@ impl Renderer {
         (format, width, height): (wgpu::TextureFormat, u32, u32),
         camera: CameraPose,
         time_gpu: bool,
-        arena_capacity: ArenaCapacity,
+        (arena_capacity, palette): (ArenaCapacity, &materials::Palette),
     ) -> (Self, MeshAssets) {
-        let (mesh_assets, tex_view, tex_sampler) = load_mesh_assets(&device, &queue);
+        let (mesh_assets, tex_view, tex_sampler) = load_mesh_assets_in(&device, &queue, palette);
         let tree_models = load_tree_models(&device, &queue, &mesh_assets);
         // Same `assets/structures` read `load_tree_models` already did
         // internally (it has no way to hand the registry back out) -- cheap,
         // and the one place the tree arena learns which heights there are
         // models of, and how far a tree instance reaches from its own
         // position (issue #332's culling box).
-        let tree_shapes = crate::trees::TreeShapes::of(&load_structures());
+        let tree_shapes = crate::trees::TreeShapes::of(&mesh_assets.structures);
         let scene = SceneRenderer::new(
             &device,
             &queue,
@@ -4037,12 +4059,14 @@ mod tests {
                 .map(|k| FarTreePlacement {
                     base: [1100 + 40 * k, 40, z],
                     height: 5,
+                    look: Default::default(),
                 })
                 .collect()
         };
         let far_away = vec![FarTreePlacement {
             base: [40_000, 40, 0],
             height: 5,
+            look: Default::default(),
         }];
         let (device, queue) = (r.device.clone(), r.queue.clone());
         let trees = &mut r.far_trees;
@@ -4096,6 +4120,7 @@ mod tests {
             .map(|k| FarTreePlacement {
                 base: [1100 + 40 * k, 40, 0],
                 height: 5,
+                look: Default::default(),
             })
             .collect();
         for (rows, handed) in [(1080, 20), (16, 0)] {
@@ -4179,6 +4204,7 @@ mod tests {
             .map(|k| FarTreePlacement {
                 base: [1100 + 40 * k, 40, 8],
                 height: 5,
+                look: Default::default(),
             })
             .collect();
         r.far_trees.insert(1, row);
@@ -4236,6 +4262,8 @@ mod tests {
                     morph: 0,
                     rise: 0,
                     drop: 0,
+                    boxes: false,
+                    look: Default::default(),
                 })
                 .collect(),
             id,
@@ -5233,6 +5261,8 @@ mod tests {
                 morph: 0,
                 rise: 5,
                 drop: 7,
+                boxes: false,
+                look: Default::default(),
             }],
             local,
         );
@@ -5625,6 +5655,7 @@ mod tests {
             .map(|k| FarTreePlacement {
                 base: [1100 + 40 * k, 40, 8],
                 height: 5,
+                look: Default::default(),
             })
             .collect();
         r.far_trees.insert(1, row.clone());
@@ -6820,6 +6851,7 @@ mod tests {
             .map(|k| FarTreePlacement {
                 base: [1100 + 40 * k, 40, 8],
                 height: 5,
+                look: Default::default(),
             })
             .collect();
         r.far_trees.insert(1, row);

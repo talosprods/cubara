@@ -30,6 +30,7 @@ mod pit_study;
 mod rock_layers;
 mod study;
 mod trees;
+mod wood;
 
 use cubara_render::aggregate::face_light;
 use glam::Vec3;

@@ -14,6 +14,7 @@
 //! is neither water nor solid.
 
 use crate::block::BlockId;
+use crate::crowns::leaf_light;
 use crate::face_light::{corner_light, seen, CellLight, CornerLight, MeshLight};
 use crate::mesh::{Face, Mesh, NodeMesh, Vertex};
 use crate::parent::{ParentLook, ParentView};
@@ -723,6 +724,56 @@ pub(crate) fn greedy_mesh(
     .opaque
 }
 
+/// The blocks of a mesher's lattice, read once: its three sweeps ask for each of them six
+/// times, and the shades of its faces for more. Kept with one step round it, where every
+/// block is air to the mesher ([`Beside`] and the light say what is really there).
+struct Cells {
+    dims: [i32; 3],
+    /// How far on the next cell is along each axis.
+    step: [usize; 3],
+    /// Each cell's block, and whether that is solid.
+    cells: Vec<(BlockId, bool)>,
+}
+
+impl Cells {
+    fn read(
+        dims: [i32; 3],
+        registry: &BlockRegistry,
+        block_at: impl Fn(i32, i32, i32) -> BlockId,
+    ) -> Self {
+        let round = dims.map(|n| n as usize + 2);
+        let mut read = Self {
+            dims,
+            step: [1, round[0] * round[2], round[0]],
+            cells: vec![(BlockId::AIR, false); round.iter().product()],
+        };
+        for y in 0..dims[1] {
+            for z in 0..dims[2] {
+                let row = read.place([0, y, z]);
+                for (x, cell) in (0..dims[0]).zip(&mut read.cells[row..]) {
+                    let block = block_at(x, y, z);
+                    *cell = (block, registry.is_solid(block));
+                }
+            }
+        }
+        read
+    }
+
+    /// Where a cell is kept: one of the lattice, or a step outside it.
+    fn place(&self, p: [i32; 3]) -> usize {
+        (0..3).map(|k| (p[k] + 1) as usize * self.step[k]).sum()
+    }
+
+    /// The block of any cell: air outside the lattice.
+    fn block(&self, p: [i32; 3]) -> BlockId {
+        let inside = (0..3).all(|k| (0..self.dims[k]).contains(&p[k]));
+        match inside {
+            true => self.cells[self.place(p)].0,
+            false => BlockId::AIR,
+        }
+    }
+}
+
 /// [`greedy_mesh`], baking the distance morph into every vertex when
 /// `morph` is given (issue #380's study): each face is keyed by how the
 /// morph moves it ([`Morph`]); a face that moves is not merged across cells
@@ -768,6 +819,8 @@ pub(crate) fn greedy_mesh_morph(
     let mut mesh = Mesh::default();
     let mut water = Mesh::default();
     let mut runs = false;
+    let cells = Cells::read(dims, ctx.registry, block_at);
+    let block_at = |x: i32, y: i32, z: i32| cells.block([x, y, z]);
 
     // Whether the cell above a water cell of the lattice is water too --
     // where it is not, the water cell holds the surface, and is drawn
@@ -803,7 +856,7 @@ pub(crate) fn greedy_mesh_morph(
         if x < 0 || y < 0 || z < 0 || x >= dims[0] || y >= dims[1] || z >= dims[2] {
             outside_solid(x, y, z)
         } else {
-            ctx.registry.is_solid(block_at(x, y, z))
+            cells.cells[cells.place([x, y, z])].1
         }
     };
 
@@ -870,12 +923,8 @@ pub(crate) fn greedy_mesh_morph(
         let mut any_water;
 
         // Sweep the slice boundaries from -1 to nd-1; the face plane is at pos[d]+1.
-        // One past nd would still compile and loop (`<=` instead of `<`) but is a
-        // true no-op, not just an untested one: both `block_at` calls at pos[d] ==
-        // nd land out of range on both sides (`nd` itself and `nd + 1`), `block_at`
-        // treats out-of-range as air on every caller, so `a == b == false` and
-        // `sign` is always 0 there -- no mask cell, no quad, regardless of
-        // `occluded`/`may_be_solid`. That is why no test pins `<` specifically.
+        // Past nd there is nothing to read: a step outside the lattice every block is
+        // air to the mesher ([`Cells`]), and two of those have no face between them.
         pos[d] = -1;
         while pos[d] < nd {
             // Build the mask for this slice boundary.
@@ -883,12 +932,13 @@ pub(crate) fn greedy_mesh_morph(
             any_water = false;
             for vv in 0..nv {
                 pos[v] = vv;
+                pos[u] = 0;
+                let row = cells.place(pos);
                 for uu in 0..nu {
                     pos[u] = uu;
-                    let a_id = block_at(pos[0], pos[1], pos[2]);
-                    let b_id = block_at(pos[0] + step[0], pos[1] + step[1], pos[2] + step[2]);
-                    let a = ctx.registry.is_solid(a_id);
-                    let b = ctx.registry.is_solid(b_id);
+                    let here = row + uu as usize * cells.step[u];
+                    let (a_id, a) = cells.cells[here];
+                    let (b_id, b) = cells.cells[here + cells.step[d]];
                     // The water face of this pair, if it has one: neither
                     // cell solid, and the two different (the common pairs --
                     // air on air, stone on stone -- stop here).
@@ -954,7 +1004,15 @@ pub(crate) fn greedy_mesh_morph(
                         let air_d = if sign == 1 { pos[d] + 1 } else { pos[d] };
                         let block = if sign == 1 { a_id } else { b_id };
                         let ao = face_ao_of(&solid, d, u, v, air_d, uu, vv);
-                        let (ao, ao_width) = if d == 1 {
+                        // A leaf of a wood has one shade a face, and one daylight.
+                        let whole = ctx.registry.is_lit_by_the_face(block);
+                        let (ao, ao_width) = if whole {
+                            let mean = (ao.iter().sum::<u8>() + 2) / 4;
+                            (
+                                [leaf_ao(mean, d == 1 && sign == 1, scale[0] > 1); 4],
+                                [0; 4],
+                            )
+                        } else if d == 1 {
                             top_ao(&solid, scale, air_d, sign, uu, vv, ao)
                         } else {
                             let ao = wall_ao(&solid, scale, (d, u, v), air_d, sign, (uu, vv), ao);
@@ -967,16 +1025,29 @@ pub(crate) fn greedy_mesh_morph(
                             p[v] = vv + dv;
                             p
                         };
-                        let light = corner_light(
-                            |du, dv| lit(front(du, dv)),
-                            || match light {
-                                MeshLight::Uniform(all) => all,
-                                MeshLight::Cells { covered, .. } => {
-                                    let p = front(0, 0);
-                                    covered(p[0], p[1], p[2])
-                                }
-                            },
-                        );
+                        let rock = || match light {
+                            MeshLight::Uniform(all) => all,
+                            MeshLight::Cells { covered, .. } => {
+                                let p = front(0, 0);
+                                covered(p[0], p[1], p[2])
+                            }
+                        };
+                        let light = if whole {
+                            let own = lit(front(0, 0)).unwrap_or_else(rock);
+                            let mut light = CornerLight::flat(CellLight {
+                                sky: leaf_light(own.sky),
+                                parent_sky: leaf_light(own.parent_sky),
+                                ..own
+                            });
+                            // A lamp's falls over leaves as over anything.
+                            if own.block > 0 {
+                                let round = |du, dv| lit(front(du, dv));
+                                light.block = corner_light(round, || own).block;
+                            }
+                            light
+                        } else {
+                            corner_light(|du, dv| lit(front(du, dv)), rock)
+                        };
                         MaskCell {
                             sign,
                             ao,
@@ -1568,13 +1639,27 @@ pub fn face_ao_of(
         p[v] = vv + dv;
         solid(p[0], p[1], p[2])
     };
-    let mut ao = [3u8; 4];
-    for (k, (cu, cv)) in [(0, 0), (1, 0), (1, 1), (0, 1)].iter().enumerate() {
-        let su = if *cu == 1 { 1 } else { -1 };
-        let sv = if *cv == 1 { 1 } else { -1 };
-        ao[k] = vertex_ao(occluded(su, 0), occluded(0, sv), occluded(su, sv));
+    // The four cells beside it, each of them beside two corners, and the one between two of
+    // them only where it can still shade the corner more: eight cells at most.
+    let beside_u = [occluded(-1, 0), occluded(1, 0)];
+    let beside_v = [occluded(0, -1), occluded(0, 1)];
+    [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(cu, cv)| {
+        let (side_u, side_v) = (beside_u[cu], beside_v[cv]);
+        let between = || occluded(2 * cu as i32 - 1, 2 * cv as i32 - 1);
+        vertex_ao(side_u, side_v, !(side_u && side_v) && between())
+    })
+}
+
+/// How open a whole face of a wood's leaf is, whose corners are `mean` in the mean: a top
+/// by whether a higher leaf stands beside it, a side or an underside by whether it is deep
+/// in a corner, and on a `wide` cell the top alone. More shades would cut a crown in more
+/// faces, and nobody would see them on leaves.
+fn leaf_ao(mean: u8, top: bool, wide: bool) -> u8 {
+    match (top, mean) {
+        (true, 0..=2) => 2,
+        (false, 0 | 1) if !wide => 1,
+        _ => 3,
     }
-    ao
 }
 
 /// For a top or bottom face cell at (`uu`, `vv`) = (z, x) whose empty side is
@@ -3598,6 +3683,67 @@ mod tests {
         .expect("fixture registry is valid")
     }
 
+    /// **A leaf of a wood has one shade a face** and one of its two lights: a row of leaves
+    /// beside a wall is one face, which is three where the corners of each block are shaded
+    /// by themselves; in the shade a leaf lets light through and the wall does not. A lamp's
+    /// light falls over leaves as over anything, without a step from one to the next.
+    #[test]
+    fn a_leaf_has_one_shade_a_face() {
+        let plain = two_material_registry();
+        let wood = two_material_registry().with_leaf_shades("cubara:dirt");
+        let id = |name| plain.id_of(name).expect("a block");
+        let (stone, leaf) = (id("cubara:stone"), id("cubara:dirt"));
+        // Four leaves in a row, and stone over the first of those behind them.
+        let mut chunk = empty();
+        (4..8).for_each(|x| chunk.set(x, 4, 4, leaf));
+        chunk.set(4, 5, 3, stone);
+        let shade_of_a_roof = CellLight {
+            sky: crate::UNDER_LEAVES,
+            parent_sky: crate::UNDER_LEAVES,
+            block: 0,
+        };
+        let no = |_: i32, _: i32, _: i32| false;
+        let beside = |_: i32, _: i32, _: i32| Beside::Open;
+        // Of each top face at the row `y`: how open its corners are, and their light.
+        let tops = |registry: &BlockRegistry, y: u32| {
+            let light = MeshLight::Uniform(shade_of_a_roof);
+            let mesh = chunk.build_mesh_lit(&ctx(registry), no, no, no, beside, None, light);
+            let tops = mesh
+                .opaque
+                .quads()
+                .filter(|quad| quad[0].face() == Face::PosY && quad[0].y() == y);
+            tops.map(|quad| quad.iter().map(|v| (v.ao(), v.sky())).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        let flat = |quad: &Vec<(u32, u32)>| quad.iter().all(|corner| *corner == quad[0]);
+        let (by_corner, by_face) = (tops(&plain, 5), tops(&wood, 5));
+        assert!(!by_corner.iter().all(flat) && by_face.iter().all(flat));
+        assert_eq!((by_corner.len(), by_face.len()), (3, 1));
+        let shade = u32::from(crate::UNDER_LEAVES);
+        assert_eq!(by_corner[0][0].1, shade);
+        assert_eq!(by_face[0][0].1, u32::from(leaf_light(crate::UNDER_LEAVES)));
+        assert_eq!(tops(&wood, 6)[0][0].1, shade, "the stone");
+
+        // A lamp to the left: its light falls off along the row, and where two leaves
+        // meet they have the same of it.
+        let cell = |x: i32, _: i32, _: i32| {
+            Some(CellLight {
+                block: (12 - x) as u8,
+                ..shade_of_a_roof
+            })
+        };
+        let light = MeshLight::Cells {
+            cell: &cell,
+            covered: &|_, _, _| CellLight::DARK,
+        };
+        let mesh = chunk.build_mesh_lit(&ctx(&wood), no, no, no, beside, None, light);
+        let tops = mesh.opaque.quads();
+        let tops = tops.filter(|quad| quad[0].face() == Face::PosY && quad[0].y() == 5);
+        let corners = tops.flatten().map(|v| (v.x(), v.block_light()));
+        let lit: std::collections::BTreeSet<(u32, u32)> = corners.collect();
+        assert_eq!(lit.len(), 5, "one light a corner: {lit:?}");
+    }
+
     fn layer_per_texture(name: &str) -> u32 {
         match name {
             "stone" => 0,
@@ -4085,6 +4231,40 @@ mod tests {
             0,
             "two solid sides fully occlude"
         );
+    }
+
+    /// **A face's shade is the corner rule of the cells round it**, whichever of the eight
+    /// are solid, along each axis; and no cell is asked for twice.
+    #[test]
+    fn a_faces_shade_asks_each_cell_round_it_once() {
+        const ROUND: [[i32; 2]; 8] = [
+            [-1, -1],
+            [0, -1],
+            [1, -1],
+            [-1, 0],
+            [1, 0],
+            [-1, 1],
+            [0, 1],
+            [1, 1],
+        ];
+        for (d, held) in (0..3).flat_map(|d| (0..256u32).map(move |held| (d, held))) {
+            let (u, v) = ((d + 1) % 3, (d + 2) % 3);
+            let is = |du: i32, dv: i32| {
+                let k = ROUND.iter().position(|&c| c == [du, dv]);
+                held >> k.expect("a cell round the face") & 1 == 1
+            };
+            let asked = std::cell::RefCell::new(Vec::new());
+            let solid = |x: i32, y: i32, z: i32| {
+                let p = [x, y, z];
+                assert_eq!(p[d], 7, "not before the face");
+                assert!(!asked.borrow().contains(&p), "{p:?} asked for twice");
+                asked.borrow_mut().push(p);
+                is(p[u] - 4, p[v] - 9)
+            };
+            let want = [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+                .map(|[su, sv]| vertex_ao(is(su, 0), is(0, sv), is(su, sv)));
+            assert_eq!(face_ao_of(&solid, d, u, v, 7, 4, 9), want, "{held:08b}");
+        }
     }
 
     #[test]

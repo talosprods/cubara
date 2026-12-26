@@ -232,6 +232,8 @@ fn with_tree(mut node: MeshedNode, base: [i32; 3]) -> MeshedNode {
         morph: 0,
         rise: 0,
         drop: 0,
+        boxes: false,
+        look: Default::default(),
     }];
     node
 }
