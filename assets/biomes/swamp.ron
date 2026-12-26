@@ -1,6 +1,5 @@
 // Wetter than any air: only water beside the ground brings a column here
-// (docs/BIOMES.md §5, step 6). Half its top is mud, in patches. The oak stands in for
-// oak 3 and birch 2 (step 5).
+// (docs/BIOMES.md §5, step 6). Half its top is mud, in patches.
 Biome(
     name:   "cubara:swamp",
     at:     Climate(t: 1600, wet: 1500),

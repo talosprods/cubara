@@ -513,6 +513,53 @@ fn species_change_gradually_across_a_border() {
     assert_eq!(at(border + 400).strays, 0);
 }
 
+/// **A meadow has small woods, and lone trees between them**; a savanna has groups of
+/// acacias, and never a wood (`docs/BIOMES.md` §8.1).
+#[test]
+fn open_land_has_groves_and_lone_trees() {
+    let (gen, _) = lands();
+    let biomes = gen.surfaces().expect("grounds").biomes().clone();
+    let at = |square: [i32; 2]| biomes.among(&gen.air_over(square, SQUARE));
+    // Of the squares round a place in its land, out of the belts to others: how many there
+    // are, the most trees 1,000 of them would have, how many of 1,000 stand in a wood, and
+    // how many of 1,000 where no grove is have a tree.
+    let round = |[x0, z0]: [i32; 2]| {
+        let land = at([x0, z0]).own;
+        let (mut squares, mut thickest, mut woods, mut open, mut alone) = (0, 0, 0, 0, 0);
+        for k in 0..200 * 200 {
+            let [i, j] = [
+                x0.div_euclid(SQUARE) + (k % 200 - 100) * 3,
+                z0.div_euclid(SQUARE) + (k / 200 - 100) * 3,
+            ];
+            let of = at([i * SQUARE, j * SQUARE]);
+            if of.own != land || of.strays > 0 {
+                continue;
+            }
+            let thick = gen.wooded_over([i * SQUARE, j * SQUARE], SQUARE);
+            squares += 1;
+            thickest = thickest.max(thick);
+            woods += i32::from(thick >= 200);
+            if thick < 60 {
+                open += 1;
+                alone += i32::from(gen.drawn_in([i, j]).is_some());
+            }
+        }
+        println!(
+            "{squares} squares, at most {thickest}, {woods} in a wood, {alone} of {open} alone"
+        );
+        assert!(squares > 4_000, "a large land: {squares}");
+        [thickest, woods * 1000 / squares, alone * 1000 / open]
+    };
+    let [grove, woods, alone] = round([16710, 4282]);
+    assert!((300..=450).contains(&grove), "a meadow's groves: {grove}");
+    assert!((30..=200).contains(&woods), "{woods} of 1,000 in one");
+    assert!((8..=50).contains(&alone), "{alone} of 1,000 alone");
+    let [group, woods, alone] = round([41286, 24390]);
+    assert!((130..200).contains(&group), "a savanna's groups: {group}");
+    assert_eq!(woods, 0, "a wood of acacias");
+    assert!((15..=70).contains(&alone), "{alone} of 1,000 alone");
+}
+
 /// **Where trees end they thin out**: below the line fewer and fewer, over it a few low
 /// ones, and 80 blocks on none.
 #[test]
@@ -552,14 +599,14 @@ fn the_trees_of_every_land_stand() {
     let (gen, blocks) = lands();
     let wood = gen.wood().expect("trees").clone();
     let oak = blocks.oak.expect("an oak");
-    // A rainforest, a forest of giants, a taiga's edge, a savanna and a grassland.
+    // A rainforest, two forests of giants, a savanna, a grassland and a taiga.
     let places = [
         [-11007, 38586],
         [5888, 28858],
         [-34629, 27392],
         [41286, 24390],
         [16710, 4282],
-        [-43193, 7866],
+        [-42681, 1210],
     ];
     let mut seen = [0u32; 8];
     for [x0, z0] in places {
@@ -571,7 +618,10 @@ fn the_trees_of_every_land_stand() {
             };
             let crown = wood.crowns.get(tree.look);
             seen[crown.kind()] += 1;
-            if k % 9 != 0 || seen[crown.kind()] > 12 {
+            // A few of each kind whole, and the foot of every wide trunk: only on a slope
+            // does one of its four columns begin lower than the rest.
+            let whole = k % 9 == 0 && seen[crown.kind()] <= 12;
+            if !whole && crown.width() == 1 {
                 continue;
             }
             let trees = gen.trees_near(tree.x.div_euclid(16), tree.z.div_euclid(16), blocks);
@@ -579,8 +629,9 @@ fn the_trees_of_every_land_stand() {
                 let [x, z] = [tree.x + dx % crown.width(), tree.z + dz % crown.width()];
                 let ground = gen.surface_height(x, z);
                 let of = wood.blocks[crown.kind()];
-                for y in ground + 1..tree.base + tree.height {
-                    let one = gen.trees_over(x, z, blocks);
+                let one = gen.trees_over(x, z, blocks);
+                let top = [ground + 4, tree.base + tree.height][usize::from(whole)];
+                for y in ground + 1..top {
                     let there = gen.tree_block_at(&one, x, y, z, oak);
                     assert_eq!(there, Some(of.log), "{:?} at {x} {y} {z}", tree.look);
                     if [x, z].map(|v| v.div_euclid(16))

@@ -1,4 +1,4 @@
-// The oak stands in for oak 5, giant 3 and birch 2 (step 5).
+// Giants wide apart, one in every eleven squares, over oaks and birches.
 Biome(
     name:   "cubara:giant_forest",
     at:     Climate(t: 1300, wet: 700),

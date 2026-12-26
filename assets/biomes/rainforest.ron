@@ -1,4 +1,4 @@
-// The oak stands in for jungle tree 4 and giant 1 (step 5).
+// The thickest wood; now and then a giant far above the rest.
 Biome(
     name:   "cubara:rainforest",
     at:     Climate(t: 2600, wet: 850),

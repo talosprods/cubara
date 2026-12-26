@@ -1,5 +1,5 @@
 // Points: centi-degrees Celsius at the column's height, humidity per-mille.
-// The oak stands in for nine spruces and one birch (step 5).
+// Spruces close together, one birch in ten.
 Biome(
     name:   "cubara:taiga",
     at:     Climate(t: 0, wet: 550),

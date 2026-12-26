@@ -261,7 +261,7 @@ Biome(
     ground: (top: "cubara:savanna_grass", sub: "cubara:soil", sub_depth: 3),
     patch:  None,                                // or Some((block: "cubara:mud", share: 500))
     bed:    "cubara:sand",                       // the ground under water
-    trees:  (share: 30, mix: [("cubara:acacia", 1)]),   // of 1,000 squares of 8 x 8 (§8.1)
+    trees:  (share: 35, groves: 120, mix: [("cubara:acacia", 1)]),   // of 1,000 squares of 8 x 8 (§8.1)
 )
 ```
 
@@ -270,9 +270,9 @@ Biome(
 | Tundra | too cold for trees | **lichen**, a quarter gravel | soil 2 | gravel | 4 | spruce, low |
 | Taiga | 0, 550 | **podzol** | soil 3 | gravel | 700 | spruce 9, birch 1 |
 | Giant forest | 13, 700 | **moss** with fallen leaves | soil 4 | gravel | 650 | oak 14, birch 5, giant 3 |
-| Grassland | 12, 380 | grass | soil 4 | gravel | 30 | oak 3, birch 1 |
+| Grassland | 12, 380 | grass | soil 4 | gravel | 20, in a grove 380 more | oak 3, birch 1 |
 | Steppe | 7, 130 | **dry grass** | soil 2 | gravel | 2 | oak |
-| Savanna | 26, 420 | **golden grass**, green in the wet half of the year (`SEASONS.md` §5.3) | soil 3 | sand | 45 | acacia |
+| Savanna | 26, 420 | **golden grass**, green in the wet half of the year (`SEASONS.md` §5.3) | soil 3 | sand | 35, in a group 120 more | acacia |
 | Desert | 22, 60 | **sand** | sand 4 | sand | 0 | |
 | Rainforest | 26, 850 | **full green grass** | soil 5 | gravel | 800 | jungle tree 14, giant 1 |
 | Swamp | 16, 1,500 | grass, half **mud** | mud 3 | mud | 180 | oak 3, birch 2 |
@@ -496,7 +496,8 @@ squares that can reach it (it asks 3 x 3 chunk columns now).
 2. The square follows the biome of its trunk's column, or near a border now and then the one across it (§6.3). So a walk from a taiga into a giant forest
    shows spruces, spruces with an oak between, half and half, oaks with a spruce, over 6 km.
 3. It holds a tree if the draw is under `share * grove / 1000`. `grove` is a slow noise from 0 to 2,000, of 256 and 64 blocks: a forest has
-   clearings, and the grassland has small woods.
+   clearings. **Open land may have `groves` too**: over the thickest tenth of that noise, in places some 200 blocks wide, so many more of its 1,000
+   squares hold one. So a meadow has small woods with lone trees between them, and a savanna groups of acacias, never a wood.
 4. The kind goes by the weights, and how large it is by where it stands (`Stature`): in the thick of a wood every crown of its kind, at its edge only the small ones, over
    the tree line the smallest. **Alone in open land** (a land with under 200 in 1,000) it is broad, and now and then the largest there is: a lone oak in a meadow
    is one of the wood's own, not the small one of today.

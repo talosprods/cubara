@@ -3407,7 +3407,7 @@ impl WorldGen {
         let stocked = if by_share {
             self.stocked_over([x0, z0], w)
         } else {
-            0
+            wood::Stocked::default()
         };
         let wooded = std::cell::Cell::new(0);
         let water = std::cell::Cell::new(None);

@@ -22,6 +22,10 @@ const WAVES: [(i32, i64); 2] = [(256, 3), (64, 2)];
 /// How much steeper than the waves' own sum the grove runs, in tenths: without it
 /// the sum stays near its middle, and a forest has no clearings. PROVISIONAL.
 const STEEPER: i64 = 21;
+/// From this much of the grove's 2,000 on a grove begins in open land, and from this on it
+/// is as thick as it gets: a tenth of the land, in places some 200 blocks wide.
+/// PROVISIONAL.
+const GROVES: [i32; 2] = [1650, 1900];
 /// The ground a tree stands on steps less than this to every side (#359).
 const STEP: i32 = 2;
 /// A tree of a wood is a few boxes wherever it is not blocks (§8.3, and the first of the
@@ -49,11 +53,45 @@ pub struct TreeBlocks {
 pub struct Stock {
     /// Squares in 1,000 that hold a tree, where the grove is in its middle.
     pub share: u32,
+    /// How many more do in the middle of a grove ([`GROVES`]), in open land.
+    pub groves: u32,
     /// Its kinds of tree, each with its weight.
     pub mix: Vec<(u8, u32)>,
 }
 
+/// How thickly a place is stocked before the grove is counted in ([`WorldGen::grown_in`]):
+/// a land's `share` and `groves`, or near a border the mean of two lands'.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stocked {
+    share: i32,
+    groves: i32,
+}
+
+impl Stocked {
+    /// Of 1,000 of it so many.
+    fn thinned(self, to: i32) -> Self {
+        Self {
+            share: self.share * to / 1000,
+            groves: self.groves * to / 1000,
+        }
+    }
+
+    /// Squares in 1,000 with a tree where the [`grove`] is this.
+    fn in_a(self, grove: i32) -> i32 {
+        let [edge, thick] = GROVES;
+        let inside = ((grove - edge) * 1000 / (thick - edge)).clamp(0, 1000);
+        ((self.share * grove + self.groves * inside) / 1000).min(1000)
+    }
+}
+
 impl Stock {
+    fn stocked(&self) -> Stocked {
+        Stocked {
+            share: self.share as i32,
+            groves: self.groves as i32,
+        }
+    }
+
     /// The kind a draw gives.
     fn kind(&self, draw: u64) -> Option<u8> {
         let all: u32 = self.mix.iter().map(|(_, weight)| weight).sum();
@@ -134,6 +172,7 @@ impl Wood {
         let biome = all.find(|b| b.name == "cubara:giant_forest")?;
         let oaks = Stock {
             share: biome.trees.share,
+            groves: biome.trees.groves,
             mix: vec![(0, 1)],
         };
         Self::new(blocks, structures, vec![oaks])
@@ -152,6 +191,7 @@ impl Wood {
             let mix = mix.map(|(name, weight)| Some((kind(name)? as u8, *weight)));
             Some(Stock {
                 share: trees.share,
+                groves: trees.groves,
                 mix: mix.collect::<Option<_>>()?,
             })
         };
@@ -479,25 +519,33 @@ impl WorldGen {
         Some(surfaces.biomes().among(&self.air_over(square, w)))
     }
 
-    /// Squares in 1,000 with a tree where the land there has them, the grove in its middle:
-    /// near a border the mean of both lands.
-    pub(crate) fn stocked_over(&self, square: [i32; 2], w: i32) -> i32 {
-        let Some(wood) = &self.wood else { return 0 };
-        let share = |land: usize| wood.lands[land].share as i32;
+    /// How thickly a square of `w` blocks is stocked with trees, before the grove is
+    /// counted in: near a border the mean of both lands.
+    pub(crate) fn stocked_over(&self, square: [i32; 2], w: i32) -> Stocked {
+        let Some(wood) = &self.wood else {
+            return Stocked::default();
+        };
+        let of = |land: usize| wood.lands[land].stocked();
         self.among(square, w).map_or_else(
-            || share(0),
+            || of(0),
             |at| {
-                let [own, across] = [at.own, at.across].map(|land| share(land.0.into()));
-                (own * (1000 - at.strays) + across * at.strays) / 1000 * at.thin / 1000
+                let [own, across] = [at.own, at.across].map(|land| of(land.0.into()));
+                let mean = |a: i32, b: i32| (a * (1000 - at.strays) + b * at.strays) / 1000;
+                Stocked {
+                    share: mean(own.share, across.share),
+                    groves: mean(own.groves, across.groves),
+                }
+                .thinned(at.thin)
             },
         )
     }
 
-    /// The same at a column, the grove counted in, of a place so `stocked`.
-    pub(crate) fn grown_in(&self, stocked: i32, x: i32, z: i32) -> i32 {
-        match stocked {
-            0 => 0,
-            _ => (stocked * grove(self.seed, x, z) / 1000).min(1000),
+    /// Squares in 1,000 with a tree at a column of a place so `stocked`, the grove counted
+    /// in.
+    pub(crate) fn grown_in(&self, stocked: Stocked, x: i32, z: i32) -> i32 {
+        match stocked == Stocked::default() {
+            true => 0,
+            false => stocked.in_a(grove(self.seed, x, z)),
         }
     }
 
@@ -562,10 +610,14 @@ impl WorldGen {
         let middle = [i, j].map(|v| v * SQUARE + SQUARE / 2);
         let h = crate::noise::hash(self.seed ^ 0x300D, i, 0, j);
         // What no land has room for is not asked which land it stands in.
-        let most = wood.lands.iter().map(|land| land.share).max()? as i32;
+        let most = |of: fn(&Stock) -> u32| wood.lands.iter().map(of).max();
+        let most = Stocked {
+            share: most(|land| land.share)? as i32,
+            groves: most(|land| land.groves)? as i32,
+        };
         let draw = (h % 1000) as i32;
         let grove = grove(self.seed, middle[0], middle[1]);
-        if draw >= (most * grove / 1000).min(1000) {
+        if draw >= most.in_a(grove) {
             return None;
         }
         // The middle 6 x 6: trunks of two squares are at least 3 apart.
@@ -574,14 +626,14 @@ impl WorldGen {
         let own = self.look_drawn([i, j]);
         let standing = self.standing([x, z], 1, own >> 32);
         let land = &wood.lands[standing.land];
-        let thick = (land.share as i32 * standing.thin / 1000 * grove / 1000).min(1000);
+        let thick = land.stocked().thinned(standing.thin).in_a(grove);
         if draw >= thick {
             return None;
         }
         let kind = land.kind(own >> 44)?;
         let stature = match () {
             _ if standing.stunted => Stature::Stunted,
-            _ if (land.share as i32) < WOOD_FROM => Stature::Alone,
+            _ if (land.share as i32) < WOOD_FROM && thick < WOOD_FROM => Stature::Alone,
             _ => Stature::Wooded(thick as u32),
         };
         let look = TreeLook {

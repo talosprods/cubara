@@ -1,9 +1,9 @@
-// The oak stands in for oak 3 and birch 1 (step 5).
+// Meadows, a tree here and there, and groves (docs/BIOMES.md §8.1).
 Biome(
     name:   "cubara:grassland",
     at:     Climate(t: 1200, wet: 380),
     ground: (top: "cubara:grass", sub: "cubara:soil", sub_depth: 4),
     patch:  None,
     bed:    "cubara:gravel",
-    trees:  (share: 30, mix: [("cubara:oak", 3), ("cubara:birch", 1)]),
+    trees:  (share: 20, groves: 380, mix: [("cubara:oak", 3), ("cubara:birch", 1)]),
 )
