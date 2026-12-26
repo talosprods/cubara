@@ -1260,54 +1260,61 @@ fn the_foot_of_a_tall_tree_is_no_cellar() {
     }
 }
 
+/// **Under a closed roof of leaves a chunk is not dark**: the open sky is too far from each
+/// of its columns there, and the daylight that falls through the leaves is not.
+#[test]
+fn a_closed_roof_of_leaves_is_not_one_of_stone() {
+    type Falls<'a> = &'a dyn Fn(i32, i32) -> Option<[i32; 2]>;
+    let far = |falls: Falls| daylight_is_too_far(|_, _| 60, falls);
+    let beside = |x: i32, z: i32| ([x, z] == [20, 8]).then_some([3, 50]);
+    assert!(far(&|_, _| None), "under stone");
+    assert!(!far(&|_, _| Some([3, 50])), "down into the chunk");
+    assert!(!far(&beside), "down in one column beside it");
+    assert!(far(&|_, _| Some([40, 50])), "on land high over it");
+}
+
 /// **Who builds under tall trees sees the light change as far down as it did** (§5.5): what
 /// is put in the way of the daylight that falls through the leaves, or taken out of it,
 /// names every chunk that is drawn in another light.
 #[test]
 fn an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light() {
-    let (mut world, land, stone) = the_lands();
+    let (world, land, stone) = the_lands();
     let (mut rng, mut room) = (Rng(0x00F0_07ED), LightRoom::default());
-    let mut changed = 0;
+    let (mut changed, mut deep) = (0, 0);
     for at in TALL_WOODS {
         let under = |column: &[i32; 2]| under_tall_trees(&land.land_tops(&world, *column)).count();
         let at @ [cx, cz] = round(at).max_by_key(under).expect("columns");
-        let tops = land.land_tops(&world, at);
-        let rows = (0..Chunk::SIZE * Chunk::SIZE)
-            .filter_map(|i| tops.under_leaves(i % Chunk::SIZE, i / Chunk::SIZE));
-        let (low, high) = rows.fold((i32::MAX, i32::MIN), |(low, high), [ground, leaf]| {
-            (low.min(ground), high.max(leaf))
-        });
-        for _ in 0..10 {
-            let before = world.clone();
-            let mut relit = EditLight::default();
-            for _ in 0..6 {
-                let [x, z] = [0, 0].map(|_| rng.within(0, SIZE));
-                let Some([ground, leaf]) = tops.under_leaves(x as usize, z as usize) else {
-                    continue;
-                };
-                let block = rng.one_of(&[stone, stone, BlockId::AIR]);
-                let pos = [
-                    cx * SIZE + x,
-                    rng.within(ground + 1, leaf + 1),
-                    cz * SIZE + z,
-                ];
-                relit.note(&world, &land, pos, block);
-                world.set_block(pos[0], pos[1], pos[2], block);
-            }
-            let named = relit.chunks(&world, &land);
-            let lo = ChunkCoord::new(cx - 1, low.div_euclid(SIZE) - 1, cz - 1);
-            let hi = ChunkCoord::new(cx + 2, high.div_euclid(SIZE) + 2, cz + 2);
+        let tall: Vec<_> = under_tall_trees(&land.land_tops(&world, at)).collect();
+        let mut lit = BTreeMap::new();
+        // One block at a time: what is not named for it, another beside it would name.
+        for _ in 0..30 {
+            let ([x, z], [ground, leaf]) = rng.one_of(&tall);
+            let from = rng.one_of(&[ground + 1, leaf - 4]);
+            let pos = [
+                cx * SIZE + x as i32,
+                rng.within(from, leaf + 1),
+                cz * SIZE + z as i32,
+            ];
+            let block = rng.one_of(&[stone, stone, BlockId::AIR]);
+            let (mut edited, mut relit) = (world.clone(), EditLight::default());
+            relit.note(&world, &land, pos, block);
+            edited.set_block(pos[0], pos[1], pos[2], block);
+            let named = relit.chunks(&edited, &land);
+            let lo = ChunkCoord::new(cx - 1, ground.div_euclid(SIZE) - 1, cz - 1);
+            let hi = ChunkCoord::new(cx + 2, leaf.div_euclid(SIZE) + 2, cz + 2);
             for coord in chunks(lo, hi) {
-                let was = drawn_light(&before, &land, coord, &mut room);
-                if was != drawn_light(&world, &land, coord, &mut room) {
+                let was = lit
+                    .entry(coord)
+                    .or_insert_with(|| drawn_light(&world, &land, coord, &mut room));
+                if *was != drawn_light(&edited, &land, coord, &mut room) {
                     assert!(named.contains(&coord), "{coord:?} is not in {named:?}");
+                    let row = pos[1] - coord.y * SIZE;
+                    deep += i32::from(steps(row, row) > REACH);
                     changed += 1;
                 }
             }
         }
     }
-    assert!(
-        changed > 40,
-        "only {changed} chunks are drawn in another light"
-    );
+    println!("{changed} chunks drawn in another light, {deep} of them deeper than light goes");
+    assert!(changed > 40 && deep > 5, "{changed}, {deep}");
 }

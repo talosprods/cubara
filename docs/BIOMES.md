@@ -812,7 +812,7 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 5 | `a_recipe_takes_any_plank` (each kind, and two kinds mixed) | a bench can be made of oak only |
 | 5 | `no_tree_stands_high_above_the_tree_line`; `the_trees_of_every_land_stand` (six places: each kind grows somewhere, its trunk whole to the ground under all four of its columns, the same from a chunk and from one block) | a tree on a white top; a giant that stands on air; a trunk cut by a neighbour's bough |
 | 5 | `open_land_has_groves_and_lone_trees` (the grassland has woods with open land between them, the savanna never one) | the groves are gone, or fill the land |
-| 5 | `the_foot_of_a_tall_tree_is_no_cellar`; `an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light` | a rainforest whose floor is black; a platform under a giant that leaves the old light below it |
+| 5 | `the_foot_of_a_tall_tree_is_no_cellar`, `a_closed_roof_of_leaves_is_not_one_of_stone`; `an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light` | a rainforest whose floor is black, or black by the chunk where its crowns close; a platform under a giant that leaves the old light below it |
 | 5 | `every_kind_of_face_survives_the_packing` (each of the 62 colours of a far wood) | from the second kind of tree on every far wood was one dark colour |
 | 6 | `the_strip_stops_where_the_land_rises`, `a_dry_bed_wets_nothing` | the green climbs out of its valley, or follows a river without water |
 | 6 | `a_desert_has_water_within_ten_km_nine_times_in_ten` (8 worlds; it sets `SPRING`) | no oasis, or one round every corner (over 99%) |

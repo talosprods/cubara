@@ -579,6 +579,22 @@ pub fn drawn_light(
     light_of(world, land, coord, room, true)
 }
 
+/// Whether no daylight comes as far as a chunk: by the tops of the columns round it, and by
+/// the rows it falls through a wood's leaves in there. Both are counted from its corner.
+fn daylight_is_too_far(
+    top: impl Fn(i32, i32) -> i32,
+    falls: impl Fn(i32, i32) -> Option<[i32; 2]>,
+) -> bool {
+    let all = || -SIZE..2 * SIZE;
+    // How far the nearest cell is that the sky itself lights in a column.
+    let daylight = |x: i32, z: i32| {
+        let open = steps(top(x, z) + 1, i32::MAX);
+        let leaves = falls(x, z).map_or(open, |[land, leaf]| steps(land + 1, leaf));
+        steps(x, x) + steps(z, z) + open.min(leaves)
+    };
+    all().all(|z| all().all(|x| daylight(x, z) > REACH))
+}
+
 fn light_of(
     world: &WorldSnapshot,
     land: &FactsCache,
@@ -618,16 +634,9 @@ fn light_of(
     };
 
     let shown = || -1..CELLS as i32 - 1;
-    let all = || -SIZE..2 * SIZE;
-    // How far the nearest cell is that the sky itself lights in a column.
-    let daylight = |x: i32, z: i32| {
-        let open = steps(top(x, z) + 1, i32::MAX);
-        let leaves = falls(x, z).map_or(open, |[land, leaf]| steps(land + 1, leaf));
-        steps(x, x) + steps(z, z) + open.min(leaves)
-    };
     let sky = if shown().all(|z| shown().all(|x| top(x, z) < -1)) {
         Some(Channel::Uniform(MAX_LIGHT))
-    } else if all().all(|z| all().all(|x| daylight(x, z) > REACH)) {
+    } else if daylight_is_too_far(&top, &falls) {
         Some(Channel::Uniform(0))
     } else {
         None
