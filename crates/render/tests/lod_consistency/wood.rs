@@ -20,14 +20,16 @@ use super::trees::{
 /// The same two for each kind of tree by itself, in the order of a wood: oak, acacia,
 /// birch, giant, jungle tree, spruce. The oak's are the bounds above. The others are a
 /// little over what is measured, chosen, not derived: an acacia's flat plates lose the
-/// most outline to fewer boxes, a birch's loose crown the most of its shade.
+/// most outline to fewer boxes, a birch's loose crown the most of its shade, and a spruce
+/// is a fir to here and a cone beyond (measured 0.63: a fir beyond too would be 14 faces
+/// more for every far spruce).
 const OF_A_KIND: [(f64, f64); 6] = [
     (OUTLINE, 2.0),
-    (0.43, 3.1),
+    (0.43, 4.1),
     (OUTLINE, 4.7),
     (OUTLINE, 2.0),
     (OUTLINE, 3.5),
-    (OUTLINE, 2.0),
+    (0.65, 2.0),
 ];
 
 /// Trees with each form of crown.
@@ -268,4 +270,69 @@ fn a_tree_of_every_kind_has_the_next_forms_outline() {
         over.is_empty(),
         "(kind, trunk, outline, colour) at 288: {over:?}"
     );
+}
+
+/// How far a tree's far form may be off the models of its last ring, per kind in the order
+/// of a wood: the outline in its worst view, as a share of the models'. A little over what
+/// is measured, chosen, not derived. **Higher than with the far boxes sought by what they
+/// held** (0.17 to 0.40), which for many forms were the last ring's own two boxes and so off
+/// by nothing: the far boxes are now sought by the crown's outline from the side, the last
+/// ring's are not, but for the spruce's cone (the last one, back within what it was).
+/// What holds them to the crown is `a_far_tree_has_the_shape_of_its_kind`.
+const FAR_FORM: [f64; 6] = [0.67, 0.74, 0.67, 0.52, 0.63, 0.37];
+
+/// **A tree's far form has the outline of its kind**: the step from the boxes of the last
+/// ring to the two boxes on the far terrain, each crown by itself.
+#[test]
+fn a_tree_of_every_kind_ends_as_its_far_form() {
+    let setup = Setup::in_a_wood();
+    let crowns = setup.structures.woods().expect("a wood").clone();
+    let layer_of = |name: &str| setup.layer_of(name);
+    let stand_ins =
+        cubara_render::far_trees::stand_ins(&setup.registry, &setup.structures, &layer_of);
+    let mut worst = [(0f64, 0f64); 6];
+    let mut near_worst = [0f64; 6];
+    for (form, crown) in crowns.forms().enumerate() {
+        let n = crowns.all().iter().position(|c| std::ptr::eq(c, crown));
+        let site = TreeSite {
+            x: 0,
+            z: 0,
+            base: 64,
+            height: crown.trunk().1,
+            canopy_radius: crown.reach(),
+            look: TreeLook {
+                crown: n.expect("its place") as u8,
+                turn: 0,
+                shade: 0,
+            },
+        };
+        let wide = boxes(&setup, site, WIDE_BY, site.base, true);
+        let near = boxes(&setup, site, NEAR_BY, site.base, true);
+        let at = Vec3::new(0.0, 64.0, 0.0);
+        let far = model_tree(&setup, &stand_ins[form].mesh(), at);
+        let c = compare_trees(site, &wide, &far);
+        assert_eq!(c.foot, 0.0, "{site:?} stands on another ground");
+        let outline = c.views.iter().map(|v| v.xor / v.area).fold(0.0, f64::max);
+        let from_near = compare_trees(site, &near, &far);
+        let from_near = from_near
+            .views
+            .iter()
+            .map(|v| v.xor / v.area)
+            .fold(0.0, f64::max);
+        let n = &mut near_worst[crown.kind()];
+        *n = n.max(from_near);
+        println!(
+            "far form {form} kind {}: top {:.0}, outline {outline:.3}, colour {:.2}/255",
+            crown.kind(),
+            c.top,
+            c.worst_t3()
+        );
+        let w = &mut worst[crown.kind()];
+        *w = (w.0.max(outline), w.1.max(c.worst_t3()));
+    }
+    println!("far forms at worst, per kind: {worst:.3?}");
+    println!("far forms off the near ring's: {near_worst:.3?}");
+    for (kind, (outline, _)) in worst.into_iter().enumerate() {
+        assert!(outline <= FAR_FORM[kind], "kind {kind}: {outline:.3}");
+    }
 }

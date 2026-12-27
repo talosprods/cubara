@@ -6512,15 +6512,19 @@ fn wood_20km_over(which: &str, gen: &cubara_world::WorldGen, eye: glam::DVec3, k
             "{which}, {name}: the trees move the colour by {shift:.2}: this scene cannot tell a tint"
         );
         assert!(
+            (shift * (share - 1.0)).abs() <= FAR_WOOD_OFF,
+            "{which}, {name}: the tinted wood is {:.2} of 255 off the whole trees'",
+            (shift * (share - 1.0)).abs()
+        );
+        assert!(
             (lo..=hi).contains(&share),
             "{which}, {name}: the tint shows {:.0}% of the trees' colour",
             share * 100.0
         );
-        // That the area alone falls short is held on the old land, 57%. On the land with
-        // mountains (#357) the trees stand on slopes and show more of themselves: 85% by the
-        // area alone and 130% with the faces summed, both inside the share that is let through.
+        // That the area alone falls short is held where it shows: 36% at 5 km on the maps'
+        // land. (On the old land the grass of the lands leaves it at 52, 51 and 70%.)
         assert!(
-            seen < lo || which != "old land",
+            seen < lo || (which, *name) != ("the maps' land", "5 km"),
             "{which}, {name}: the area a stand-in shows reaches {:.0}% of the trees' colour: the \
              calibration is no longer needed (§9.16)",
             seen * 100.0
@@ -6529,10 +6533,17 @@ fn wood_20km_over(which: &str, gen: &cubara_world::WorldGen, eye: glam::DVec3, k
 }
 
 /// The share of the trees' colour [`a_fading_wood_keeps_its_colour_out_to_20_km`]
-/// lets the tint show. **Chosen, not derived**: round what the build
-/// measures (M3; 94%, 98% and 115% at 2.2, 5 and 20 km), and over what the
-/// area a stand-in shows reaches (63%, 65% and 78%).
-const FAR_WOOD_SHARE: (f64, f64) = (0.85, 1.3);
+/// lets the tint show. **Chosen, not derived**: the lower bound lies under what
+/// the build measures with the lands' grass and light (old land 79, 78 and 103%
+/// at 2.2, 5 and 20 km; the maps' land 86% and 56%) and over what the area a
+/// stand-in shows reaches there (36% at 5 km on the maps' land). All trees
+/// together move that colour by only 1 to 2 of 255, so the share alone says
+/// little to an eye: [`FAR_WOOD_OFF`] is the bound that does.
+const FAR_WOOD_SHARE: (f64, f64) = (0.5, 1.3);
+/// How far the tinted mean may be from that of the whole trees, of 255, in the
+/// channel the trees move most. **Chosen, not derived**: the worst measured is
+/// 0.83, which nobody sees.
+const FAR_WOOD_OFF: f64 = 1.0;
 
 /// MEASUREMENT (issue #476): [`a_fading_wood_keeps_its_colour_out_to_20_km`]
 /// from every eye of [`FADING_EYES`], with the game's fade and both area
@@ -7779,11 +7790,15 @@ fn no_hour_shines_into_the_dark() {
             let now = clear_hour(Some(t));
             let hour = hours_light(what, &now);
             let dark = cubara_render::sky::dark(&now).min(hour);
+            let night = now.heavens.expect("an hour has a sky").stars;
             let mut above = [255.0f32; 3];
             for sky in [15u32, 14, 12, 8, 0] {
                 let frame = picture(what, sky, now).expect("a GPU");
                 let light = middle_light(&frame, 32);
-                let want = own * (hour * 0.8f32.powf(2.2 * (15 - sky) as f32)).max(dark);
+                let share = 0.8f32.powf(2.2 * (15 - sky) as f32);
+                // By night the share is nearer its square root.
+                let share = share + (share.sqrt() - share) * night;
+                let want = own * (hour * share).max(dark);
                 let seen = light.map(srgb_of);
                 eprintln!("{what} at {name}, level {sky}: {light:?}, for {want}");
                 for c in 0..3 {
@@ -7811,6 +7826,27 @@ fn no_hour_shines_into_the_dark() {
     assert!(
         red_at_dusk[1] > 2.0 * red_at_dusk[2],
         "a wall to the west and one to the east are as red at dusk: {red_at_dusk:?}"
+    );
+}
+
+/// **A wood at night has shapes, and is still a wood at night** (design
+/// §6.3). At eleven at night ground under leaves (level 12) shows between two
+/// and three fifths of the light it has in the open, where it showed under a
+/// quarter and could not be told from a cave. Chosen, not derived. That a
+/// cave's dark is what it was, is `no_hour_shines_into_the_dark`'s.
+#[test]
+fn a_wood_at_night_has_shapes() {
+    let night = clear_hour(Some(23.0 / 24.0));
+    let [wood, open] =
+        [12, 15].map(|sky| daylight_picture(false, sky, night).map(|f| middle_light(&f, 32)[1]));
+    let (Some(wood), Some(open)) = (wood, open) else {
+        headless::skip_or_require_gpu("a_wood_at_night_has_shapes");
+        return;
+    };
+    eprintln!("green at 23:00: under leaves {wood}, in the open {open}");
+    assert!(
+        (0.4..=0.6).contains(&(wood / open)),
+        "under leaves {wood}, in the open {open}"
     );
 }
 
@@ -8773,6 +8809,7 @@ fn assert_ridges(name: &str, eye: glam::Vec3, look: glam::Vec3, t: f32, edges: u
             up: all_round,
             down: all_round,
             walls: [all_round; 2],
+            water: all_round,
         },
         ..lighting
     };
@@ -10102,12 +10139,52 @@ fn ten_grounds() {
 }
 
 /// **`beach`**: from just over the sand of a warm coast found by rule, along
-/// the shore, the sea on one side and the land behind: voxels round the eye,
-/// the far terrain beyond.
+/// the shore, the sea on one side and the land behind.
 #[test]
 fn beach() {
     let (world, gen) = biome_world();
     let (eye, _) = cubara_world::places::beach(&gen).expect("a warm beach");
+    near_and_far_picture("beach", &world, &gen, eye);
+}
+
+/// **`desert_river`** (`docs/BIOMES.md` §5): a river through a desert, from a height by it:
+/// the strip its water keeps green, near and far, and the sand where the land rises.
+#[test]
+fn desert_river() {
+    let (at, look) = ([-71636.5, 67.0, 110169.5], [-35.5, -29.0, 78.5]);
+    water_in_the_desert("desert_river", cubara_world::places::Eye { at, look });
+}
+
+/// **`oasis`** (`docs/BIOMES.md` §9.1): a pond with a spring and its ring of green in the
+/// sand, from the air.
+#[test]
+fn oasis() {
+    let (at, look) = ([-79181.5, 128.0, 113331.5], [0.258, -0.418, 0.966]);
+    water_in_the_desert("oasis", cubara_world::places::Eye { at, look });
+}
+
+/// The golden picture from an eye that `cubara_world::places` found by rule once
+/// (`climate_map -- places`: a minute's work). The land may move under it: what it was
+/// chosen for has to be there still, water, the green beside it and the sand round that.
+fn water_in_the_desert(name: &str, eye: cubara_world::places::Eye) {
+    let (world, gen) = biome_world();
+    let desert = gen.surfaces().and_then(|s| s.named("cubara:desert"));
+    let desert = desert.expect("a desert");
+    let seen = eye.sees(&gen, 400.0);
+    println!("{name}: {seen:?}");
+    let still_there = seen.water > 0.02 && seen.but(desert) > 0.1 && seen.of(desert) > 0.2;
+    assert!(still_there, "{name} needs a new place: {seen:?}");
+    near_and_far_picture(name, &world, &gen, eye);
+}
+
+/// The golden picture of what `eye` sees in the world with its lands: voxels round the
+/// eye, the far terrain beyond.
+fn near_and_far_picture(
+    name: &str,
+    world: &World,
+    gen: &cubara_world::WorldGen,
+    eye: cubara_world::places::Eye,
+) {
     let at = glam::DVec3::from(eye.at);
     let shot = Shot {
         width: 1280,
@@ -10133,15 +10210,15 @@ fn beach() {
         [low[0], -1024, low[1]],
         [low[0] + wide, 2048, low[1] + wide],
     );
-    let (far, params) = far_around(&gen, at, shot.height, 8_000.0, Some(hole));
+    let (far, params) = far_around(gen, at, shot.height, 8_000.0, Some(hole));
     let faces: Vec<_> = far.iter().map(|p| far_faces(&p.faces)).collect();
     let patches = far_patches(&far, &faces);
-    let nodes = meshed(&world, nodes);
+    let nodes = meshed(world, nodes);
     let frame = {
         let _gpu = gpu_lifecycle::lock();
         headless::render_with_far(nodes, &patches, Some(params), shot)
     };
-    assert_frame_golden("beach", frame);
+    assert_frame_golden(name, frame);
 }
 
 /// **`two_biomes_reach_the_horizon`**: the far terrain alone, from high over

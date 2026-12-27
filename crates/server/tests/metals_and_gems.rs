@@ -46,6 +46,7 @@ fn ground() -> Vec<&'static str> {
         "cubara:oak_log",
         "cubara:oak_leaves",
         // The lands' own (`docs/BIOMES.md` §7.4), in a world with biomes.
+        "cubara:alpine_flowers",
         "cubara:alpine_grass",
         "cubara:dry_grass",
         "cubara:forest_moss",
@@ -53,6 +54,7 @@ fn ground() -> Vec<&'static str> {
         "cubara:mud",
         "cubara:podzol",
         "cubara:savanna_grass",
+        "cubara:tundra_heath",
         "cubara:tundra_lichen",
     ];
     ground.extend(LOOSE.iter().map(|loose| loose.block));
@@ -163,6 +165,7 @@ fn everything_can_be_made_from_nothing() {
     // What nobody comes by, and why: a block that gives something else when
     // broken, and the iron pick, which only worlds of before still hold (§12.3).
     let never = BTreeSet::from([
+        "cubara:alpine_flowers",
         "cubara:alpine_grass",
         "cubara:coal_ore",
         "cubara:copper_ore",
@@ -179,6 +182,7 @@ fn everything_can_be_made_from_nothing() {
         "cubara:podzol",
         "cubara:power_ore",
         "cubara:savanna_grass",
+        "cubara:tundra_heath",
         "cubara:tundra_lichen",
     ]);
     assert_eq!(missing, never);

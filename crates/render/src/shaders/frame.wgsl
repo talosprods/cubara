@@ -11,7 +11,7 @@ struct Frame {
     // .rgb its colour, .w diffuse_weight.
     sun_color: vec4<f32>,
     // .xy the level direction toward the sun, x and z, for `shade`'s walls;
-    // .z ao_floor.
+    // .z ao_floor; .w how much of the night it is, 0 by day (`light.wgsl`).
     ambient: vec4<f32>,
     // .rgb the haze's colour at the horizon, and the sky's; under water, the
     // water's. .w 1 while the sky has a gradient (`sky_colour.wgsl`).

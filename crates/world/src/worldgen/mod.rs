@@ -19,10 +19,13 @@ pub mod biome;
 mod biome_tests;
 pub mod canyon;
 mod caves;
+#[cfg(test)]
+mod cliff_tests;
 pub mod climate;
 mod columns;
 pub mod cracks;
 pub mod eyes;
+pub mod flats;
 pub mod hydro;
 pub mod layers;
 pub mod map;
@@ -36,6 +39,7 @@ pub(crate) mod river_ground;
 mod rocks;
 mod salts;
 pub mod sinkholes;
+pub mod soak;
 pub mod start;
 #[cfg(feature = "test-land")]
 mod test_caves;
@@ -744,6 +748,37 @@ impl Covered {
         (self.wet[0] != NO_COVERED_WATER).then(|| SEA_LEVEL + i32::from(self.wet[0]))
     }
 
+    /// The record of the column at `(i, j)` of `column`, `at` blocks from its
+    /// cell's corner.
+    fn of(column: &impl Fn(i32, i32) -> Column, [i, j]: [i32; 2], at: [u8; 2]) -> Self {
+        let own = column(i, j);
+        let near =
+            [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(di, dj): (i32, i32)| column(i + di, j + dj));
+        Covered {
+            surface: own.surface,
+            top: own.top,
+            cover: own.cover,
+            around: near.map(|c| c.top),
+            beside: near.map(|c| c.surface),
+            wet: [
+                Covered::pack_water(own.water_top),
+                Covered::pack_water(near[0].water_top),
+                Covered::pack_water(near[1].water_top),
+                Covered::pack_water(near[2].water_top),
+                Covered::pack_water(near[3].water_top),
+            ],
+            holds: Covered::pack_water(own.bank),
+            flows: [
+                own.flow,
+                near[0].flow,
+                near[1].flow,
+                near[2].flow,
+                near[3].flow,
+            ],
+            at,
+        }
+    }
+
     /// The column as the cell rule reads it.
     pub(crate) fn ground(&self) -> Ground {
         Ground {
@@ -787,6 +822,9 @@ pub(crate) struct NodeGround<'a> {
     /// The tops of cells other than the node's own, by corner and width, as
     /// they are worked out: an accelerator only (§3).
     other_tops: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), i32>>,
+    /// The columns of cells outside the node, by corner, as a riser along its
+    /// edge asks for them: an accelerator only, like `other_tops`.
+    other_cells: std::cell::RefCell<std::collections::HashMap<(i32, i32), Vec<Covered>>>,
     /// Columns per cell: the cell's width squared.
     per_cell: usize,
     /// Every cell's level-0 columns, **sorted by top, ascending**, cell
@@ -877,31 +915,7 @@ impl<'a> NodeGround<'a> {
                         if step == 1 || own.flow == 0 {
                             water = water.max(own.water_top);
                         }
-                        let near = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                            .map(|(di, dj): (i32, i32)| column(i + di, j + dj));
-                        columns.push(Covered {
-                            surface: own.surface,
-                            top: own.top,
-                            cover: own.cover,
-                            around: near.map(|c| c.top),
-                            beside: near.map(|c| c.surface),
-                            wet: [
-                                Covered::pack_water(own.water_top),
-                                Covered::pack_water(near[0].water_top),
-                                Covered::pack_water(near[1].water_top),
-                                Covered::pack_water(near[2].water_top),
-                                Covered::pack_water(near[3].water_top),
-                            ],
-                            holds: Covered::pack_water(own.bank),
-                            flows: [
-                                own.flow,
-                                near[0].flow,
-                                near[1].flow,
-                                near[2].flow,
-                                near[3].flow,
-                            ],
-                            at: [dx as u8, dz as u8],
-                        });
+                        columns.push(Covered::of(&column, [i, j], [dx as u8, dz as u8]));
                     }
                 }
                 let cell = &mut columns[start..];
@@ -981,6 +995,7 @@ impl<'a> NodeGround<'a> {
             step,
             column: Box::new(column),
             other_tops: Default::default(),
+            other_cells: Default::default(),
             per_cell,
             columns,
             tops,
@@ -1019,6 +1034,24 @@ impl<'a> NodeGround<'a> {
         let top = WorldGen::top_over(&|x, z| self.column_top(x, z), x0, z0, w, w);
         self.other_tops.borrow_mut().insert((x0, z0, w), top);
         top
+    }
+
+    /// Hands `read` the columns of the cell of this width with its corner at
+    /// `(x0, z0)`, in world blocks: one of the node's own, or one beside it.
+    fn with_cell(&self, x0: i32, z0: i32, read: &mut dyn FnMut(&[Covered])) {
+        let (i, j) = (x0 - self.corner[0], z0 - self.corner[1]);
+        let (w, cells) = (self.step, Chunk::SIZE as i32);
+        if (0..cells).contains(&i.div_euclid(w)) && (0..cells).contains(&j.div_euclid(w)) {
+            return read(self.cell((j / w * cells + i / w) as usize).columns);
+        }
+        let mut others = self.other_cells.borrow_mut();
+        let columns = others.entry((x0, z0)).or_insert_with(|| {
+            (0..w)
+                .flat_map(|dz| (0..w).map(move |dx| (dx, dz)))
+                .map(|(dx, dz)| Covered::of(&self.column, [i + dx, j + dz], [dx as u8, dz as u8]))
+                .collect()
+        });
+        read(columns);
     }
 
     fn stand(&self, at: usize) -> Option<wood::Stand> {
@@ -1678,7 +1711,8 @@ impl WorldGen {
         if self.columns.is_none() {
             self.columns = self.tile.as_ref().map(|tile| {
                 let (min, max) = tile.area();
-                std::sync::Arc::new(columns::Columns::over(min, max))
+                let biomes = self.surfaces.is_some();
+                std::sync::Arc::new(columns::Columns::over(min, max, biomes))
             });
         }
         self
@@ -1749,7 +1783,19 @@ impl WorldGen {
     /// **Last of all it may have sunk into a cave** ([`sinkholes`]), in a world with
     /// the caves along the cracks. The ground of a wide far quad is not the blocks',
     /// and lies there as it was.
+    ///
+    /// In a world with biomes **a swamp's shallow pools** stand in it after all that
+    /// ([`with_pools`](Self::with_pools)).
     pub(crate) fn ground_at(&self, x: i32, z: i32) -> Ground {
+        let ground = self.ground_without_pools(x, z);
+        match &self.surfaces {
+            Some(surfaces) => self.with_pools(surfaces, ground, [x, z]),
+            None => ground,
+        }
+    }
+
+    /// [`ground_at`](Self::ground_at) before a swamp's pools stand in it.
+    fn ground_without_pools(&self, x: i32, z: i32) -> Ground {
         let land = self.land_at(x, z);
         match &self.cracks {
             Some(cracks) if self.lod.is_none() => self.sunk(cracks, land, [x, z]),
@@ -1889,6 +1935,13 @@ impl WorldGen {
             },
             (None, None) => (self.maps.ground(x, z), false),
         }
+    }
+
+    /// How high the land stands at a column with its rivers and canyons, in blocks above the
+    /// sea, to the 256th: what its surface block is cut from.
+    fn land_height(&self, x: i32, z: i32) -> f64 {
+        let (carved, _) = self.carved_at(x, z);
+        f64::from(self.with_canyons(carved, x, z).ground) / 256.0
     }
 
     /// **The height of the land before the rivers**: the maps' plane in blocks
@@ -2112,7 +2165,13 @@ impl WorldGen {
         let pools = pools.map_or(SEA_WATER, |y| SEA_LEVEL + y);
         match (&self.tile, &self.rivers) {
             _ if self.on_test_land() => SEA_WATER,
-            (Some(_), Some(r)) => SEA_WATER.max(SEA_LEVEL + r.highest_water()).max(pools),
+            (Some(_), Some(r)) => {
+                // A swamp's pools stand higher than the water that makes it one.
+                let over = self.surfaces.as_ref().map_or(0, |_| soak::HIGHEST_WET);
+                SEA_WATER
+                    .max(SEA_LEVEL + r.highest_water() + over)
+                    .max(pools)
+            }
             (Some(_), None) => SEA_WATER.max(pools),
             (None, _) => i32::MAX,
         }
@@ -2156,7 +2215,7 @@ impl WorldGen {
             ground.stands = (0..cells * cells)
                 .map(|k| {
                     let [x, z] = [x0 + k % cells * step, z0 + k / cells * step];
-                    let share = || woods.wooded_over([x, z], step);
+                    let share = || woods.wood_over([x, z], step);
                     woods.stand_over([x, z], step, ground.tops[k as usize], share)
                 })
                 .collect();
@@ -2340,6 +2399,25 @@ impl WorldGen {
         // No covered column shows a riser here.
         let row = y + v - 1;
         if row > foot {
+            // Deeper under every side its own columns show than their own steps
+            // account for, half a cell's width of the tallest of them: a cliff's edge,
+            // where the drop begins in the cell beside. What level 0 shows at
+            // these rows stands there, and where it shows nothing, the lowest
+            // column's own ground at this depth. On a slope the steps account for
+            // the whole riser, which wears all of its own, at every depth of them.
+            let steps = covered
+                .iter()
+                .flat_map(|c| c.beside.map(|n| (c.top - n, n)));
+            let (tallest, lowest) = steps.fold((0, i32::MAX), |(tall, low), (step, n)| {
+                (tall.max(step), low.min(n))
+            });
+            if row <= lowest - tallest * ground.step / 2 {
+                let beside = self.face_beside([x, y, z], ground, rocks, v, hash);
+                return Some(
+                    beside
+                        .unwrap_or_else(|| self.material_in_cell([x, z], &covered[0], row, rocks)),
+                );
+            }
             // Part of the cell's own riser all the same: one of all its
             // risers on the height field. A column shows a neighbour one
             // face for every block it stands above that neighbour's
@@ -2384,6 +2462,70 @@ impl WorldGen {
             return Some(rocks.blocks.stone);
         }
         Some(self.inside_block([x, z], covered, row, rocks))
+    }
+
+    /// One of the level-0 side faces at the rows `y..y + v` of the cells beside
+    /// the cell at `(x, z)` that stand lower than those rows, by `hash`; `None`
+    /// where they show none.
+    fn face_beside(
+        &self,
+        [x, y, z]: [i32; 3],
+        ground: &NodeGround,
+        rocks: &Rocks,
+        v: i32,
+        hash: u64,
+    ) -> Option<BlockId> {
+        let w = ground.step;
+        let (row, own) = (y + v - 1, [x, z]);
+        let lower = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+            .map(|(dx, dz)| [x + dx * w, z + dz * w])
+            .map(|[x, z]| (ground.cell_top(x, z, w) < row).then_some([x, z]));
+        let faces = |c: &Covered, row: i32| -> u64 {
+            if row > c.top {
+                return 0;
+            }
+            c.beside.iter().filter(|&&n| n < row).count() as u64
+        };
+        let mut shown = 0;
+        for [x, z] in lower.into_iter().flatten() {
+            ground.with_cell(x, z, &mut |columns| {
+                for c in columns {
+                    shown += (y..y + v).map(|row| faces(c, row)).sum::<u64>();
+                }
+            });
+        }
+        if shown == 0 {
+            return None;
+        }
+        let mut pick = hash % shown;
+        let mut found = None;
+        for [x, z] in lower.into_iter().flatten() {
+            ground.with_cell(x, z, &mut |columns| {
+                for c in columns {
+                    for row in y..y + v {
+                        let n = faces(c, row);
+                        if found.is_none() && pick < n {
+                            // What the column there wears and is made of, in the
+                            // colour of rock of this cell's own column and row.
+                            let wears = self.wears_at_row([x, z], c, row);
+                            let [x, z] = rocks.column(own, c.at);
+                            found = Some(self.material_of(
+                                [x, row, z],
+                                c.surface,
+                                c.cover,
+                                c.water().is_some(),
+                                wears,
+                                rocks,
+                            ));
+                        }
+                        if found.is_none() {
+                            pick -= n;
+                        }
+                    }
+                }
+            });
+        }
+        found
     }
 
     /// What the inside of the coarse cell at `(x, z)` over the columns `covered` is
@@ -3105,7 +3247,7 @@ impl WorldGen {
             .max()
             .flatten();
         let (ground, water_top) = this.river_cell_top(x0, z0, w, top, dry_water);
-        let share = || this.wooded_over([x0, z0], w);
+        let share = || this.wood_over([x0, z0], w);
         let top = this
             .stand_over([x0, z0], w, ground, share)
             .map_or(ground, |stand| stand.top);
@@ -3478,7 +3620,7 @@ impl WorldGen {
         let by_share = self.wood.is_some() && w > 2 * wood::SQUARE;
         // (The land is asked once, in the middle: the widest cells are narrower than it.)
         let stocked = if by_share {
-            self.stocked_over([x0, z0], w)
+            self.stocked_over([x0, z0], w).as_a_wood()
         } else {
             wood::Stocked::default()
         };
@@ -4326,6 +4468,8 @@ mod climate_tests;
 #[cfg(test)]
 mod ground_tests;
 #[cfg(test)]
+mod soak_tests;
+#[cfg(test)]
 mod wood_tests;
 
 #[cfg(test)]
@@ -4550,7 +4694,7 @@ pub(crate) mod tests {
         );
     }
 
-    fn test_blocks() -> TerrainBlocks {
+    pub(crate) fn test_blocks() -> TerrainBlocks {
         TerrainBlocks {
             oak: None,
             ores: OreSet::EMPTY,
@@ -7194,6 +7338,30 @@ pub(crate) mod tests {
         [whole, soil, stone]
     }
 
+    /// The side faces level 0 shows at the rows `y..y + v` of the four cells beside
+    /// the one `step` wide at `(x, z)` that stand lower than those rows, by layer.
+    fn shown_beside(gen: &WorldGen, [x, y, z]: [i32; 3], step: i32, v: i32) -> [u64; 3] {
+        let round = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        let mut shown = [0u64; 3];
+        for (dx, dz) in round {
+            let (x, z) = (x + dx * step, z + dz * step);
+            if gen.cell_top(x, z, step) >= y + v - 1 {
+                continue;
+            }
+            for (x, z) in WorldGen::sample_columns(x, z, step, step) {
+                let c = gen.column(x, z);
+                for (dx, dz) in round {
+                    let below = gen.column(x + dx, z + dz).surface;
+                    for row in y.max(below + 1)..=(y + v - 1).min(c.top) {
+                        let layer = gen.layer_at(c.surface, c.cover, c.water_top.is_some(), row);
+                        shown[layer as usize] += 1;
+                    }
+                }
+            }
+        }
+        shown
+    }
+
     #[test]
     fn a_coarse_riser_is_made_of_level_0s_faces() {
         /// **Chosen, not derived**: a hash picks one face per cell, so the
@@ -7237,7 +7405,7 @@ pub(crate) mod tests {
             // layer the cell that stands for them wears.
             let (mut level0, mut coarse) = ([0u64; 3], [0u64; 3]);
             let (mut bare, mut reach, mut tops, mut walls) = (0u32, 0u32, 0u32, 0u32);
-            let mut seals = 0u32;
+            let (mut seals, mut edge) = (0u32, 0u32);
             let games = lands.iter().take(1).zip(&pit);
             for ((_, gen), &(mx, mz)) in lands.iter().zip(&mountains).chain(games) {
                 let (ox, oz) = (mx.div_euclid(size) * size, mz.div_euclid(size) * size);
@@ -7427,6 +7595,45 @@ pub(crate) mod tests {
                                             seals += 1;
                                             continue;
                                         }
+                                        // Deeper than the cell's own steps account
+                                        // for, half its width of the tallest: the
+                                        // edge of a cliff whose drop is in the cells
+                                        // beside. What stands for these rows is what
+                                        // level 0 shows there of those that stand
+                                        // lower; where it shows nothing, the lowest
+                                        // column's own ground at this depth.
+                                        let steps = columns.iter().flat_map(|(c, around)| {
+                                            around.iter().map(|n| (c.top - n.surface, n.surface))
+                                        });
+                                        let (tallest, lowest) = steps
+                                            .fold((0, i32::MAX), |(tall, low), (drop, n)| {
+                                                (tall.max(drop), low.min(n))
+                                            });
+                                        if row <= lowest - tallest * step / 2 {
+                                            let shown = shown_beside(&gen, [x0, y, z0], step, v);
+                                            if shown.iter().sum::<u64>() > 0 {
+                                                assert!(
+                                                    shown[wears as usize] > 0,
+                                                    "{at}: wears {wears:?}, which no face of the \
+                                                     lower cells beside shows ({shown:?})"
+                                                );
+                                            } else {
+                                                let (_, c) = columns
+                                                    .iter()
+                                                    .map(|c| c.0)
+                                                    .enumerate()
+                                                    .min_by_key(|&(k, c)| (c.top, k))
+                                                    .unwrap();
+                                                let wet = c.water_top.is_some();
+                                                assert_eq!(
+                                                    wears,
+                                                    gen.layer_at(c.surface, c.cover, wet, row),
+                                                    "{at}: no face beside, its own ground there"
+                                                );
+                                            }
+                                            edge += 1;
+                                            continue;
+                                        }
                                         assert!(
                                         all[wears as usize] > 0,
                                         "{at}: wears {wears:?}, which none of the cell's level-0 faces shows ({all:?})"
@@ -7485,7 +7692,7 @@ pub(crate) mod tests {
             let total: u64 = level0.iter().sum();
             let share = |n: u64| n as f64 / total as f64;
             println!(
-                "step {step}: {total} faces, level 0 {:.3?}, the cells {:.3?}; {bare} cells with none, {reach} under their lowest column, {walls} on a pit's wall, {tops} top cells, {seals} sealed",
+                "step {step}: {total} faces, level 0 {:.3?}, the cells {:.3?}; {bare} cells with none, {edge} at a cliff's edge, {reach} under their lowest column, {walls} on a pit's wall, {tops} top cells, {seals} sealed",
                 level0.map(share),
                 coarse.map(share)
             );

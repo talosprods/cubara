@@ -138,9 +138,14 @@ fn shown(
         leaves: of == leaves,
     };
     let mut out: Vec<Shown> = boxes.iter().map(|b| show(b, leaves)).collect();
-    // The trunk's sides, up to where a box takes it in.
+    // The trunk's sides, up to where a box takes it in. Far away, where no boughs are drawn,
+    // up into the highest box: no part of a crown floats over its trunk.
     let under = |y: &i32| !boxes.iter().any(|b| b.holds([0, *y, 0]));
-    let height = (0..=topmost).take_while(under).count() as i32;
+    let far = tops_open == 0.0;
+    let height = match boxes.iter().map(|b| b.lo[1]).max().filter(|_| far) {
+        Some(highest) => highest + 1,
+        None => (0..=topmost).take_while(under).count() as i32,
+    };
     let trunk = CrownBox {
         lo: [0; 3],
         hi: [crown.width(), height, crown.width()],
@@ -262,6 +267,19 @@ fn push_face(out: &mut TreeModelMesh, part: &Shown, d: usize, [open, day]: [f32;
     out.indices.extend_from_slice(&quad);
 }
 
+/// Every far tree is drawn with the same faces (`far_trees.wgsl`), so a box keeps a side
+/// of each axis also where another covers both of them.
+fn as_drawn_far(mut boxes: Vec<CrownBox>) -> Vec<CrownBox> {
+    for b in &mut boxes {
+        for axis in 0..3 {
+            if !b.seen[2 * axis] && !b.seen[2 * axis + 1] {
+                b.seen[2 * axis] = true;
+            }
+        }
+    }
+    boxes
+}
+
 /// Every crown as a tree on the far terrain, in the flat colours of its textures.
 pub fn stand_ins(
     registry: &BlockRegistry,
@@ -278,7 +296,7 @@ pub fn stand_ins(
             blocks[crown.kind()],
             layer_of,
             crown,
-            crown.boxes(FAR),
+            as_drawn_far(crown.boxes(FAR)),
             0.0,
         )
         .into_iter()
@@ -354,6 +372,47 @@ mod tests {
                     let lo = if a == 1 { 0 } else { lo };
                     assert_eq!(own, [lo as f32, hi as f32], "crown {k} along {a}");
                 }
+            }
+        }
+    }
+
+    /// Every far tree is drawn with the same indices, so every stand-in has a face on the
+    /// same axes of the same boxes, whatever its crown.
+    #[test]
+    fn every_stand_in_draws_the_same_faces() {
+        let (registry, structures) = assets();
+        let all = stand_ins(&registry, &structures, &|_| 0, &|_| [0.5; 3]);
+        assert!(all.len() > 10, "{} stand-ins", all.len());
+        for (k, stand_in) in all.iter().enumerate() {
+            assert_eq!(stand_in.slots(), all[0].slots(), "stand-in {k}");
+        }
+        assert_eq!(all[0].boxes.len(), crate::far_trees::MAX_BOXES);
+    }
+
+    /// The trunk of every stand-in ends inside its highest box, which stands over it: no
+    /// crown floats.
+    #[test]
+    fn a_far_trunk_ends_inside_the_top_of_its_crown() {
+        let (registry, structures) = assets();
+        let all = stand_ins(&registry, &structures, &|_| 0, &|_| [0.5; 3]);
+        for (k, stand_in) in all.iter().enumerate() {
+            let (trunk, crown) = stand_in.boxes.split_last().expect("a trunk");
+            let top = crown
+                .iter()
+                .max_by(|a, b| a.max[1].total_cmp(&b.max[1]))
+                .expect("a crown");
+            assert!(
+                top.min[1] < trunk.max[1] && trunk.max[1] <= top.max[1],
+                "stand-in {k}: the trunk ends at {}, its top box spans {} to {}",
+                trunk.max[1],
+                top.min[1],
+                top.max[1]
+            );
+            for a in [0, 2] {
+                assert!(
+                    top.min[a] <= trunk.min[a] && trunk.max[a] <= top.max[a],
+                    "stand-in {k}: the trunk is beside its top box"
+                );
             }
         }
     }

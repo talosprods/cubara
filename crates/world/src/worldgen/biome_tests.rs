@@ -12,8 +12,10 @@ use super::biome::{
 };
 use super::canyon::floor::{FloorKind, Floors};
 use super::climate::{at_point, Climate, ClimateRules, ClimateView, KeptClimate, KEPT_SIDE, LAPSE};
+use super::flats::FLAT;
 use super::map::maps::Maps;
 use super::map::water::runoff;
+use super::soak::WHOLE;
 use super::{maps_seed, places, WorldGen, SEA_LEVEL};
 
 const SEEDS: [u64; 8] = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000];
@@ -53,6 +55,34 @@ fn climate(t_sl: i32, amp: i32, wet: i32) -> Climate {
         inland: 0,
         lapse: LAPSE,
     }
+}
+
+/// **Beside the green everything is as dry as everywhere** (§8.1): where water makes no other
+/// land of a place its trees are those of its own air, however soaked it is. Where it does,
+/// they know which dry land that was, how close the water is and whether it is a pond's.
+#[test]
+fn where_water_makes_no_other_land_the_trees_are_those_of_the_air() {
+    let (_, biomes) = games();
+    let (mut the_same, mut another) = (0, 0);
+    for (t, wet) in (-10..34).flat_map(|t| (0..=20).map(move |wet| (t * 100, wet * 50))) {
+        let air = Air::at_height(&climate(t, 300, wet), SEA_LEVEL);
+        let dry = biomes.pick(&air);
+        for soak in (0..=1000).step_by(50) {
+            let ground = air.soaked(soak * (WHOLE / 1000), || FLAT);
+            let trees = biomes.among_by_water(&air, &ground, soak, soak % 100 == 0);
+            if biomes.pick(&ground) == dry {
+                assert_eq!(trees, biomes.among(&air), "{soak} soaked at {air:?}");
+                the_same += 1;
+                continue;
+            }
+            assert_eq!(trees.own, biomes.pick(&ground), "{soak} soaked at {air:?}");
+            let by = trees.by_water.expect("water has made it another land");
+            assert_eq!((by.land, by.soak, by.lake), (dry, soak, soak % 100 == 0));
+            another += 1;
+        }
+    }
+    println!("{the_same} as dry as before, {another} another land");
+    assert!(the_same > 1000 && another > 1000);
 }
 
 /// The biome of a column of the game's land with the switch on, `None` at sea:
@@ -143,8 +173,9 @@ fn biomes_are_large() {
 
 #[test]
 fn every_biome_occurs() {
-    // 0.5% of the land in each of eight worlds. The swamp comes with the water
-    // beside the ground (step 6).
+    // 0.5% of the land in each of eight worlds. The swamp comes with the water beside the
+    // ground: every fourth place whose air is wet enough for one is asked with its rivers.
+    const ASKED: i32 = 4;
     const N: i32 = 64;
     const STEP: i32 = 8_192;
     let (registry, _) = games();
@@ -156,11 +187,27 @@ fn every_biome_occurs() {
                 let kinds = registry.all().len();
                 s.spawn(move || {
                     let land = Land::new(seed);
+                    let grounds = Arc::new(surfaces());
+                    // (The world whose maps these are: its own seed is another number.)
+                    let gen = WorldGen::with_maps(maps_seed(seed), land.maps.clone())
+                        .with_biomes(grounds.clone());
+                    let swamp = grounds.named("cubara:swamp").expect("a swamp");
                     let mut count = vec![0; kinds];
+                    let mut wet = 0;
                     for j in 0..N {
                         let z = (j - N / 2) * STEP;
-                        for id in land.row(-(N / 2) * STEP, z, STEP, N).into_iter().flatten() {
+                        let row = land.row(-(N / 2) * STEP, z, STEP, N);
+                        for (i, id) in (0..).zip(row).filter_map(|(i, id)| Some((i, id?))) {
                             count[id.0 as usize] += 1;
+                            let x = (i - N / 2) * STEP;
+                            if grounds.too_dry_for_pools(land.maps.climate_at(x, z).wet * FINE) {
+                                continue;
+                            }
+                            wet += 1;
+                            if wet % ASKED == 0 && gen.biome_at(x, z) == Some(swamp) {
+                                count[id.0 as usize] -= ASKED;
+                                count[swamp.0 as usize] += ASKED;
+                            }
                         }
                     }
                     count
@@ -171,6 +218,7 @@ fn every_biome_occurs() {
             .map(|w| w.join().expect("a world"))
             .collect::<Vec<Vec<i32>>>()
     });
+    let mut missing = Vec::new();
     for (seed, count) in SEEDS.iter().zip(worlds) {
         let all: i32 = count.iter().sum();
         let shares: Vec<String> = count
@@ -185,13 +233,10 @@ fn every_biome_occurs() {
             })
             .collect();
         eprintln!("seed {seed}: {all} land, {}", shares.join(", "));
-        for (i, &c) in count.iter().enumerate() {
-            let biome = &registry.all()[i].name;
-            if biome != "cubara:swamp" {
-                assert!(c * 200 >= all, "seed {seed}: {biome} {c} of {all}");
-            }
-        }
+        let rare = (0..).zip(count).filter(|&(_, c)| c * 200 < all);
+        missing.extend(rare.map(|(i, c): (usize, i32)| (seed, &registry.all()[i].name, c, all)));
     }
+    assert!(missing.is_empty(), "too little of {missing:?}");
 }
 
 #[test]
