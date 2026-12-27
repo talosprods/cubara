@@ -840,7 +840,13 @@ fn a_mountain_lake_holds_water() {
     let mut lakes = 0;
     for (over_sea, seed, lake) in all.into_iter().take(12) {
         let gen = &gens.iter().find(|(s, _)| *s == seed).expect("its seed").1;
-        // (A lake under a canyon's lift holds none: the highest of these seeds is one.)
+        // A lake under a canyon's lift is not there (`Hydro::lifted`): what water stands
+        // at its height is a canyon's floor or a river. The highest of these seeds is one.
+        let e = super::map::lakes::LAKE_LIFT_REACH * lake.r;
+        let corner = |d: f64| [(lake.x + d) as i32, (lake.z + d) as i32];
+        if gen.maps().canyon_meets(corner(-e), corner(e)) {
+            continue;
+        }
         let Some((x, z, top)) = lake_water_column(gen, &lake) else {
             continue;
         };

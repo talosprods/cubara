@@ -66,6 +66,10 @@ pub const BED_ROOT: f64 = 0.35;
 /// Within this many blocks of a wet channel the bank is lifted to
 /// `water + BANK_LIFT` at least.
 pub const LIFT_REACH: f64 = 10.0;
+/// How fast that bank falls away beyond [`LIFT_REACH`], blocks a block: a river that
+/// runs along a flank over lower ground holds its water behind a slope, not a wall.
+/// PROVISIONAL, chosen, not derived: up to [`NEAR_REACH`] it takes in 36 blocks.
+pub const BANK_FALL: f64 = 2.0;
 
 /// **How thick the bank is between still water and a river at another level**,
 /// blocks: a lake's column this near to a river's column whose water stands a block or
@@ -823,6 +827,8 @@ impl Reach {
             }
         }
         let mut beside = (f64::MAX, f64::MIN);
+        // How high the banks of the wet channels near by stand under this column.
+        let mut foot = f64::MIN;
         // The channel, the bank and a dry bed: from the segments that reach.
         for &k in reads {
             let s = &self.segs[climb.idx[k as usize] as usize];
@@ -842,6 +848,10 @@ impl Reach {
                     hw = s.hw;
                     dir = s.dir;
                 }
+                if s.wet && q < NEAR_REACH {
+                    let bank = s.h - s.g * an + BANK_LIFT;
+                    foot = foot.max(bank - BANK_FALL * (q - LIFT_REACH).max(0.0));
+                }
                 if s.wet && q <= STILL_BANK {
                     let end = s.h - s.g * s.len;
                     beside = (beside.0.min(s.h.min(end)), beside.1.max(s.h.max(end)));
@@ -854,8 +864,11 @@ impl Reach {
         if near <= 0.0 {
             ground = rl - BED_DEPTH - BED_ROOT * hw.sqrt();
             water = Some(rl);
-        } else if near < LIFT_REACH {
-            ground = ground.max(rl + BANK_LIFT);
+        } else {
+            if near < LIFT_REACH {
+                ground = ground.max(rl + BANK_LIFT);
+            }
+            ground = ground.max(foot);
         }
         Raised {
             ground,
