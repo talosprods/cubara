@@ -6707,6 +6707,39 @@ mod connect_tests {
         );
     }
 
+    /// **Who joins walks on the server's land**: its climate, its grounds and its trees, all
+    /// of which the client makes itself from the seed it is told. A land of the seed alone
+    /// has grass where the server has sand, and no wood where the others stand in one.
+    #[test]
+    fn a_joined_client_has_the_servers_land() {
+        let (mut remote, _cfg) = hosted_elsewhere();
+        remote.server.new_world(4711);
+        let mut game = a_client();
+        game.join_over(remote.attach()).expect("joined");
+        let (theirs, ours) = (remote.server.world.worldgen(), game.world().worldgen());
+        assert_eq!((theirs.seed(), ours.seed()), (4711, 4711));
+        assert!(
+            theirs.surfaces().is_some() && theirs.wood().is_some(),
+            "a dedicated server without the ten lands"
+        );
+        assert!(ours == theirs, "another land");
+        // And block for block, in columns across some 60 km: several lands, many woods.
+        let [at_theirs, at_ours] = [remote.server.terrain(), game.terrain()];
+        let (mut kinds, mut trees) = (std::collections::BTreeSet::new(), 0);
+        for i in 0..400 {
+            let (x, z) = (i * 131 - 26_000, 15_000 - i * 71);
+            let ground = theirs.surface_height(x, z);
+            for y in ground - 1..ground + 12 {
+                let theirs = theirs.block_at(x, y, z, at_theirs);
+                assert_eq!(ours.block_at(x, y, z, at_ours), theirs, "({x}, {y}, {z})");
+                kinds.extend(theirs.filter(|_| y == ground).map(|block| block.0));
+                trees += u32::from(y > ground && theirs.is_some());
+            }
+        }
+        println!("grounds {kinds:?}, {trees} blocks of trees");
+        assert!(kinds.len() > 3 && trees > 100, "{kinds:?}, {trees} blocks");
+    }
+
     /// The hour is the server's: a client that joins a world a while old
     /// reads its tick, and runs on by the frame's time while nothing arrives.
     #[test]

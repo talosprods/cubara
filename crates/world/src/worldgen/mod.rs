@@ -1279,9 +1279,19 @@ impl std::fmt::Debug for LodGround {
     }
 }
 
+/// **The same land**: of one seed, by the same rules, wearing the same and with the same
+/// trees. The seed alone says none of the last three since the ten lands: a world loaded
+/// without them was equal to the one that was saved with them.
 impl PartialEq for WorldGen {
     fn eq(&self, other: &Self) -> bool {
+        #[cfg(feature = "test-land")]
+        if self.test_land != other.test_land {
+            return false;
+        }
         self.seed == other.seed
+            && self.maps.land().rules() == other.maps.land().rules()
+            && self.surfaces.is_some() == other.surfaces.is_some()
+            && self.wood == other.wood
     }
 }
 
