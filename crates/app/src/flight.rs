@@ -3866,13 +3866,6 @@ mod tests {
         );
     }
 
-    /// No ground the generator makes stands above this height, so a ray
-    /// rising past it meets none again ([`meets_ground`]). **Chosen, not
-    /// derived**: the highest surface `WorldGen::surface_height` can make is
-    /// about 258 -- base 24, amplitude 14, uplift 30 and peak 190, its
-    /// noises in about [-1, 1] and [0, 1] -- and this is twice that.
-    const GROUND_CEILING: f32 = 512.0;
-
     /// Of the see-through `pixels` of `frame`, drawn from `eye` looking
     /// along `look`, **those through which level 0's ground is met**
     /// ([`meets_ground`]: `gen`'s terrain with its caves carved, trees
@@ -3887,12 +3880,14 @@ mod tests {
         gen: &cubara_world::WorldGen,
     ) -> (Vec<u32>, Vec<u32>) {
         let (w, h) = (frame.width, frame.height);
+        // Rising past the highest ground there can be, a ray meets none again.
+        let ceiling = cubara_world::WorldGen::surface_range().1 as f32 + 1.0;
         pixels.iter().copied().partition(|&i| {
             meets_ground(
                 eye,
                 pixel_ray(look, w, h, i % w, i / w),
                 FAR_VIEW_RADIUS as f32,
-                GROUND_CEILING,
+                ceiling,
                 |b| gen.is_solid(b[0], b[1], b[2]),
             )
             .is_some()
@@ -3939,6 +3934,10 @@ mod tests {
             let gen = settled.world.worldgen().fresh();
             let frame = settled.renderer.read_frame()?;
             let land = land_of(&frame).iter().filter(|l| **l).count();
+            assert!(
+                land > 0,
+                "{name}: no land in sight, so no hole in it either"
+            );
             let mut through = see_through_pixels(&frame);
             let width = frame.width;
             if ground_only && !through.is_empty() {
@@ -4079,9 +4078,11 @@ mod tests {
     /// **A settled frame shows nothing through land** (issues #460, #461,
     /// #474), by [`see_through_pixels`]' rule -- nothing that land encloses,
     /// of any size -- at the gate's three eyes (`bench::GATE_EYES`), four
-    /// ways each; and with `CUBARA_SETTLED_EVERY=S`, every `S` seconds along
-    /// the gate's four flights (`CUBARA_SETTLED_FLIGHTS=low,down`: only
-    /// those). See [`settled_see_through`] for the other switches.
+    /// ways each, the ground one standing on the game's land (its own height
+    /// is an older land's, and shut in rock here); and with
+    /// `CUBARA_SETTLED_EVERY=S`, every `S` seconds along the gate's four
+    /// flights (`CUBARA_SETTLED_FLIGHTS=low,down`: only those). See
+    /// [`settled_see_through`] for the other switches.
     ///
     /// **It counts holes in the ground, not outlines** (#461). Every look
     /// is level ([`level`]): pitched as `--bench gate` turns them, the
@@ -4102,12 +4103,18 @@ mod tests {
         let _gpu = crate::gpu_lifecycle::lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let mut poses: Vec<(String, [f32; 3], [f32; 3])> = Vec::new();
+        let world = crate::lands::the_games_world();
+        let standing = crate::screenshot::standing_eye(world.worldgen(), 8, 8);
         for gate in crate::bench::GATE_EYES {
             for k in 0..4 {
                 let yaw = k as f32 * std::f32::consts::FRAC_PI_2;
                 poses.push((
                     format!("{} looking {}", gate.name, ["+x", "+z", "-x", "-z"][k]),
-                    gate.eye,
+                    if gate.name == "ground" {
+                        standing
+                    } else {
+                        gate.eye
+                    },
                     // The look `--bench gate` turns, levelled.
                     level([yaw.cos(), -0.25, yaw.sin()]),
                 ));
