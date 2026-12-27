@@ -1234,7 +1234,14 @@ fn it_is_red_sand_with_a_thin_old_bed(c: &Floored) {
         let trunk = c.trunk(at, r + 200.0);
         for p in disc(at, r).filter(|p| (p[0] + 3 * p[1]) % 7 == 0) {
             let col = tile.column(p[0], p[1]);
-            assert_eq!(col.water_top, None, "{}: water at {p:?}", c.what);
+            // A dry floor brings no water. Beyond its edge a river of the land runs
+            // as it does, and the disc reaches past the edge where the floor bends.
+            let floor = c.walls.floor().expect("a floor");
+            assert!(
+                col.water_top.is_none() || floor.is_beyond_its_edge(p[0], p[1]),
+                "{}: water on the floor at {p:?}",
+                c.what
+            );
             of[col.cover as usize] += 1;
             if matches!(col.cover, Cover::Gravel | Cover::Mud) {
                 let d = by(&trunk, p).d;

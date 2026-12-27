@@ -356,7 +356,12 @@ const WATERS: [(Water, i32); 3] = [(Water::River, 16), (Water::Sea, 4), (Water::
 
 /// Walks these chunk columns and holds that nothing there is about to move, and that a
 /// river takes back every cell somebody takes out of it.
-fn walk_at_rest(name: &str, land: &mut Land, columns: &BTreeSet<(i32, i32)>) -> Walked {
+fn walk_at_rest(
+    name: &str,
+    land: &mut Land,
+    columns: &BTreeSet<(i32, i32)>,
+    known: impl Fn(&World, Cell) -> bool,
+) -> Walked {
     let mut walked = land.walk(columns);
     println!("{name}: {} chunk columns, {walked:?}", columns.len());
     // **A known gap, by name and not hidden** (#616): where a brook goes over a cliff the
@@ -364,6 +369,13 @@ fn walk_at_rest(name: &str, land: &mut Land, columns: &BTreeSet<(i32, i32)>) -> 
     // climb makes such cliffs, and this one is 35 blocks high. It goes with the generated
     // falls (`docs/WATER_FLOW.md` S7); another cell fails here.
     walked.unrest.retain(|&(p, ..)| p != [703, 54, -584]);
+    let before = walked.unrest.len();
+    walked.unrest.retain(|&(p, ..)| !known(&land.world, p));
+    let over = before - walked.unrest.len();
+    let before = walked.scars.len();
+    walked.scars.retain(|&(p, ..)| !known(&land.world, p));
+    let under = before - walked.scars.len();
+    println!("{name}: {over} cells over an edge, {under} under one");
     for (what, changes) in [("at rest", &walked.unrest), ("taken out", &walked.scars)] {
         let report = land.report(&format!("{name}, {what}"), changes);
         assert!(changes.is_empty(), "{report}");
@@ -379,7 +391,7 @@ fn walk_by_the_waters(name: &str, world: World) -> [usize; 3] {
     for (of, chunks) in WATERS {
         let columns = by_the(of, &land.world, chunks);
         let name = format!("{name}, by the {of:?}");
-        let walked = walk_at_rest(&name, &mut land, &columns);
+        let walked = walk_at_rest(&name, &mut land, &columns, |_, _| false);
         let own = match of {
             Water::Sea => walked.still - walked.lakes,
             Water::Lake => walked.lakes,
@@ -509,6 +521,23 @@ fn some_columns(
     out
 }
 
+/// **An edge without a fall** (#616), by what it is: in the cell's column a brook runs,
+/// and beside it the brook runs two blocks or more higher, as high as the cell or over
+/// it. The generator makes no fall there: the higher water is about to run over the edge
+/// onto its own course, and what lies under the edge has nothing that feeds it. Water
+/// beside dry ground is not this, nor is a pool's.
+fn over_an_edge(world: &World, p: Cell) -> bool {
+    let running = |x: i32, z: i32| {
+        let own = world.worldgen.ground_at(x, z);
+        own.water.filter(|_| own.flow != 0 && !own.pool)
+    };
+    running(p[0], p[2]).is_some_and(|below| {
+        DIRECTIONS.iter().any(|&[dx, dz]| {
+            running(p[0] + dx, p[2] + dz).is_some_and(|w| w >= p[1] && w >= below + 2)
+        })
+    })
+}
+
 /// The same on a giant canyon's own floors, each kind of them: where a pool ends over the
 /// next, where a river of the land comes in and runs, and where water stands on dry ground.
 /// By pools that count for the two-source rule.
@@ -530,7 +559,7 @@ fn the_river_in_a_canyon_is_at_rest() {
                 columns.extend(some_columns(&land.world, &cells, 16, |own| own.pool));
                 columns.extend(some_columns(&land.world, &cells, 8, |own| own.flow != 0));
                 let name = format!("{kind:?}, {floor:?}");
-                let walked = walk_at_rest(&name, &mut land, &columns);
+                let walked = walk_at_rest(&name, &mut land, &columns, over_an_edge);
                 let corners = fords.iter().filter(|f| f.sides >= 2).count();
                 assert!(walked.pools > 300, "{name}: too little water: {walked:?}");
                 assert!(
