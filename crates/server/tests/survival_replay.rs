@@ -494,11 +494,10 @@ impl Fixture {
         self.server.break_at(target);
     }
 
-    /// The nearest block of `name` under the player's feet, down to `depth`, and no further
-    /// sideways than it takes. Where a player who wants ore digs: down, which on a mountain
-    /// is further than a cube round them would reach, and on from there, for iron lies in
-    /// one rock and not in the next (`docs/ORES_AND_TOOLS.md`).
-    fn find_below(&self, name: &str, depth: i32) -> Option<[i32; 3]> {
+    /// The nearest block of `name` under the player's feet, down to the height `lowest`, and
+    /// no further sideways than it takes. Where a player who wants ore digs: down, and on
+    /// high land that is a long way.
+    fn find_below(&self, name: &str, lowest: i32) -> Option<[i32; 3]> {
         let registry = self.server.blocks_registry.as_ref();
         let wanted = registry.expect("assets loaded").id_of(name)?;
         let who = self.server.local.expect("a local client");
@@ -510,7 +509,7 @@ impl Fixture {
             let area = [-side, side].map(|by| [cx + by, cz + by]);
             let land = world.worldgen().tiled(area[0], area[1]).remembering();
             let mut nearest = None;
-            for dy in 0..=depth {
+            for dy in 0..=cy - lowest {
                 for dx in -side..=side {
                     for dz in -side..=side {
                         let b = [cx + dx, cy - dy, cz + dz];
@@ -525,7 +524,7 @@ impl Fixture {
                 }
             }
             if let Some((away, b)) = nearest {
-                println!("{name} at {b:?}, {away} steps from the start");
+                println!("{name} at {b:?}, {away} steps from [{cx}, {cy}, {cz}]");
                 return Some(b);
             }
             seen = side;
@@ -924,8 +923,9 @@ fn run_survival_script() -> Fixture {
 
     // --- Mine iron ore, which needs the stone pick ------------------------
     f.equip("cubara:stone_pick");
+    // (It begins under y 40, `assets/ores/iron.ron`, however high the start lies.)
     let vein = f
-        .find_below("cubara:iron_ore", 256)
+        .find_below("cubara:iron_ore", -128)
         .expect("iron ore under the start; the ladder ends at iron");
     f.dig(vein);
     assert_eq!(
