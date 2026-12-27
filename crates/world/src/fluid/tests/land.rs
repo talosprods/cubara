@@ -371,10 +371,11 @@ fn walk_at_rest(
     walked.unrest.retain(|&(p, ..)| p != [703, 54, -584]);
     let before = walked.unrest.len();
     walked.unrest.retain(|&(p, ..)| !known(&land.world, p));
-    println!(
-        "{name}: {} cells over an edge",
-        before - walked.unrest.len()
-    );
+    let over = before - walked.unrest.len();
+    let before = walked.scars.len();
+    walked.scars.retain(|&(p, ..)| !known(&land.world, p));
+    let under = before - walked.scars.len();
+    println!("{name}: {over} cells over an edge, {under} under one");
     for (what, changes) in [("at rest", &walked.unrest), ("taken out", &walked.scars)] {
         let report = land.report(&format!("{name}, {what}"), changes);
         assert!(changes.is_empty(), "{report}");
@@ -520,10 +521,11 @@ fn some_columns(
     out
 }
 
-/// **An edge without a fall** (#616), by what it is: the open cell lies over a brook's
-/// running water, and beside it the same brook runs two blocks or more higher. The
-/// generator makes no fall there, so the higher water is about to run over the edge,
-/// onto its own course. Water beside dry ground is not this, nor is a pool's.
+/// **An edge without a fall** (#616), by what it is: in the cell's column a brook runs,
+/// and beside it the brook runs two blocks or more higher, as high as the cell or over
+/// it. The generator makes no fall there: the higher water is about to run over the edge
+/// onto its own course, and what lies under the edge has nothing that feeds it. Water
+/// beside dry ground is not this, nor is a pool's.
 fn over_an_edge(world: &World, p: Cell) -> bool {
     let running = |x: i32, z: i32| {
         let own = world.worldgen.ground_at(x, z);
