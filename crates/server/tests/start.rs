@@ -90,7 +90,7 @@ fn faults(seed: u64) -> Vec<&'static str> {
     [
         // The budget ends a search only once it holds something, so the regions may run
         // past it on a long walk: the worst of 200 seeds asked WORST_REGIONS.
-        (spent.regions() > 128 || spent.asked > 48, "over the budget"),
+        (spent.regions() > 300 || spent.asked > 96, "over the budget"),
         (feet != surface + 2, "not on the surface"),
         (here.water_top.is_some() || surface < SEA_LEVEL + 2, "wet"),
         (

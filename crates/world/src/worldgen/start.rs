@@ -62,8 +62,11 @@ impl Spent {
         self.regions.len()
     }
 
-    fn all(&self) -> bool {
-        self.regions.len() >= REGIONS_MOST || self.asked >= ASKED_MOST
+    /// Whether the budget is at its end for a search that holds `held`: twice as much is
+    /// spent while nothing held has trees and water near.
+    fn all(&self, held: &Held) -> bool {
+        let times = if held.other.is_some() { 1 } else { 2 };
+        self.regions.len() >= times * REGIONS_MOST || self.asked >= times * ASKED_MOST
     }
 }
 
@@ -649,7 +652,7 @@ pub fn find_spending(
                 places.extend(place(world, &lands, kind, spent, [lx * STEP, lz * STEP]));
                 since = since.or((!places.is_empty()).then_some(ring));
                 let waited = since.is_some_and(|first| ring > first + WAIT_RINGS);
-                let over = spent.all() && (!places.is_empty() || held.any());
+                let over = spent.all(&held) && (!places.is_empty() || held.any());
                 if places.len() < BATCH && !(waited && places.len() >= ENOUGH) && !over {
                     continue;
                 }
@@ -663,7 +666,7 @@ pub fn find_spending(
                 since = None;
                 batches += 1;
                 // At the budget's end the best there is, if there is any.
-                let enough = (spent.all() && held.any())
+                let enough = (spent.all(&held) && held.any())
                     || (batches >= FOR_ITS_KIND && held.other.is_some())
                     || (batches >= BATCHES && held.lacking.is_some());
                 if enough {
@@ -709,7 +712,7 @@ fn best_of(
     let mut best: Option<(i32, Start)> = None;
     let mut kept = 0;
     for p in places.iter().take(ASKED) {
-        if spent.asked >= ASKED_MOST && (best.is_some() || held.any()) {
+        if spent.all(held) && (best.is_some() || held.any()) {
             break;
         }
         spent.asked += 1;

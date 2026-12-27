@@ -280,7 +280,7 @@ pub fn run(
             let shot = Shot::default();
             let schedule = schedule_for_radius(shot.region_radius);
             let built = mesh_region(
-                &world,
+                world,
                 &registry,
                 &layer_of,
                 ChunkCoord::new(0, 0, 0),
@@ -304,7 +304,7 @@ pub fn run(
                 .light
                 .then(|| cubara_world::light::FactsCache::new(blocks, &registry));
             let built =
-                mesh_nodes_at_rest(&world, &registry, &layer_of, nodes, blocks, land.as_ref());
+                mesh_nodes_at_rest(world, &registry, &layer_of, nodes, blocks, land.as_ref());
             // Nothing morphs, and the shade under a wood is gone by the
             // finest ring's edge: as the game draws it.
             let (drawn, rings_bands) = crate::streaming::lod_bands(
