@@ -14,7 +14,7 @@
 //! is neither water nor solid.
 
 use crate::block::BlockId;
-use crate::crowns::leaf_light;
+use crate::crowns::{leaf_light, UNDER_LEAVES};
 use crate::face_light::{corner_light, seen, CellLight, CornerLight, MeshLight};
 use crate::mesh::{Face, Mesh, NodeMesh, Vertex};
 use crate::parent::{ParentLook, ParentView};
@@ -1064,24 +1064,25 @@ pub(crate) fn greedy_mesh_morph(
                         };
                         // A leaf of a wood has one shade a face, and one daylight.
                         let whole = ctx.registry.is_lit_by_the_face(block);
-                        let (ao, ao_width) = if whole {
-                            let mean = (ao.iter().sum::<u8>() + 2) / 4;
-                            (
-                                [leaf_ao(mean, d == 1 && sign == 1, scale[0] > 1); 4],
-                                [0; 4],
-                            )
-                        } else if d == 1 {
-                            top_ao(&solid, scale, air_d, sign, uu, vv, ao)
-                        } else {
-                            let ao = wall_ao(&solid, scale, (d, u, v), air_d, sign, (uu, vv), ao);
-                            (ao, [0; 4])
-                        };
                         let front = |du: i32, dv: i32| {
                             let mut p = [0i32; 3];
                             p[d] = air_d;
                             p[u] = uu + du;
                             p[v] = vv + dv;
                             p
+                        };
+                        let (ao, ao_width) = if whole {
+                            let mean = (ao.iter().sum::<u8>() + 2) / 4;
+                            let shaded_wall = d != 1
+                                && lit(front(0, 0))
+                                    .is_some_and(|own| is_a_leafs_shade(leaf_light(own.sky)));
+                            let top = d == 1 && sign == 1;
+                            ([leaf_ao(mean, top, scale[0] > 1, shaded_wall); 4], [0; 4])
+                        } else if d == 1 {
+                            top_ao(&solid, scale, air_d, sign, uu, vv, ao)
+                        } else {
+                            let ao = wall_ao(&solid, scale, (d, u, v), air_d, sign, (uu, vv), ao);
+                            (ao, [0; 4])
                         };
                         let rock = || match light {
                             MeshLight::Uniform(all) => all,
@@ -1719,11 +1720,23 @@ const SHADES: [[u8; 4]; 256] = {
     shades
 };
 
+/// Whether `sky` is the one daylight leaves have in the shade of a wood ([`leaf_light`]).
+fn is_a_leafs_shade(sky: u8) -> bool {
+    sky == leaf_light(UNDER_LEAVES)
+}
+
 /// How open a whole face of a wood's leaf is, whose corners are `mean` in the mean: a top
 /// by whether a higher leaf stands beside it, a side or an underside by whether it is deep
 /// in a corner, and on a `wide` cell the top alone. More shades would cut a crown in more
 /// faces, and nobody would see them on leaves.
-fn leaf_ao(mean: u8, top: bool, wide: bool) -> u8 {
+///
+/// **A wall in the shade takes no corner shade** (`shaded_wall`): it has a level less of
+/// daylight already, and with both a row of a crown that lies a block or two deeper than
+/// those over and under it was a black slit, a third as bright as the leaves round it.
+fn leaf_ao(mean: u8, top: bool, wide: bool, shaded_wall: bool) -> u8 {
+    if shaded_wall {
+        return 3;
+    }
     match (top, mean) {
         (true, 0..=2) => 2,
         (false, 0 | 1) if !wide => 1,
@@ -3750,6 +3763,53 @@ mod tests {
             mat("cubara:dirt", "dirt"),
         ])
         .expect("fixture registry is valid")
+    }
+
+    /// **A slit in a crown is shaded and never black**: a wall of leaves in a wood's shade,
+    /// under a row that sticks out over it and over one that sticks out below, takes no
+    /// corner shade on top of its level. In the open light it keeps it, so does the underside
+    /// of the row over it, and so does a wall of rock in the same slit.
+    #[test]
+    fn a_slit_in_a_crown_is_shaded_once() {
+        let plain = two_material_registry();
+        let wood = two_material_registry().with_leaf_shades("cubara:dirt");
+        let id = |name| plain.id_of(name).expect("a block");
+        let (stone, leaf) = (id("cubara:stone"), id("cubara:dirt"));
+        let no = |_: i32, _: i32, _: i32| false;
+        let beside = |_: i32, _: i32, _: i32| Beside::Open;
+        // The corner shades of the faces that way of the slit, whose back wall is of `block`.
+        let shades = |block: BlockId, sky: u8, face: Face| {
+            let mut chunk = empty();
+            for x in 4..8 {
+                chunk.set(x, 4, 3, block);
+                chunk.set(x, 5, 4, leaf);
+                chunk.set(x, 3, 4, leaf);
+            }
+            let light = MeshLight::Uniform(CellLight {
+                sky,
+                parent_sky: sky,
+                block: 0,
+            });
+            let mesh = chunk.build_mesh_lit(&ctx(&wood), no, no, no, beside, None, light);
+            let at = |v: &Vertex| match face {
+                Face::PosZ => v.z() == 4 && (4..=5).contains(&v.y()),
+                _ => v.y() == 5 && v.z() >= 4,
+            };
+            let quads = mesh.opaque.quads();
+            let there = quads.filter(|q| q[0].face() == face && q.iter().all(at));
+            let shades: std::collections::BTreeSet<u32> =
+                there.flat_map(|q| q.map(|v| v.ao())).collect();
+            shades.into_iter().collect::<Vec<_>>()
+        };
+        let under = crate::UNDER_LEAVES;
+        assert_eq!(shades(leaf, under, Face::PosZ), [3], "a slit in the shade");
+        assert_eq!(
+            shades(leaf, MAX_LIGHT, Face::PosZ),
+            [1],
+            "in the open light"
+        );
+        assert!(shades(stone, under, Face::PosZ)[0] < 3, "a wall of rock");
+        assert_eq!(shades(leaf, under, Face::NegY), [1], "the row's underside");
     }
 
     /// **A leaf of a wood has one shade a face** and one of its two lights: a row of leaves
