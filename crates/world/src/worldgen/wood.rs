@@ -647,7 +647,7 @@ impl WorldGen {
 
     /// Whether a node of `level` draws a tree as the fewer boxes of its two models: from
     /// [`FEWER_BOXES_FROM`] on, in a world of woods.
-    pub(crate) fn as_fewer_boxes(&self, level: u32) -> bool {
+    pub fn as_fewer_boxes(&self, level: u32) -> bool {
         level >= FEWER_BOXES_FROM && self.wood.is_some()
     }
 

@@ -736,7 +736,7 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
         have.entry(k).or_insert_with(|| far::generate(&gen, k));
     }
     rule.far(&have, (hole, &keys), (&standin, voxels));
-    let sites: Vec<cubara_world::TreeSite> = standin
+    let sites: Vec<cubara_world::mesh::NodeTree> = standin
         .iter()
         .flat_map(|&k| patch_trees(&gen, k, blocks))
         .collect();

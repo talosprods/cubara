@@ -19,8 +19,9 @@ use cubara_render::{
 #[cfg(test)]
 use cubara_voxel::ChunkCoord;
 use cubara_world::far::{self, FarView, Hole, PatchHeights, PatchKey, WithTrees};
+use cubara_world::mesh::NodeTree;
 use cubara_world::node::{self, NodeKey};
-use cubara_world::{TerrainBlocks, TreeSite, WorldGen};
+use cubara_world::{TerrainBlocks, WorldGen};
 
 use crate::frame_work::{Count, Laps, Phase};
 use crate::threads::ThreadBudget;
@@ -713,10 +714,10 @@ pub const STANDIN_NODE_LEVEL: u32 = far::FINEST_LEVEL;
 /// ground is the patch's -- the generator's own placement, one tree per
 /// chunk column at most, standing on its node's cell. What a node of the
 /// level meshes (`cubara_world::mesh::node_trees`) with no morph to read:
-/// the level does not morph (`morph::MORPH_LEVELS`). Empty for a patch of
-/// any other level: no stand-in draws one. In node order, then the
-/// generator's.
-pub fn patch_trees(gen: &WorldGen, key: PatchKey, blocks: TerrainBlocks) -> Vec<TreeSite> {
+/// the level does not morph (`morph::MORPH_LEVELS`), and in a world of woods
+/// each is drawn by the same few boxes. Empty for a patch of any other level:
+/// no stand-in draws one. In node order, then the generator's.
+pub fn patch_trees(gen: &WorldGen, key: PatchKey, blocks: TerrainBlocks) -> Vec<NodeTree> {
     if key.level != far::FINEST_LEVEL {
         return Vec::new();
     }
@@ -727,14 +728,20 @@ pub fn patch_trees(gen: &WorldGen, key: PatchKey, blocks: TerrainBlocks) -> Vec<
     for z in oz..oz + across {
         for x in ox..ox + across {
             let at = NodeKey::new(STANDIN_NODE_LEVEL, [x as i32, 0, z as i32]);
-            out.extend(gen.node_trees(at, blocks));
+            out.extend(gen.node_trees(at, blocks).into_iter().map(|site| NodeTree {
+                site,
+                morph: 0,
+                rise: 0,
+                drop: 0,
+                boxes: gen.as_fewer_boxes(STANDIN_NODE_LEVEL),
+            }));
         }
     }
     out
 }
 
 /// **The trees the stand-in draws for the strip of `voxels`** (#459): of
-/// `sites` -- the trees of its patches ([`patch_trees`]) -- each whose trunk
+/// `trees` -- those of its patches ([`patch_trees`]) -- each whose trunk
 /// stands in the strip, as the node that draws it will hand it to the
 /// renderer (`streaming::tree_placements`: no morph at this level). A
 /// tree's node is the one whose ground holds its trunk, and the boxes' sides
@@ -742,21 +749,15 @@ pub fn patch_trees(gen: &WorldGen, key: PatchKey, blocks: TerrainBlocks) -> Vec<
 /// as a face's first quad does ([`standin_faces`]). In the order given.
 pub fn standin_trees<'a>(
     voxels: VoxelBox,
-    sites: impl IntoIterator<Item = &'a TreeSite>,
+    trees: impl IntoIterator<Item = &'a NodeTree>,
 ) -> Vec<cubara_render::TreePlacement> {
-    let trees: Vec<cubara_world::mesh::NodeTree> = sites
+    let trees: Vec<NodeTree> = trees
         .into_iter()
         .filter(|t| {
-            let at = [t.x as f64, t.z as f64];
+            let at = [t.site.x as f64, t.site.z as f64];
             within(voxels.wanted, at, 1.0) && !within(voxels.drawn, at, 1.0)
         })
-        .map(|&site| cubara_world::mesh::NodeTree {
-            site,
-            morph: 0,
-            rise: 0,
-            drop: 0,
-            boxes: false,
-        })
+        .copied()
         .collect();
     crate::streaming::tree_placements(&trees)
 }
@@ -1012,11 +1013,11 @@ impl Queues {
 /// was asked for in, so a result from before a reset (a new world) is dropped.
 struct Pool {
     queues: Arc<(Mutex<Queues>, Condvar)>,
-    done: Receiver<(u64, PatchHeights, PreparedPatch, Vec<TreeSite>)>,
+    done: Receiver<(u64, PatchHeights, PreparedPatch, Vec<NodeTree>)>,
     /// The envelopes worked out ([`Work::Envelope`]): generation, patch,
     /// [`far::envelope_of`].
     enveloped: Receiver<(u64, PatchKey, Vec<i32>)>,
-    done_tx: std::sync::mpsc::Sender<(u64, PatchHeights, PreparedPatch, Vec<TreeSite>)>,
+    done_tx: std::sync::mpsc::Sender<(u64, PatchHeights, PreparedPatch, Vec<NodeTree>)>,
     enveloped_tx: std::sync::mpsc::Sender<(u64, PatchKey, Vec<i32>)>,
     _workers: Vec<std::thread::JoinHandle<()>>,
     /// What the mesh workers help with ([`Pool::with_helpers`]).
@@ -1200,7 +1201,7 @@ impl Drop for Pool {
 fn run_work(
     work: Work,
     slow: u32,
-    done: &std::sync::mpsc::Sender<(u64, PatchHeights, PreparedPatch, Vec<TreeSite>)>,
+    done: &std::sync::mpsc::Sender<(u64, PatchHeights, PreparedPatch, Vec<NodeTree>)>,
     enveloped: &std::sync::mpsc::Sender<(u64, PatchKey, Vec<i32>)>,
 ) -> bool {
     let (generation, gen, key, blocks, far_trees) = match work {
@@ -1960,7 +1961,7 @@ pub struct FarStreaming {
     blocks: Option<TerrainBlocks>,
     /// Each finest patch's trees ([`patch_trees`]), from the worker that
     /// generated it, for as long as the plan holds the patch.
-    trees: HashMap<PatchKey, Vec<TreeSite>>,
+    trees: HashMap<PatchKey, Vec<NodeTree>>,
     materials: Materials,
     /// Said once when the renderer runs out of slots, not every frame.
     warned_full: bool,
@@ -3844,14 +3845,13 @@ mod tests {
             let voxels = box_move(from, to);
             let keys =
                 standin_keys(voxels, made_bound(&gen)).expect("the low flight's box stands in");
-            let sites: Vec<TreeSite> = keys
+            let sites: Vec<NodeTree> = keys
                 .iter()
                 .flat_map(|&k| patch_trees(&gen, k, blocks))
                 .collect();
             let mut standin = standin_trees(voxels, &sites);
             // Every coarsest node over the strip, as its mesh job grows
-            // its trees -- one per column of nodes: a node's trees are its
-            // ground's, whatever its height.
+            // its trees: each is drawn by the node its ground is in.
             let (w, d) = (voxels.wanted, voxels.drawn);
             let span = |a: usize| {
                 (w.min[a] as i64).div_euclid(node_blocks)..(w.max[a] as i64).div_euclid(node_blocks)
@@ -3865,10 +3865,13 @@ mod tests {
                         continue;
                     }
                     columns.push([x, z]);
-                    let node = NodeKey::new(STANDIN_NODE_LEVEL, [x as i32, 0, z as i32]);
-                    nodes.extend(crate::streaming::tree_placements(
-                        &cubara_world::mesh::node_trees(&snapshot, node, blocks, None, None),
-                    ));
+                    for y in span(1) {
+                        let node = [x, y, z].map(|v| v as i32);
+                        let node = NodeKey::new(STANDIN_NODE_LEVEL, node);
+                        nodes.extend(crate::streaming::tree_placements(
+                            &cubara_world::mesh::node_trees(&snapshot, node, blocks, None, None),
+                        ));
+                    }
                 }
             }
             standin.sort_by_key(key);
