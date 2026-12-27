@@ -3798,13 +3798,13 @@ mod tests {
             let quads = mesh.opaque.quads();
             let there = quads.filter(|q| q[0].face() == face && q.iter().all(at));
             let shades: std::collections::BTreeSet<u32> =
-                there.flat_map(|q| q.map(|v| v.ao())).collect();
+                there.flat_map(|q| q.iter().map(|v| v.ao())).collect();
             shades.into_iter().collect::<Vec<_>>()
         };
         let under = crate::UNDER_LEAVES;
         assert_eq!(shades(leaf, under, Face::PosZ), [3], "a slit in the shade");
         assert_eq!(
-            shades(leaf, MAX_LIGHT, Face::PosZ),
+            shades(leaf, crate::MAX_LIGHT, Face::PosZ),
             [1],
             "in the open light"
         );
