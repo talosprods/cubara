@@ -315,10 +315,13 @@ impl Fixture {
         *server.sim.player_mut(server.local.expect("a local client")) =
             Player::new(pos, Angle::ZERO, Angle::ZERO);
         server.place_player_on_ground();
+        // (Who is new in a world looks at the view its start was chosen for.)
+        let player = server.sim.player(server.local.expect("a local client"));
+        let (yaw, pitch) = (player.yaw(), player.pitch());
         Self {
             server,
-            yaw: Angle::ZERO,
-            pitch: Angle::ZERO,
+            yaw,
+            pitch,
             raycast_breaks: 0,
             log: Vec::new(),
         }
