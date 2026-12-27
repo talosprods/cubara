@@ -1,0 +1,13 @@
+diff --git a/crates/app/src/flight.rs b/crates/app/src/flight.rs
+index a35ab89f..7daa0d08 100644
+--- a/crates/app/src/flight.rs
++++ b/crates/app/src/flight.rs
+@@ -4115,7 +4115,7 @@ mod tests {
+                 let yaw = k as f32 * std::f32::consts::FRAC_PI_2;
+                 poses.push((
+                     format!("{} looking {}", gate.name, ["+x", "+z", "-x", "-z"][k]),
+-                    if gate.name == "ground" {
++                    if gate.name == "no eye" {
+                         standing
+                     } else {
+                         gate.eye
