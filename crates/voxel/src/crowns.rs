@@ -623,9 +623,13 @@ impl Crown {
     /// a thin neck where a cone is a spire.
     fn shadows(&self, row: i32) -> [u32; 2] {
         let below = if self.skirts { SKIRT - 1 } else { 0 };
-        let first = (row - below).max(self.rows.0);
+        self.shadow((row - below).max(self.rows.0), row)
+    }
+
+    /// The same of the rows from `first` to `last` themselves.
+    fn shadow(&self, first: i32, last: i32) -> [u32; 2] {
         let mut shadows = [0; 2];
-        for y in first..=row {
+        for y in first..=last {
             let rows = &self.leaves[0][(y - self.rows.0) as usize];
             shadows[0] |= rows.iter().fold(0, |all, &bits| all | bits);
             let along = (0..ACROSS).filter(|&z| rows[z] != 0);
@@ -782,6 +786,46 @@ impl Crown {
         }
     }
 
+    /// A crown of skirts as a fir, the lowest box first: its rows in `n` bands as high as
+    /// each other, each a skirt as wide as the widest of them and over it a notch as wide as
+    /// the narrowest. Skirts and notches narrow from band to band above the widest, and the
+    /// highest notch is as narrow as the trunk, which is the tip.
+    fn fir(&self, n: usize) -> Vec<CrownBox> {
+        let (low, high) = self.rows;
+        let tall = (high - low + 1) as usize;
+        let n = n.min(tall / 2);
+        let end = |k: usize| low + (k * tall / n) as i32;
+        let trunk = [(0, self.width); 2];
+        let of = |k: usize, widest: bool| -> Span {
+            let rows = (end(k)..end(k + 1)).map(|y| self.shadow(y, y));
+            let spans = rows.filter(|s| s[0] != 0).map(|s| s.map(span));
+            let spans = spans.map(|s| [0, 1].map(|a| (s[a].0.min(0), s[a].1.max(self.width))));
+            let wide = |s: &Span| wide_of(s);
+            let found = if widest {
+                spans.max_by_key(wide)
+            } else {
+                spans.min_by_key(wide)
+            };
+            found.unwrap_or(trunk)
+        };
+        let mut skirts: Vec<Span> = (0..n).map(|k| of(k, true)).collect();
+        let mut notches: Vec<Span> = (0..n).map(|k| of(k, false)).collect();
+        notches[n - 1] = trunk;
+        let widest = (0..n).max_by_key(|&k| wide_of(&skirts[k])).expect("a band");
+        narrow_above(&mut skirts, widest);
+        narrow_above(&mut notches, widest);
+        let boxes = (0..n).flat_map(|k| {
+            let skirt = end(k) + if end(k + 1) - end(k) >= 4 { 2 } else { 1 };
+            [
+                slab(skirts[k], end(k), skirt),
+                slab(notches[k], skirt, end(k + 1)),
+            ]
+        });
+        let mut boxes: Vec<CrownBox> = boxes.collect();
+        seen_sides(&mut boxes);
+        boxes
+    }
+
     /// A crown of skirts as `n` steps of a cone, the lowest first: the rows in `n` bands as
     /// high as each other, each as wide as its rows are in the mean of the outline with the
     /// notches filled, never wider than the one under it above the widest, and the highest
@@ -791,12 +835,6 @@ impl Crown {
         let tall = (high - low + 1) as usize;
         let n = n.min(tall);
         let end = |k: usize| low + (k * tall / n) as i32;
-        // The first block of a row's shadow and the one past its last.
-        let span = |bits: u32| {
-            let first = bits.trailing_zeros() as i32 - CROWN_REACH;
-            let past = 32 - bits.leading_zeros() as i32 - CROWN_REACH;
-            (first, past)
-        };
         let mean = |k: usize, a: usize| {
             let rows = (end(k)..end(k + 1)).map(|y| self.shadows(y)[a]);
             let spans = rows.filter(|&bits| bits != 0).map(span);
@@ -804,23 +842,11 @@ impl Crown {
             let round = |v: i32| (2 * v + m).div_euclid(2 * m.max(1));
             (round(lo).min(0), round(hi).max(self.width))
         };
-        let mut steps: Vec<[(i32, i32); 2]> = (0..n).map(|k| [mean(k, 0), mean(k, 1)]).collect();
+        let mut steps: Vec<Span> = (0..n).map(|k| [mean(k, 0), mean(k, 1)]).collect();
         steps[n - 1] = [(0, self.width); 2];
-        let wide = |s: &[(i32, i32); 2]| s[0].1 - s[0].0 + s[1].1 - s[1].0;
-        let widest = (0..n).max_by_key(|&k| wide(&steps[k])).expect("a step");
-        for k in widest + 1..n {
-            let under = steps[k - 1];
-            for (side, (lo, hi)) in steps[k].iter_mut().zip(under) {
-                *side = (side.0.max(lo), side.1.min(hi));
-            }
-        }
-        let mut boxes: Vec<CrownBox> = (0..n)
-            .map(|k| CrownBox {
-                lo: [steps[k][0].0, end(k), steps[k][1].0],
-                hi: [steps[k][0].1, end(k + 1), steps[k][1].1],
-                seen: [true; 6],
-            })
-            .collect();
+        let widest = (0..n).max_by_key(|&k| wide_of(&steps[k])).expect("a step");
+        narrow_above(&mut steps, widest);
+        let mut boxes: Vec<CrownBox> = (0..n).map(|k| slab(steps[k], end(k), end(k + 1))).collect();
         seen_sides(&mut boxes);
         boxes
     }
@@ -828,13 +854,16 @@ impl Crown {
     /// The fewest boxes as tall as the crown to a block, whose outline is off by no more
     /// than so many hundredths of its own ([`outline_off`](Self::outline_off)).
     ///
-    /// **A crown of skirts is a cone of steps**: sought box by box its skirts are plates a
+    /// **A crown of skirts is drawn as a fir**: sought box by box its skirts are plates a
     /// block thick round a post, the plates are lost to sight and a spruce stands as a square
-    /// tower. It takes a number of steps for the ring and is as near its outline as that
-    /// brings it.
+    /// tower. Where its boxes take the place of its blocks it is skirts and notches that
+    /// narrow to a tip, further out a cone of steps.
     pub fn boxes_within(&self, hundredths: u32) -> Vec<CrownBox> {
         if self.skirts {
-            return self.cone(STEPS[usize::from(hundredths >= WIDE_BY)]);
+            return match hundredths >= WIDE_BY {
+                true => self.cone(FAR_STEPS),
+                false => self.fir(BANDS),
+            };
         }
         self.fitted(|boxes| {
             let (off, all) = self.outline_off(boxes);
@@ -975,9 +1004,44 @@ impl Crown {
     }
 }
 
-/// How many steps the cone of a crown of skirts has, where it takes the place of its blocks
-/// and further out ([`Crown::boxes_within`]). PROVISIONAL.
-const STEPS: [usize; 2] = [7, 5];
+/// How many bands of a skirt and a notch a crown of skirts has where its boxes take the
+/// place of its blocks, and how many steps its cone has further out
+/// ([`Crown::boxes_within`]). PROVISIONAL.
+const BANDS: usize = 4;
+const FAR_STEPS: usize = 5;
+
+/// The first block and the one past the last, along `x` and along `z`.
+type Span = [(i32, i32); 2];
+
+/// Those of the bits of a row's shadow, along one of the two.
+fn span(bits: u32) -> (i32, i32) {
+    let first = bits.trailing_zeros() as i32 - CROWN_REACH;
+    let past = 32 - bits.leading_zeros() as i32 - CROWN_REACH;
+    (first, past)
+}
+
+fn wide_of([x, z]: &Span) -> i32 {
+    x.1 - x.0 + z.1 - z.0
+}
+
+/// Each above the `widest` kept within the one under it.
+fn narrow_above(spans: &mut [Span], widest: usize) {
+    for k in widest + 1..spans.len() {
+        let under = spans[k - 1];
+        for (side, (lo, hi)) in spans[k].iter_mut().zip(under) {
+            *side = (side.0.max(lo), side.1.min(hi));
+        }
+    }
+}
+
+/// A box of `span` from the row `from` to before `to`.
+fn slab([x, z]: Span, from: i32, to: i32) -> CrownBox {
+    CrownBox {
+        lo: [x.0, from, z.0],
+        hi: [x.1, to, z.1],
+        seen: [true; 6],
+    }
+}
 
 /// The rows of a box, from the first to before the last, and its `x` and `z`.
 type Slab = (usize, usize, (i32, i32), (i32, i32));
@@ -1455,12 +1519,12 @@ mod tests {
                 let near = match kind.name.as_str() {
                     "cubara:jungle" => 23,
                     "cubara:giant" => 17,
-                    // A cone is further off its skirts' notches than the plates were.
-                    "cubara:spruce" => 60,
+                    // Four skirts are not all of a spruce's notches.
+                    "cubara:spruce" => 40,
                     _ => NEAR_BY,
                 };
                 let far = if kind.name == "cubara:spruce" {
-                    60
+                    40
                 } else {
                     WIDE_BY
                 };
@@ -1504,11 +1568,29 @@ mod tests {
                     let at = format!("{} {k} at {ring}", kind.name);
                     let wide = |b: &CrownBox| (b.hi[0] - b.lo[0]).max(b.hi[2] - b.lo[2]);
                     let widest = boxes.iter().map(wide).max().expect("boxes");
-                    let from = boxes.iter().position(|b| wide(b) == widest).expect("it");
-                    for pair in boxes[from..].windows(2) {
+                    for pair in boxes.windows(2) {
                         assert!(pair[0].hi[1] <= pair[1].lo[1], "{at}: a plate round a post");
-                        assert!(wide(&pair[1]) <= wide(&pair[0]), "{at}: wider higher up");
                     }
+                    // Near by a skirt and its notch a band, further out the steps alone.
+                    let band = if ring == NEAR_BY { 2 } else { 1 };
+                    for part in 0..band {
+                        let each: Vec<i32> =
+                            boxes.iter().skip(part).step_by(band).map(wide).collect();
+                        let from = each.iter().position(|w| Some(w) == each.iter().max());
+                        let above = &each[from.expect("a widest")..];
+                        assert!(above.windows(2).all(|w| w[1] <= w[0]), "{at}: {each:?}");
+                    }
+                    for pair in boxes.chunks(band).filter(|_| band == 2) {
+                        assert!(wide(&pair[1]) <= wide(&pair[0]), "{at}: no skirt");
+                    }
+                    let skirted = boxes
+                        .chunks(band)
+                        .filter(|c| band == 2 && wide(&c[1]) < wide(&c[0]));
+                    assert!(band == 1 || skirted.count() >= 3, "{at}: a cone");
+                    let faces = boxes.iter().flat_map(|b| b.seen).filter(|&s| s).count();
+                    println!("FACES {at}: {faces}");
+                    // A tenth over the 48 of the plates round a post.
+                    assert!(faces <= 52, "{at}: {faces} faces");
                     let top = boxes.last().expect("boxes");
                     assert!(2 * wide(top) <= widest, "{at}: {} of {widest}", wide(top));
                     assert_eq!(wide(top), kind.species().width, "{at}: a blunt tip");
