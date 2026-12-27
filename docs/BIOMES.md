@@ -736,7 +736,32 @@ half, the levers of §8.3 go in, in their order. If all three are used up, the r
 | Caves (`CAVES.md`) | Under the ground nothing asks a biome. Ground is at most 6 blocks thick, a cave's roof is 8 |
 | Volcanoes (`VOLCANOES.md`) | Rule 4 of §7.2 reads `Cover::Bare` from the column record: the cone says where it is bare. Basalt, ash and their colours are that design's |
 | Flowing water (#345) | Changes no ground. A field a player waters stays what it was |
-| Where a world starts (§12.16, item 7) | 8 to 20 °C at its own height and humidity from 350, as now, with one bound more: at midwinter 1 °C or colder (`SEASONS.md` §11.1), so that every start has a winter. It goes in with step 2, which moves every start already. The same search refuses a column within 1.3 R of a volcano's middle, from the day the volcanoes are in the game. The distances of §4.1 were worked out without that bound; step 2 measures them again |
+| Where a world starts (§12.16, item 7) | A world with lands starts at a place that is beautiful at first sight, and the new player looks that way (below, "Where a new player begins"). A world without lands keeps the rule as built. The same search will refuse a column within 1.3 R of a volcano's middle, from the day the volcanoes are in the game |
+
+### Where a new player begins
+
+`worldgen/start.rs`. The rings of places round the origin, 256 apart, as before. Every number is PROVISIONAL.
+
+**Hard, without a block:** temperate (8 to 20 °C, humidity from 350), at midwinter 1 °C or colder, at midsummer 14 to 26 °C; the ground within
+128 blocks rises and falls at most 90; not in the desert or the swamp.
+
+**Each world wants a kind of start**, drawn from its seed, so that worlds do not all open on one land: open grassland (4 of 10), the edge
+of grassland and forest (3), a clearing in the forest (3). Under the climate of a start no other land holds more than a rim of it.
+
+**Scored by the view, off the nodes of the map:** the highest level ground within 128 blocks is where one would stand. From there sixteen ways
+are read to 1,536 blocks (past 512 off the coarser map), only what is not hidden behind nearer ground: how far one sees, water 80 blocks off or more, ground 60 blocks
+higher far off, another land, ground falling away at one's feet; a slope in the face and a horizon that leaves no sky count against.
+
+**Hard, with the blocks, asked of the best of 48 places only:** on grass, dry, open sky, no trunk within 6 blocks, level in eight directions
+(2 at 4 blocks, 4 at 8, 10 at 24), a tree within 240 blocks and water within 260. Of the first four that hold, the best.
+
+A new player looks the best of the sixteen ways whose ground lies no higher than their feet for 20 blocks, with no trunk in the line; water
+looked out over, read off the columns, counts for it. The look is level (3° down, 7° where the ground falls away). Three batches are searched
+for the world's kind before the best of another kind is taken. The search has a budget, counted and never timed: after 40 regions of the fine map or 32 places asked for their blocks it takes the best it
+has (twice that while nothing has water within 260 blocks, when water within 520 will do). Where nothing has water within 520 blocks by then it
+walks on: of seeds 0 to 199 the worst asks 256 regions. One who returns keeps their own look. The search
+reads the world as generated, so what has been built does not move the start; where something now stands on the column, the open one beside it.
+
 
 ## 13. What moves
 

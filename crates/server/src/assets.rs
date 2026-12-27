@@ -80,6 +80,13 @@ pub fn load_structure_files() -> StructureRegistry {
         .expect("assets/structures must load")
 }
 
+/// Load `assets/biomes/*.ron`, the lands and what grows in each.
+pub fn load_biome_registry(blocks: &BlockRegistry) -> BiomeRegistry {
+    let trees = load_structure_registry();
+    BiomeRegistry::load(&repo_root().join("assets/biomes"), blocks, &trees)
+        .expect("assets/biomes must load")
+}
+
 /// Load `assets/ores/*.ron` — which ores exist, and how common they are.
 pub fn load_ore_registry() -> OreRegistry {
     OreRegistry::load(&repo_root().join("assets/ores")).expect("assets/ores must load")
@@ -105,11 +112,8 @@ pub fn load_surfaces() -> Surfaces {
 /// The woods of the ten lands: the trees each names, and how many of each.
 pub fn load_woods() -> Wood {
     let registry = load_block_registry();
-    let structures = load_structure_files();
-    let folder = repo_root().join("assets/biomes");
-    let biomes =
-        BiomeRegistry::load(&folder, &registry, &structures).expect("assets/biomes must load");
-    Wood::of_the_lands(&registry, &biomes, &structures.in_a_wood())
+    let biomes = load_biome_registry(&registry);
+    Wood::of_the_lands(&registry, &biomes, &load_structure_registry())
         .expect("the trees the biomes name")
 }
 
