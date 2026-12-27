@@ -19,6 +19,8 @@ pub mod biome;
 mod biome_tests;
 pub mod canyon;
 mod caves;
+#[cfg(test)]
+mod cliff_tests;
 pub mod climate;
 mod columns;
 pub mod cracks;
@@ -745,6 +747,37 @@ impl Covered {
         (self.wet[0] != NO_COVERED_WATER).then(|| SEA_LEVEL + i32::from(self.wet[0]))
     }
 
+    /// The record of the column at `(i, j)` of `column`, `at` blocks from its
+    /// cell's corner.
+    fn of(column: &impl Fn(i32, i32) -> Column, [i, j]: [i32; 2], at: [u8; 2]) -> Self {
+        let own = column(i, j);
+        let near =
+            [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(di, dj): (i32, i32)| column(i + di, j + dj));
+        Covered {
+            surface: own.surface,
+            top: own.top,
+            cover: own.cover,
+            around: near.map(|c| c.top),
+            beside: near.map(|c| c.surface),
+            wet: [
+                Covered::pack_water(own.water_top),
+                Covered::pack_water(near[0].water_top),
+                Covered::pack_water(near[1].water_top),
+                Covered::pack_water(near[2].water_top),
+                Covered::pack_water(near[3].water_top),
+            ],
+            holds: Covered::pack_water(own.bank),
+            flows: [
+                own.flow,
+                near[0].flow,
+                near[1].flow,
+                near[2].flow,
+                near[3].flow,
+            ],
+            at,
+        }
+    }
+
     /// The column as the cell rule reads it.
     pub(crate) fn ground(&self) -> Ground {
         Ground {
@@ -788,6 +821,9 @@ pub(crate) struct NodeGround<'a> {
     /// The tops of cells other than the node's own, by corner and width, as
     /// they are worked out: an accelerator only (§3).
     other_tops: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), i32>>,
+    /// The columns of cells outside the node, by corner, as a riser along its
+    /// edge asks for them: an accelerator only, like `other_tops`.
+    other_cells: std::cell::RefCell<std::collections::HashMap<(i32, i32), Vec<Covered>>>,
     /// Columns per cell: the cell's width squared.
     per_cell: usize,
     /// Every cell's level-0 columns, **sorted by top, ascending**, cell
@@ -878,31 +914,7 @@ impl<'a> NodeGround<'a> {
                         if step == 1 || own.flow == 0 {
                             water = water.max(own.water_top);
                         }
-                        let near = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                            .map(|(di, dj): (i32, i32)| column(i + di, j + dj));
-                        columns.push(Covered {
-                            surface: own.surface,
-                            top: own.top,
-                            cover: own.cover,
-                            around: near.map(|c| c.top),
-                            beside: near.map(|c| c.surface),
-                            wet: [
-                                Covered::pack_water(own.water_top),
-                                Covered::pack_water(near[0].water_top),
-                                Covered::pack_water(near[1].water_top),
-                                Covered::pack_water(near[2].water_top),
-                                Covered::pack_water(near[3].water_top),
-                            ],
-                            holds: Covered::pack_water(own.bank),
-                            flows: [
-                                own.flow,
-                                near[0].flow,
-                                near[1].flow,
-                                near[2].flow,
-                                near[3].flow,
-                            ],
-                            at: [dx as u8, dz as u8],
-                        });
+                        columns.push(Covered::of(&column, [i, j], [dx as u8, dz as u8]));
                     }
                 }
                 let cell = &mut columns[start..];
@@ -982,6 +994,7 @@ impl<'a> NodeGround<'a> {
             step,
             column: Box::new(column),
             other_tops: Default::default(),
+            other_cells: Default::default(),
             per_cell,
             columns,
             tops,
@@ -1020,6 +1033,24 @@ impl<'a> NodeGround<'a> {
         let top = WorldGen::top_over(&|x, z| self.column_top(x, z), x0, z0, w, w);
         self.other_tops.borrow_mut().insert((x0, z0, w), top);
         top
+    }
+
+    /// Hands `read` the columns of the cell of this width with its corner at
+    /// `(x0, z0)`, in world blocks: one of the node's own, or one beside it.
+    fn with_cell(&self, x0: i32, z0: i32, read: &mut dyn FnMut(&[Covered])) {
+        let (i, j) = (x0 - self.corner[0], z0 - self.corner[1]);
+        let (w, cells) = (self.step, Chunk::SIZE as i32);
+        if (0..cells).contains(&i.div_euclid(w)) && (0..cells).contains(&j.div_euclid(w)) {
+            return read(self.cell((j / w * cells + i / w) as usize).columns);
+        }
+        let mut others = self.other_cells.borrow_mut();
+        let columns = others.entry((x0, z0)).or_insert_with(|| {
+            (0..w)
+                .flat_map(|dz| (0..w).map(move |dx| (dx, dz)))
+                .map(|(dx, dz)| Covered::of(&self.column, [i + dx, j + dz], [dx as u8, dz as u8]))
+                .collect()
+        });
+        read(columns);
     }
 
     fn stand(&self, at: usize) -> Option<wood::Stand> {
@@ -2352,6 +2383,25 @@ impl WorldGen {
         // No covered column shows a riser here.
         let row = y + v - 1;
         if row > foot {
+            // Deeper under every side its own columns show than their own steps
+            // account for, half a cell's width of the tallest of them: a cliff's edge,
+            // where the drop begins in the cell beside. What level 0 shows at
+            // these rows stands there, and where it shows nothing, the lowest
+            // column's own ground at this depth. On a slope the steps account for
+            // the whole riser, which wears all of its own, at every depth of them.
+            let steps = covered
+                .iter()
+                .flat_map(|c| c.beside.map(|n| (c.top - n, n)));
+            let (tallest, lowest) = steps.fold((0, i32::MAX), |(tall, low), (step, n)| {
+                (tall.max(step), low.min(n))
+            });
+            if row <= lowest - tallest * ground.step / 2 {
+                let beside = self.face_beside([x, y, z], ground, rocks, v, hash);
+                return Some(
+                    beside
+                        .unwrap_or_else(|| self.material_in_cell([x, z], &covered[0], row, rocks)),
+                );
+            }
             // Part of the cell's own riser all the same: one of all its
             // risers on the height field. A column shows a neighbour one
             // face for every block it stands above that neighbour's
@@ -2396,6 +2446,59 @@ impl WorldGen {
             return Some(rocks.blocks.stone);
         }
         Some(self.inside_block([x, z], covered, row, rocks))
+    }
+
+    /// One of the level-0 side faces at the rows `y..y + v` of the cells beside
+    /// the cell at `(x, z)` that stand lower than those rows, by `hash`; `None`
+    /// where they show none.
+    fn face_beside(
+        &self,
+        [x, y, z]: [i32; 3],
+        ground: &NodeGround,
+        rocks: &Rocks,
+        v: i32,
+        hash: u64,
+    ) -> Option<BlockId> {
+        let w = ground.step;
+        let row = y + v - 1;
+        let lower = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+            .map(|(dx, dz)| [x + dx * w, z + dz * w])
+            .map(|[x, z]| (ground.cell_top(x, z, w) < row).then_some([x, z]));
+        let faces = |c: &Covered, row: i32| -> u64 {
+            if row > c.top {
+                return 0;
+            }
+            c.beside.iter().filter(|&&n| n < row).count() as u64
+        };
+        let mut shown = 0;
+        for [x, z] in lower.into_iter().flatten() {
+            ground.with_cell(x, z, &mut |columns| {
+                for c in columns {
+                    shown += (y..y + v).map(|row| faces(c, row)).sum::<u64>();
+                }
+            });
+        }
+        if shown == 0 {
+            return None;
+        }
+        let mut pick = hash % shown;
+        let mut found = None;
+        for [x, z] in lower.into_iter().flatten() {
+            ground.with_cell(x, z, &mut |columns| {
+                for c in columns {
+                    for row in y..y + v {
+                        let n = faces(c, row);
+                        if found.is_none() && pick < n {
+                            found = Some(self.material_in_cell([x, z], c, row, rocks));
+                        }
+                        if found.is_none() {
+                            pick -= n;
+                        }
+                    }
+                }
+            });
+        }
+        found
     }
 
     /// What the inside of the coarse cell at `(x, z)` over the columns `covered` is
@@ -3696,6 +3799,20 @@ impl WorldGen {
     /// other aggregate of the ground are this, never a second rule that
     /// happens to agree (`ARCHITECTURE.md` Rule 5).
     pub fn ground_faces(&self, x0: i32, z0: i32, w: i32, n: i32) -> GroundFaces {
+        self.ground_faces_over(&|x, z| self.column(x, z), x0, z0, w, n)
+    }
+
+    /// [`ground_faces`](Self::ground_faces) over the columns `source` gives
+    /// instead of the world's own, so that a test can hand in ground made by
+    /// hand.
+    pub(crate) fn ground_faces_over(
+        &self,
+        source: &dyn Fn(i32, i32) -> Column,
+        x0: i32,
+        z0: i32,
+        w: i32,
+        n: i32,
+    ) -> GroundFaces {
         // Heights are asked for more than once per column (a column is its
         // neighbours' neighbour); when every column is counted they are all
         // in the square and one ring around it, so they are worked out once.
@@ -3703,7 +3820,7 @@ impl WorldGen {
         let side = (w + 2) as usize;
         let grid: Vec<Column> = if exact {
             (0..side * side)
-                .map(|k| self.column(x0 - 1 + (k % side) as i32, z0 - 1 + (k / side) as i32))
+                .map(|k| source(x0 - 1 + (k % side) as i32, z0 - 1 + (k / side) as i32))
                 .collect()
         } else {
             Vec::new()
@@ -3712,7 +3829,7 @@ impl WorldGen {
             if exact {
                 grid[(z - z0 + 1) as usize * side + (x - x0 + 1) as usize]
             } else {
-                self.column(x, z)
+                source(x, z)
             }
         };
 
@@ -4564,7 +4681,7 @@ pub(crate) mod tests {
         );
     }
 
-    fn test_blocks() -> TerrainBlocks {
+    pub(crate) fn test_blocks() -> TerrainBlocks {
         TerrainBlocks {
             oak: None,
             ores: OreSet::EMPTY,

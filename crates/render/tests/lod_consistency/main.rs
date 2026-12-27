@@ -2368,6 +2368,16 @@ fn a_coarse_level_shows_level_0s_colours() {
             }
         }
     }
+    for level in VOXEL_LEVELS {
+        let worst: Vec<String> = (0..5)
+            .map(|d| {
+                let of = coarse_footprints().iter().filter(|o| o.level == level);
+                let worst = of.filter_map(|o| o.delta[d].delta()).fold(0f64, f64::max);
+                format!("{} {worst:.2}", direction_name(d))
+            })
+            .collect();
+        println!("T3 level {level} worst: {}", worst.join(", "));
+    }
     assert!(
         failures.is_empty(),
         "coarse levels off level 0's colours:\n  {}",
