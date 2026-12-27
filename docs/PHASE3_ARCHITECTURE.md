@@ -1865,6 +1865,33 @@ uses, riding the ground it stands on.** (`cubara_render::trees`,
   it out (two pixels of the goldens moved by one level). The instance packs
   its node's slot, the morph's level and its lift into one word laid out as
   a vertex's word 2, so it stays 16 bytes.
+- **Handed over as the half that faces the eye** (#365). Culling by direction,
+  as the voxels' nodes have it, would take a draw per direction and per quarter
+  turn, a few trees each. So a model lies on the GPU as *slots* of two faces that
+  no eye sees both (`face_slots`): one looks along an axis' positive way, the
+  other the opposite way, and it does not lie past the first. The vertex stage
+  takes the one on the eye's side, found in the tree's own frame with its turn
+  taken back (`trees.wgsl`'s `facing`). As many draws as before, nothing for the
+  CPU to sort, half the triangles and half the corners; what is left out was
+  culled before, so no pixel changes. Within each way the faces keep the model's
+  order: where two boxes of a crown share a plane, the first drawn shows.
+- **Its haze at its corners** (#365). A model's fragment stage worked out the
+  edge fog, the height haze and the sky's colour at every pixel, out of the
+  frame's uniform -- right for a few hundred lone oaks, but a wood covers much of
+  the screen, and on the M3 a fragment stage that reads the frame costs in one
+  step what nothing else in it does (`BENCHMARKS.md` ⁶⁰; the voxels and the far
+  terrain shade at their corners for it). Now a corner hands on what is left of
+  its texture's colour (light, AO and what the haze lets through, in one) and the
+  haze's own light, and a pixel is one sample, a product and a sum. How far that
+  is from the haze at every pixel, for the woods of all lands and the lone oak,
+  all round the eye, at five hours (a test holds it,
+  `near_trees_haze_stays_within_its_bound_at_every_hour_and_distance`): no pixel
+  more than 2 of 255 off from 20 to 1,000 blocks, noon to midnight. One exception:
+  in the edge fog, which stands that near only while no far land is drawn yet, the
+  haze is all of a tree's colour, and a face that crosses the horizon at sunset,
+  where the sky's colour bends, shows it: 1.5 of a thousand pixels of trees more
+  than 3 off at 19:30, the worst 5. That fog has a bound of its own: 2 of a
+  thousand more than 3 off, none more than 6.
 
 **After** (this rule; the same 48 trees):
 
@@ -3736,6 +3763,9 @@ sees it further from the trees than the summed faces at 2.2 km.
 | a frame draws the trees in view, in reach and not in the voxels' box | `a_frame_draws_the_trees_in_view_and_in_reach` |
 | the trees handed to the GPU hold every tree a frame from an eye within the margin shows, over random eyes and views at 1080 and 1664 rows | `the_trees_in_reach_hold_every_tree_a_frame_within_the_margin_shows` |
 | they are worked out again only when they can change: never for a standing eye or a patch beyond reach | `the_trees_in_reach_are_worked_out_again_only_when_they_can_change`, `the_far_trees_are_worked_out_again_only_when_they_can_change` |
+| a frame hands over every tree it shows, and few it does not | `a_frame_hands_over_every_tree_it_shows_and_few_it_does_not` |
+| each form of tree has its own stand-in on the GPU, and is drawn as itself | `every_form_of_tree_has_its_own_stand_in_on_the_gpu`, `every_form_of_tree_is_drawn_as_itself` |
+| by view or all round, with shared corners or without: the same picture | `a_frame_is_the_same_however_its_far_trees_are_drawn`, `shared_corners_make_the_same_faces` |
 | the window's frame hands the trees in reach to the GPU, at the frame's own height | `a_frame_hands_the_far_trees_in_reach_to_the_gpu` |
 | none is drawn while none of the far terrain is: the frame is the one with no far trees | `the_far_trees_are_not_drawn_while_the_far_terrain_is_not` |
 | a tree is whole to 1.3 to 1.9 km at 1080 rows and gone at 1.6 to 2.2 km (`FULL_PX`, `GONE_PX`) | `a_tree_fades_between_full_and_gone_by_its_size_on_screen` |
@@ -3779,6 +3809,19 @@ fell to Low. Three changes since:
   worked out nor drawn. Before, an eye shut in underground still handed the
   GPU every tree in reach each frame -- 2,000 to 7,000 at the gate's eyes
   (the table below), 70,000 to 225,000 vertex shader runs -- all hidden.
+
+**Since #365 a frame hands over the trees in its view, 20 vertex runs each.**
+The lands' woods hold three to four times as many far trees as the open land
+the counts below were made on, and at every eye most of those in reach stood
+beside or behind it. They are worked out and uploaded as above, no oftener,
+but lie in the buffer square by square (`TILE_BLOCKS`), the squares in the
+order they lie round the eye; each frame asks the view about those squares --
+some 700 at most, however many trees stand on them -- and draws the ones in it,
+neighbours in one run (`TreesInReach::in_view`, `RUN_GAP`). And a tree's faces
+share their boxes' corners, the light and haze of a face those of its middle
+(`vs_corner`): the same 16 triangles from 20 vertex runs for 32. The
+counts are in `docs/BIOMES.md` 11. `Drawn` still draws the old way, for the
+bench to weigh the two (`CUBARA_TRY`), until the lead has measured them.
 
 **Where the fade ends: the owner's choice after the second quiet bench
 (2026-11-30).** The lead benched the cost cut quietly (M3 on AC, Medium,

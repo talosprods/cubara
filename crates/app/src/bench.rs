@@ -37,6 +37,7 @@ use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_within};
 
 use crate::biomes::Biomes;
 use crate::streaming::to_meshed_node;
+use crate::tries::{LeftOut, Tries};
 
 /// The resolution every row in `BENCHMARKS.md` was measured at.
 pub const DEFAULT_SIZE: (u32, u32) = (1920, 1080);
@@ -302,6 +303,7 @@ pub fn run(
     overlay: bool,
     gpu_timing_mode: GpuTimingMode,
     fog: bool,
+    tries: &Tries,
 ) -> Outcome {
     let instance = cubara_render::new_instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -642,6 +644,10 @@ pub fn run(
 
     let aspect = width as f32 / height as f32;
     let mut virtual_t = 0.0f32;
+    // The parts of the frame a way that is tried leaves out: none, for the game.
+    let left_out = std::cell::Cell::new(LeftOut::default());
+    // How many triangles of the near trees' models the last frame handed over.
+    let tree_triangles = std::cell::Cell::new(0);
 
     // Records one frame (camera upload + frustum cull + indirect-list upload +
     // render-pass encode + submit) and returns the CPU time spent plus how many
@@ -743,7 +749,7 @@ pub fn run(
             f.prepare(&queue, &frustum, eye);
         }
         if let Some(t) = far_trees.as_mut() {
-            t.prepare(&device, &queue, eye, anchor, height);
+            t.prepare(&device, &queue, (&frustum, eye), anchor, height);
         }
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("bench-encoder"),
@@ -766,21 +772,21 @@ pub fn run(
         // (through the one shared `encode_scene`, ARCHITECTURE.md Rule 5),
         // with bench-specific content rather than the live HUD's, since the
         // bench has no smoothed frame time or player position to show.
-        scene.encode_scene(
+        let encoded = scene.encode_scene(
             &device,
             &queue,
             &mut encoder,
             &color_view,
             SceneFrame {
                 arena,
-                draw_count,
+                draw_count: if left_out.get().near { 0 } else { draw_count },
                 anchor,
                 selected_block: None,
                 cracking: None,
                 players: &[],
-                far: far.as_ref(),
-                far_trees: far_trees.as_ref(),
-                trees: Some(TreeDraw {
+                far: far.as_ref().filter(|_| !left_out.get().far),
+                far_trees: far_trees.as_ref().filter(|_| !left_out.get().far_trees),
+                trees: (!left_out.get().near_trees).then_some(TreeDraw {
                     oak: trees.oak_instances(),
                     silhouette: trees.silhouette_instances(),
                     standin: trees.standin_draw(),
@@ -799,6 +805,7 @@ pub fn run(
                 gpu_timestamps: gpu_slot.map(|slot| gpu_timer.unwrap().timestamps(slot)),
             },
         );
+        tree_triangles.set(encoded.tree_triangles);
         if let (Some(timer), Some(slot)) = (gpu_timer, gpu_slot) {
             timer.resolve(&mut encoder, slot);
         }
@@ -812,6 +819,65 @@ pub fn run(
             arena.visible_nodes() as usize,
         )
     };
+
+    // `CUBARA_TRY`: the ways asked for, by turns, on this scene and the path of any other run.
+    if !tries.each.is_empty() {
+        let mut rates = vec![Vec::new(); tries.each.len()];
+        let warming = Instant::now();
+        for turn in 0..tries.turns {
+            for (way, rates) in tries.each.iter().zip(&mut rates) {
+                left_out.set(way.left_out);
+                if let Some(trees) = far_trees.as_mut() {
+                    trees.draw_as(way.far_trees);
+                }
+                scene.draw_trees_as(&device, way.near_trees, || {
+                    cubara_render::load_whole_tree_models(&device, &queue, &mesh_assets)
+                });
+                let mut frame = |k: u32| {
+                    submit_frame(
+                        &mut arena,
+                        &mut trees,
+                        &mut far_terrain,
+                        &mut far_trees,
+                        &mut scene,
+                        k as f32 * VIRTUAL_DT,
+                        None,
+                        0,
+                    );
+                    let _ = device.poll(wgpu::PollType::Poll);
+                };
+                // (Under way the machine is warm: every way starts with the same frames.)
+                while !warmed_up(WARMUP_FRAMES, warming.elapsed()) {
+                    (0..WARMUP_FRAMES).for_each(&mut frame);
+                }
+                (0..WARMUP_FRAMES).for_each(&mut frame);
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                let started = Instant::now();
+                (WARMUP_FRAMES..WARMUP_FRAMES + MEASURE_FRAMES).for_each(&mut frame);
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                rates.push(f64::from(MEASURE_FRAMES) / started.elapsed().as_secs_f64());
+                if let Some(trees) = far_trees.as_ref().filter(|_| turn == 0) {
+                    let (draws, runs) = trees.handed_cost();
+                    log::info!(
+                        "{}: {} of {} far trees in reach in its last frame, {draws} draws, {runs} vertex runs; \
+                         {} triangles of near trees",
+                        way.name,
+                        trees.handed(),
+                        trees.in_reach(),
+                        tree_triangles.get()
+                    );
+                }
+            }
+        }
+        for line in tries.lines(&rates) {
+            log::info!("WAY {line}");
+        }
+        let mut last = rates.pop().expect("a way");
+        last.sort_by(f64::total_cmp);
+        return Outcome::Measured {
+            fps: last[last.len() / 2],
+        };
+    }
 
     log::info!(
         "warming up (at least {WARMUP_FRAMES} frames and {:.1} s), then measuring {MEASURE_FRAMES}...",
@@ -892,9 +958,10 @@ pub fn run(
     let mut far_patches_sum = 0u64;
     let mut far_triangles_sum = 0u64;
     let mut far_vertices_sum = 0u64;
-    let (mut far_trees_sum, mut far_tree_runs_sum) = (0u64, 0u64);
+    let (mut far_trees_sum, mut far_tree_draws_sum, mut far_tree_runs_sum) = (0u64, 0u64, 0u64);
     let mut tree_work = cubara_render::TreeWork::default();
     let mut tree_rebuild_frames = 0u32;
+    let mut tree_triangles_sum = 0u64;
     let wall_start = Instant::now();
     for _ in 0..MEASURE_FRAMES {
         cubara_render::Profiler::new_frame();
@@ -915,14 +982,17 @@ pub fn run(
         let work = trees.last_work();
         tree_work += work;
         tree_rebuild_frames += u32::from(work.rebuilt > 0);
+        tree_triangles_sum += u64::from(tree_triangles.get());
         if let Some(f) = far_terrain.as_ref() {
             far_patches_sum += f.drawn() as u64;
             far_triangles_sum += f.drawn_triangles();
             far_vertices_sum += f.drawn_cost().1;
         }
         if let Some(t) = far_trees.as_ref() {
+            let (draws, runs) = t.handed_cost();
             far_trees_sum += t.handed() as u64;
-            far_tree_runs_sum += t.handed_cost().1;
+            far_tree_draws_sum += u64::from(draws);
+            far_tree_runs_sum += runs;
         }
         let _ = device.poll(wgpu::PollType::Poll);
         // One slot per frame, round-robin, not all `GPU_TIMER_DEPTH` of them:
@@ -976,17 +1046,21 @@ pub fn run(
             far_vertices_sum as f64 / MEASURE_FRAMES as f64,
             view.far_quad_scale
         );
-        // Every tree in reach is handed over, whichever way the camera
-        // looks; the shader drops those off screen or faded out in its
-        // first lines (`cubara_render::far_trees::FarTrees`). How many a
-        // frame shows is `far_trees_census`'s `far_trees_drawn`.
+        // Those on the squares in view (`cubara_render::far_trees::FarTrees`).
+        // How many a frame shows is `far_trees_census`'s `far_trees_drawn`.
         log::info!(
-            "far trees handed to the GPU: avg {:.0} trees in reach, {:.0} vertex shader runs (1 draw)",
+            "far trees handed to the GPU: avg {:.0} trees of {} in reach, {:.0} vertex shader runs, {:.1} draws",
             far_trees_sum as f64 / MEASURE_FRAMES as f64,
+            far_trees.as_ref().map_or(0, |t| t.in_reach()),
             far_tree_runs_sum as f64 / MEASURE_FRAMES as f64,
+            far_tree_draws_sum as f64 / MEASURE_FRAMES as f64,
         );
     }
 
+    log::info!(
+        "near trees handed to the GPU: avg {:.0} triangles (of each model the faces toward the eye)",
+        tree_triangles_sum as f64 / MEASURE_FRAMES as f64
+    );
     log::info!(
         "{}",
         tree_work_line(tree_work, tree_rebuild_frames, MEASURE_FRAMES)
@@ -1047,6 +1121,7 @@ pub fn try_qualities(
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
     held: Option<crate::far_streaming::FarQuality>,
+    ways: &Tries,
 ) -> Vec<(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)> {
     let mut tries = Vec::new();
     for quality in crate::far_streaming::FarQuality::BEST_FIRST {
@@ -1081,7 +1156,7 @@ pub fn try_qualities(
                 };
                 (
                     *gate_eye,
-                    run(view_radius, size, view, overlay, gpu_timing, fog),
+                    run(view_radius, size, view, overlay, gpu_timing, fog, ways),
                 )
             })
             .collect();
@@ -1158,6 +1233,37 @@ pub fn gate_line(
         .map(|(q, r)| format!("{}: {}", q.name(), verdict_at(r, target_fps).1))
         .collect();
     (false, format!("GATE: NOT MET | {}", tried.join(" ; ")))
+}
+
+/// **The gate's eyes that `--eyes` names**, with commas between them: all of them without it.
+/// A few of them are a measurement and never the gate ([`some_eyes_line`]).
+pub fn eyes_named(eyes: &[GateEye], names: Option<&str>) -> Result<Vec<GateEye>, String> {
+    let Some(names) = names else {
+        return Ok(eyes.to_vec());
+    };
+    let of = |name: &str| {
+        let eye = eyes.iter().find(|eye| eye.name == name.trim());
+        eye.copied()
+            .ok_or_else(|| format!("--eyes: no eye is called {name:?}"))
+    };
+    names.split(',').map(of).collect()
+}
+
+/// What [`gate_line`] would say, for a run that is not the whole gate: some of its eyes, or
+/// ways that are tried, whose rates stand in lines of their own. Never that the gate is met.
+pub fn some_eyes_line(
+    tries: &[(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)],
+    ways: &Tries,
+) -> String {
+    if !ways.each.is_empty() {
+        return "NOT THE GATE: read the lines that begin with WAY".to_string();
+    }
+    let each = tries.iter().map(|(quality, results)| {
+        let (_, parts) = verdict_at(results, 1000.0);
+        format!("{}: {parts}", quality.name())
+    });
+    let each: Vec<String> = each.collect();
+    format!("NOT THE GATE, A PART OF IT: {}", each.join(" ; "))
 }
 
 /// The GPU a benchmark here would run on, by name -- what a tuned setting is
@@ -1615,6 +1721,29 @@ mod tests {
         );
         assert!(line.contains("Low: ground 900 FPS"), "{line}");
         assert_eq!(best_quality(&t, 1000.0), None);
+    }
+
+    /// Some of the gate's eyes, or a way that is tried, never read as the gate met.
+    #[test]
+    fn a_part_of_the_gate_is_not_the_gate() {
+        let eyes = eyes_named(&GATE_EYES, Some("flight,ground")).expect("two eyes");
+        assert_eq!([eyes[0].name, eyes[1].name], ["flight", "ground"]);
+        assert_eq!(eyes_named(&GATE_EYES, None).map(|eyes| eyes.len()), Ok(3));
+        assert!(eyes_named(&GATE_EYES, Some("ground,moon")).is_err());
+        let fast = eyes
+            .into_iter()
+            .map(|eye| (eye, Outcome::Measured { fps: 5000.0 }));
+        let fast = [(FarQuality::Low, fast.collect())];
+        let line = some_eyes_line(&fast, &Tries::default());
+        assert!(line.contains("flight 5000 FPS"), "{line}");
+        assert!(!line.contains("GATE: MET"), "{line}");
+        // (With ways tried the rate of the last one is nobody's result.)
+        let ways = Tries::of(Some("game/no-near"), 1).expect("ways");
+        let line = some_eyes_line(&fast, &ways);
+        assert!(
+            !line.contains("FPS") && !line.contains("GATE: MET"),
+            "{line}"
+        );
     }
 
     /// `Off` cannot pass the gate: without the far terrain the flight eye

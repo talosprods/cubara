@@ -160,11 +160,10 @@ fn far_trees_census() {
 /// **What the game draws of the far trees** at the gate's eyes, along the
 /// bench's path, with its stand-ins and face slots and the trees the game's
 /// patches carry (`far::build_with` and `far_trees::with_trees`, as `--bench`
-/// builds them): the trees handed to the GPU -- every one in reach
-/// (`FarTreeSet::in_reach`), worked out once at a standing eye -- and the
-/// vertex shader runs they cost; and per frame the trees shown
-/// (`FarTreeSet::visible`, the definition the drawing is held to) with
-/// their triangles and vertices.
+/// builds them): the trees in reach (`FarTreeSet::in_reach`), worked out once
+/// at a standing eye; and per frame those handed to the GPU
+/// (`TreesInReach::in_view`) and those shown (`FarTreeSet::visible`, the
+/// definition the drawing is held to) with their triangles.
 ///
 /// ```bash
 /// cargo test -p cubara --bin cubara far_trees_drawn -- --ignored --nocapture
@@ -172,7 +171,7 @@ fn far_trees_census() {
 #[test]
 #[ignore]
 fn far_trees_drawn() {
-    use cubara_render::far_trees::{px_per_block, stand_ins, Fade, FarTreeInstance, FarTreeSet};
+    use cubara_render::far_trees::{px_per_block, stand_ins, Fade, FarTreeSet, TreesInReach};
     let gen = WorldGen::new(World::new().seed());
     let blocks = blocks();
     let registry = cubara_render::load_registry();
@@ -212,14 +211,15 @@ fn far_trees_drawn() {
                 }
                 set.set_hole(Some((min.map(|c| c * 16), max.map(|c| c * 16))));
                 let eye_v = Vec3::from(eye.eye);
-                let mut out: Vec<FarTreeInstance> = Vec::new();
+                let mut in_reach = TreesInReach::default();
                 set.in_reach(
                     (eye_v, [0; 3]),
                     (px, Fade::GAME),
                     cubara_render::far_trees::REACH_MARGIN,
-                    &mut out,
+                    &mut in_reach,
                 );
-                let handed = out.len();
+                let (mut out, mut runs) = (Vec::new(), Vec::new());
+                let (mut handed, mut draws) = (0f64, 0f64);
                 let (mut trees, mut most) = (0f64, 0usize);
                 for s in 0..YAWS {
                     let frame = 200.0 + (s as f32 + 0.5) * 2000.0 / YAWS as f32;
@@ -230,19 +230,21 @@ fn far_trees_drawn() {
                     set.visible(&frustum, (eye_v, [0; 3]), (px, Fade::GAME), &mut out);
                     trees += out.len() as f64;
                     most = most.max(out.len());
+                    in_reach.in_view(&frustum, &mut runs);
+                    draws += runs.len() as f64;
+                    handed += runs.iter().map(|run| run.len()).sum::<usize>() as f64;
                 }
-                let per = trees / YAWS as f64;
+                let [per, handed, draws] = [trees, handed, draws].map(|n| n / YAWS as f64);
                 println!(
-                    "{width}x{height} {} {}: {} far trees held (patches to level {:?}); {handed} \
-                 handed to the GPU ({:.0} vertex shader runs, 1 draw); a frame shows {per:.0} \
-                 (most {most}): {:.0} triangles, {:.0} vertices",
+                    "{width}x{height} {} {}: {} far trees held (patches to level {:?}), {} in \
+                 reach; a frame hands {handed:.0} to the GPU in {draws:.1} draws and shows \
+                 {per:.0} (most {most}): {:.0} triangles",
                     eye.name,
                     quality.name(),
                     set.len(),
                     with.map(|w| w.up_to_level),
-                    handed as f64 * slots * 4.0,
+                    in_reach.trees.len(),
                     per * slots * 2.0,
-                    per * slots * 4.0,
                 );
             }
         }

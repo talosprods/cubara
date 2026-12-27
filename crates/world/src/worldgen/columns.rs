@@ -24,6 +24,8 @@ use std::sync::OnceLock;
 pub(super) struct Columns {
     min: [i32; 2],
     side: [usize; 2],
+    /// Of every how many blocks along both axes a column is kept, as a power of two.
+    apart: u32,
     /// [`Column::packed`], row by row (`z` outer); 0 for one not asked yet.
     words: Vec<AtomicU64>,
     /// The first chunk column the area touches, how many stand along `x`, and per chunk
@@ -47,12 +49,31 @@ impl Columns {
         Self {
             min,
             side,
+            apart: 0,
             words: (0..side[0] * side[1]).map(|_| AtomicU64::new(0)).collect(),
             first_chunk,
             chunks: chunks[0],
             trees: (0..chunks[0] * chunks[1])
                 .map(|_| OnceLock::new())
                 .collect(),
+        }
+    }
+
+    /// Nothing yet, for the columns the wide quads of a far patch are judged on: of `[min,
+    /// max]` one in every `step` blocks both ways, the first `lead` past a multiple of it
+    /// (`WorldGen::sampling`). It keeps no trees.
+    pub(super) fn of_quads(min: [i32; 2], max: [i32; 2], [step, lead]: [i32; 2]) -> Self {
+        debug_assert!(step.count_ones() == 1, "{step} blocks apart");
+        let first = min.map(|v| v.div_euclid(step) * step + lead);
+        let side = [0, 1].map(|k| ((max[k] - first[k]).max(0) / step + 1) as usize);
+        Self {
+            min: first,
+            side,
+            apart: step.trailing_zeros(),
+            words: (0..side[0] * side[1]).map(|_| AtomicU64::new(0)).collect(),
+            first_chunk: [0; 2],
+            chunks: 0,
+            trees: Vec::new(),
         }
     }
 
@@ -76,6 +97,8 @@ impl Columns {
     #[inline]
     pub(super) fn get(&self, x: i32, z: i32, work_out: impl FnOnce() -> Column) -> Column {
         let (i, j) = (x.wrapping_sub(self.min[0]), z.wrapping_sub(self.min[1]));
+        // One that lies between those kept has a bit in the part that goes, and is at the end.
+        let (i, j) = (i.rotate_right(self.apart), j.rotate_right(self.apart));
         // A negative one is past the end as well, unsigned.
         let (i, j) = (i as u32 as usize, j as u32 as usize);
         if i >= self.side[0] || j >= self.side[1] {
@@ -210,6 +233,43 @@ mod tests {
             assert_eq!(inner.columns_worked_out(), remembering.columns_worked_out());
             let other = remembering.tiled([1000, 1000], [1020, 1020]).remembering();
             assert_eq!(other.columns_worked_out(), Some(0), "{name}");
+        }
+    }
+
+    /// Of the columns the wide quads of a far patch are judged on each is worked out once
+    /// and then read; the ones between them, and those past the area, are worked out every
+    /// time and never taken for one of them.
+    #[test]
+    fn a_far_patch_keeps_the_columns_of_its_quads_only() {
+        let (min, max) = ([-70, 30], [61, 95]);
+        // Another height for each of the 106 rows asked, all within a column's 16 bits.
+        let of = |x: i32, z: i32| Column::whole(106 * x + z);
+        for [step, lead] in [[8, 3], [16, 7], [2, 0]] {
+            let columns = Columns::of_quads(min, max, [step, lead]);
+            let calls = std::cell::Cell::new(0);
+            let ask = |x: i32, z: i32| {
+                columns.get(x, z, || {
+                    calls.set(calls.get() + 1);
+                    of(x, z)
+                })
+            };
+            for round in 0..2 {
+                for z in min[1] - 20..=max[1] + 20 {
+                    for x in min[0] - 20..=max[0] + 20 {
+                        let before = calls.get();
+                        assert_eq!(ask(x, z), of(x, z), "({x}, {z})");
+                        let of_a_quad = [x, z].iter().all(|v| v.rem_euclid(step) == lead);
+                        let within =
+                            (min[0]..=max[0]).contains(&x) && (min[1]..=max[1]).contains(&z);
+                        if round == 1 && of_a_quad && within {
+                            assert_eq!(calls.get(), before, "({x}, {z}) twice, {step} apart");
+                        }
+                        if !of_a_quad {
+                            assert_eq!(calls.get(), before + 1, "({x}, {z}), {step} apart");
+                        }
+                    }
+                }
+            }
         }
     }
 }

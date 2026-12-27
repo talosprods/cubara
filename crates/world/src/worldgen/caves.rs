@@ -84,6 +84,7 @@ impl WorldGen {
     #[cfg(feature = "test-land")]
     pub fn with_cracks(mut self) -> Self {
         self.cracks = Some(CrackCaves::over(&self.maps));
+        self.grown = Default::default();
         self
     }
 

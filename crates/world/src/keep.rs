@@ -70,6 +70,14 @@ impl<K: Ord + Copy, V> Keep<K, V> {
         (v, made)
     }
 
+    /// The value of `key` if it is made, which is forgotten with this.
+    pub(crate) fn take(&self, key: K) -> Option<Arc<V>> {
+        let mut inner = self.inner.lock().expect("keep");
+        let made = inner.map.get(&key)?.1.get().cloned()?;
+        inner.map.remove(&key);
+        Some(made)
+    }
+
     /// The value of `key` if it is made: never makes one and never waits.
     pub(crate) fn peek(&self, key: K) -> Option<Arc<V>> {
         let inner = self.inner.lock().expect("keep");

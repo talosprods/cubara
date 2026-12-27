@@ -199,6 +199,28 @@ const LAST_TREES: i32 = 120 * FINE;
 /// How many of a land's trees are left at that line, in 1,000. PROVISIONAL.
 const AT_THE_LINE: i32 = 150;
 
+/// What part of the `whole` it is, in 1,000.
+fn in_1000(of: i32, whole: i32) -> i32 {
+    (i64::from(of) * 1000 / i64::from(whole)) as i32
+}
+
+/// How many of a land's trees are left, in 1,000, where the warmest time of the year is
+/// `warm` over the line where trees end.
+fn left_below_the_line(warm: i32) -> i32 {
+    AT_THE_LINE + in_1000(warm.min(BELT), BELT) * (1000 - AT_THE_LINE) / 1000
+}
+
+/// ...and of the land above the trees where it is under that line: `warm` is below 0.
+fn left_over_the_line(warm: i32) -> i32 {
+    1000 - in_1000((-warm).min(LAST_TREES), LAST_TREES)
+}
+
+/// How far two of the [`Biomes`]' points lie apart, as [`WET_WEIGHT`] weighs it.
+fn apart(a: &(i32, i32, BiomeId), b: &(i32, i32, BiomeId)) -> i64 {
+    let (dt, dw) = (i64::from(a.0 - b.0), i64::from(a.1 - b.1));
+    (dt * dt + WET_WEIGHT * dw * dw).isqrt().max(1)
+}
+
 /// Whose trees stand at a place ([`Biomes::among`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Among {
@@ -260,23 +282,20 @@ impl Biomes {
     pub fn among(&self, air: &Air) -> Among {
         let own = self.pick(air);
         let warm = air.t + air.swing - TREES_NEED * FINE;
-        let part = |of: i32, whole: i32| (i64::from(of) * 1000 / i64::from(whole)) as i32;
         if warm < 0 {
-            let over = part((-warm).min(LAST_TREES), LAST_TREES);
-            let thin = if own == self.above_the_trees {
-                1000 - over
-            } else {
-                1000
-            };
             return Among {
                 own,
                 across: own,
                 strays: 0,
-                thin,
+                thin: if own == self.above_the_trees {
+                    left_over_the_line(warm)
+                } else {
+                    1000
+                },
                 stunted: true,
             };
         }
-        let thin = AT_THE_LINE + part(warm.min(BELT), BELT) * (1000 - AT_THE_LINE) / 1000;
+        let thin = left_below_the_line(warm);
         let distance = |&(pt, pw, _): &(i32, i32, BiomeId)| {
             let (dt, dw) = (i64::from(air.t - pt), i64::from(air.wet - pw));
             dt * dt + WET_WEIGHT * dw * dw
@@ -285,10 +304,9 @@ impl Biomes {
         let others = self.points.iter().filter(|p| p.2 != own);
         let (mut across, mut strays) = (own, 0);
         if let (Some(near), Some(next)) = (of(own), others.min_by_key(|p| distance(p))) {
-            let (dt, dw) = (i64::from(near.0 - next.0), i64::from(near.1 - next.1));
-            let apart = (dt * dt + WET_WEIGHT * dw * dw).isqrt().max(1);
-            let margin = ((distance(next) - distance(near)) / (2 * apart)).min(i64::from(BELT));
-            (across, strays) = (next.2, 500 - part(margin as i32, BELT) / 2);
+            let margin = (distance(next) - distance(near)) / (2 * apart(near, next));
+            let margin = margin.min(i64::from(BELT)) as i32;
+            (across, strays) = (next.2, 500 - in_1000(margin, BELT) / 2);
         }
         Among {
             own,
@@ -296,6 +314,52 @@ impl Biomes {
             strays,
             thin,
             stunted: false,
+        }
+    }
+
+    /// **Whose trees may stand where the air lies field by field between `lo` and `hi`**, and
+    /// how many are left of them at most, in 1,000: every land [`among`](Self::among) can
+    /// give a tree of for such air, as its own or as the one across. It may name a land too
+    /// many, and never one too few.
+    ///
+    /// The difference between the squares of the distances to two points is a plane over the
+    /// box, so it is least at a corner. A land that some other one beats at all four by as
+    /// much as the belt is wide has no tree in the box: where the other is the place's own the
+    /// belt ends before it, and where that is a third the other is the nearer across.
+    pub fn may_stand(&self, [lo, hi]: &[Air; 2], mut each: impl FnMut(BiomeId, i32)) {
+        let need = TREES_NEED * FINE;
+        let [coldest, warmest] = [lo, hi].map(|air| air.t + air.swing - need);
+        if coldest < 0 {
+            if hi.t_sl + hi.swing >= need {
+                each(self.above_the_trees, left_over_the_line(warmest.min(-1)));
+            }
+            if lo.t_sl + lo.swing < need {
+                each(self.too_cold_for_trees, 1000);
+            }
+        }
+        if warmest < 0 {
+            return;
+        }
+        let corners = [
+            (lo.t, lo.wet),
+            (hi.t, lo.wet),
+            (lo.t, hi.wet),
+            (hi.t, hi.wet),
+        ];
+        let distance = |p: &(i32, i32, BiomeId), (t, wet): (i32, i32)| {
+            let (dt, dw) = (i64::from(t - p.0), i64::from(wet - p.1));
+            dt * dt + WET_WEIGHT * dw * dw
+        };
+        for own in &self.points {
+            let beats = |other: &&(i32, i32, BiomeId)| {
+                let belt = 2 * i64::from(BELT);
+                let by = |at| distance(own, at) - distance(other, at);
+                corners.iter().all(|&at| by(at) > 0)
+                    && corners.iter().all(|&at| by(at) >= belt * apart(own, other))
+            };
+            if !self.points.iter().any(|other| beats(&other)) {
+                each(own.2, left_below_the_line(warmest));
+            }
         }
     }
 
