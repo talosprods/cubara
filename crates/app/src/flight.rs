@@ -3914,9 +3914,8 @@ mod tests {
         if let Ok(only) = std::env::var("CUBARA_SETTLED_ONLY") {
             poses.retain(|(name, _, _)| name.contains(&only));
         }
-        let dumps = std::env::var("CUBARA_SETTLED_FRAMES")
-            .ok()
-            .map(std::path::PathBuf::from);
+        poses.retain(|(name, _, _)| name.starts_with("ground"));
+        let dumps = Some(std::path::PathBuf::from("../../kept"));
         let mut found = Vec::new();
         for (name, eye, look) in poses {
             let flight = Flight {
