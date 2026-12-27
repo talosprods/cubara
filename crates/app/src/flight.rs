@@ -3866,13 +3866,6 @@ mod tests {
         );
     }
 
-    /// No ground the generator makes stands above this height, so a ray
-    /// rising past it meets none again ([`meets_ground`]). **Chosen, not
-    /// derived**: the highest surface `WorldGen::surface_height` can make is
-    /// about 258 -- base 24, amplitude 14, uplift 30 and peak 190, its
-    /// noises in about [-1, 1] and [0, 1] -- and this is twice that.
-    const GROUND_CEILING: f32 = 512.0;
-
     /// Of the see-through `pixels` of `frame`, drawn from `eye` looking
     /// along `look`, **those through which level 0's ground is met**
     /// ([`meets_ground`]: `gen`'s terrain with its caves carved, trees
@@ -3887,12 +3880,14 @@ mod tests {
         gen: &cubara_world::WorldGen,
     ) -> (Vec<u32>, Vec<u32>) {
         let (w, h) = (frame.width, frame.height);
+        // Rising past the highest ground there can be, a ray meets none again.
+        let ceiling = cubara_world::WorldGen::surface_range().1 as f32 + 1.0;
         pixels.iter().copied().partition(|&i| {
             meets_ground(
                 eye,
                 pixel_ray(look, w, h, i % w, i / w),
                 FAR_VIEW_RADIUS as f32,
-                GROUND_CEILING,
+                ceiling,
                 |b| gen.is_solid(b[0], b[1], b[2]),
             )
             .is_some()
