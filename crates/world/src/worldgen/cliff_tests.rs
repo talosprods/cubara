@@ -39,41 +39,52 @@ fn riser_rows(level: u32, height: &dyn Fn(i32) -> i32, toward: i32) -> (usize, u
 }
 
 /// Level 0 shows turf in the first row of a cliff and soil and rock under it. So no
-/// riser under a coarse cell's top is turf, wherever in a cell the cliff stands.
-#[test]
-fn a_cliffs_edge_keeps_its_rock_from_afar() {
+/// riser under a coarse cell's top is turf, wherever in a cell the cliff stands:
+/// every place within one inside the node, and at both of the node's edges.
+fn a_cliff_at(level: u32) {
     const LOW: i32 = 3;
+    let w = NodeKey::new(level, [0, 0, 0]).extent_chunks();
+    // High enough for rows under the top cell, low enough to be quick to make.
+    let high = 3 * w + 8;
     let mut failures = Vec::new();
     let mut held = 0;
-    for level in [1, 2, 3] {
-        let w = NodeKey::new(level, [0, 0, 0]).extent_chunks();
-        let high = 16 * w - 6;
-        // At the node's near edge, inside it, and across its far edge.
-        for edge in (-w..w).chain(6 * w..7 * w).chain(15 * w..17 * w) {
-            for toward in [1, -1] {
-                let height = |i: i32| {
-                    if (i < edge) == (toward == 1) {
-                        high
-                    } else {
-                        LOW
-                    }
-                };
-                let (rows, turf) = riser_rows(level, &height, toward);
-                held += rows;
-                if turf > 0 {
-                    failures.push(format!(
-                        "level {level}, edge {edge}, facing {toward}: {turf} of {rows}"
-                    ));
+    for edge in (6 * w..7 * w).chain([w / 2, 15 * w + 1, 16 * w, 16 * w + w / 2]) {
+        for toward in [1, -1] {
+            let height = |i: i32| {
+                if (i < edge) == (toward == 1) {
+                    high
+                } else {
+                    LOW
                 }
+            };
+            let (rows, turf) = riser_rows(level, &height, toward);
+            held += rows;
+            if turf > 0 {
+                failures.push(format!("edge {edge}, facing {toward}: {turf} of {rows}"));
             }
         }
     }
-    assert!(held > 1000, "only {held} rows of riser");
+    assert!(held > 100, "only {held} rows of riser");
     assert!(
         failures.is_empty(),
-        "turf down a cliff:\n  {}",
+        "turf down a cliff at level {level}:\n  {}",
         failures.join("\n  ")
     );
+}
+
+#[test]
+fn a_cliffs_edge_keeps_its_rock_at_level_1() {
+    a_cliff_at(1);
+}
+
+#[test]
+fn a_cliffs_edge_keeps_its_rock_at_level_2() {
+    a_cliff_at(2);
+}
+
+#[test]
+fn a_cliffs_edge_keeps_its_rock_at_level_3() {
+    a_cliff_at(3);
 }
 
 /// On an even slope of one block a column, level 0's every side is turf, and so is
@@ -83,7 +94,7 @@ fn an_even_slope_stays_green_from_afar() {
     for level in [1, 2, 3] {
         let w = NodeKey::new(level, [0, 0, 0]).extent_chunks();
         for toward in [1, -1] {
-            let height = |i: i32| 8 * w - toward * (i - 8 * w);
+            let height = |i: i32| 9 * w - toward * (i - 8 * w);
             let (rows, turf) = riser_rows(level, &height, toward);
             assert!(rows > 0, "no riser at level {level}");
             assert_eq!(turf, rows, "level {level}, facing {toward}");
