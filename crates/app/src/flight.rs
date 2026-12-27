@@ -3931,7 +3931,11 @@ mod tests {
             };
             let mut settled = Streamed::new(&flight, false)?;
             settled.far.reselect();
-            settled.settle(&flight, eye);
+            // Until nothing is left to load, however slow the machine: what has not arrived
+            // yet is a hole in the frame and none in the land. (After the minute a settle
+            // has, a machine without a graphics card lacked one far patch: 4,786 pixels.)
+            settled.settle_within(&flight, eye, Duration::from_secs(900));
+            assert!(settled.settled(), "{name}: the land never finished loading");
             let gen = settled.world.worldgen().fresh();
             let frame = settled.renderer.read_frame()?;
             let land = land_of(&frame).iter().filter(|l| **l).count();
@@ -4090,7 +4094,7 @@ mod tests {
     /// canopy is a tree's outline, #433's measure. The pitched check of a
     /// hole the morph opened stays with its own test,
     /// [`the_down_flights_pit_floor_shows_nothing_through_it_settled`].
-    /// GPU-backed; about ten seconds an eye.
+    /// GPU-backed; about ten seconds an eye, three to four minutes on GitHub's Macs.
     #[test]
     #[ignore = "GPU, settles eyes from nothing: cargo test --release -p cubara settled_frames_show -- --ignored --nocapture"]
     fn settled_frames_show_nothing_through_land() {

@@ -506,8 +506,9 @@ fn the_shadow_saturates_and_the_sea_casts_none() {
 
 #[test]
 fn every_height_is_read_once() {
-    // The eight upwind samples of a lattice point are lattice points: a row of
-    // 100 points reads its own 101 columns and the 128 before them, once each.
+    // The eight upwind samples of a lattice point are lattice points: a row of 100
+    // points reads of its own 101 columns and the 128 before them those the heights
+    // lie apart, once each.
     let reads = Cell::new(0usize);
     let g = |_: i32, _: i32| {
         reads.set(reads.get() + 1);
@@ -515,8 +516,9 @@ fn every_height_is_read_once() {
     };
     let view = ClimateView::over_with(GAME, 1000, &|_, _| 0.5, &g, [0, 0], [100 * 256 - 1, 0]);
     let _ = view.at(5, 5);
-    // Two rows (z = 0 and the next lattice row), each 101 points + 128 upwind.
-    assert_eq!(reads.get(), 2 * (101 + 128));
+    let row = (101 + 128usize).div_ceil(GAME.relief as usize / 256);
+    // Two rows: z = 0 and the next.
+    assert_eq!(reads.get(), 2 * row);
 }
 
 /// **With the biomes a view reads a tenth of the heights** it would read at every point
