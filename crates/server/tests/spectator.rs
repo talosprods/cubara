@@ -102,6 +102,8 @@ impl Arena {
         p.pos = FixedVec3::from_blocks(x, SKY, 0);
         p.velocity = FixedVec3::ZERO;
         p.fall_distance = cubara_voxel::Fixed::ZERO;
+        // At what the test puts there, and not at the view the world's start was chosen for.
+        p.look_toward(cubara_voxel::Angle::ZERO, cubara_voxel::Angle::ZERO);
         self.clients.push(Client {
             link,
             id,
