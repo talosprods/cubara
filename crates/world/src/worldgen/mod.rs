@@ -3837,16 +3837,16 @@ impl WorldGen {
         self.material_of([x, y, z], surface, cover, wet, wears, &rocks)
     }
 
-    /// Deep material in a world whose rock does not lie in layers: an ore where one
-    /// replaces plain stone at the block, else the stone of the height `rock_y` ([`stone_at`](Self::stone_at)), the
-    /// block's own for every block of level 0. The ore is asked of **plain
-    /// stone**: a canyon's rock is stone in another colour, so it holds the
-    /// ores stone holds.
+    /// Deep material in a world whose rock does not lie in layers: the stone of the height
+    /// `rock_y` ([`stone_at`](Self::stone_at)), the block's own for every block of level 0,
+    /// or an ore where one replaces **plain** stone. A canyon's coloured rock holds none
+    /// for the time being (§12.21.9): an ore's picture is grey stone, and would stand as a
+    /// loose grey block in the band. The layers give each rock an ore of its own (#570).
     #[inline]
     fn stone_or_ore(&self, [x, y, z]: [i32; 3], rock_y: i32, blocks: TerrainBlocks) -> BlockId {
-        match self.ore_or(x, y, z, blocks.stone, blocks.ores) {
-            stone if stone == blocks.stone => self.stone_at(x, rock_y, z, blocks),
-            ore => ore,
+        match self.stone_at(x, rock_y, z, blocks) {
+            stone if stone == blocks.stone => self.ore_or(x, y, z, stone, blocks.ores),
+            rock => rock,
         }
     }
 

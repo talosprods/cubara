@@ -368,8 +368,8 @@ Iron ore is **not** a structure — it needs no cross-chunk reach, so it should 
 pay the structure pass's cost. It is a threshold in the existing density pass
 (block 1.5's seeded 3D noise): where stone would be generated, a second noise
 channel above its threshold, and below a `max_y` if the ore declares one, becomes
-ore instead. (Iron declared 40 until 2026-12-27. Nothing about an ore changes with
-height by the owner's rule, `ROCK_LAYERS.md` §0, and a start on high land had its
+ore instead. (Iron declared 40 until 2026-12-27. No ore keeps to a height by the
+owner's rule, `PHASE3_ARCHITECTURE.md` §12.22.5, and a start on high land had its
 first iron 526 blocks down.)
 
 That keeps `generate(seed, coord)` pure and unchanged in shape, and ore

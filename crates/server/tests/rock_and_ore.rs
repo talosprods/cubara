@@ -154,9 +154,9 @@ fn every_pick_opens_what_the_table_says() {
     }
 }
 
-/// **Iron lies at every height, as much of it on high land as under the sea**: nothing
-/// about an ore changes with height (`ROCK_LAYERS.md` §0). The first hour needs it: the
-/// default world starts more than 500 blocks up.
+/// **Iron lies at every height, as much of it on high land as under the sea**: no ore keeps
+/// to a height (`PHASE3_ARCHITECTURE.md` §12.22.5). The first hour needs it: the default
+/// world starts more than 500 blocks up.
 #[test]
 fn iron_lies_at_every_height() {
     let (s, _) = fixture();

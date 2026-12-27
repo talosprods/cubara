@@ -1,7 +1,8 @@
 // Iron: the ore REQUIREMENTS #5 names. In stone at every height, as much under a
-// summit as under the sea: nothing about an ore changes with height
-// (docs/ROCK_LAYERS.md §0). So it has no max_y, and a wall of rock shows it as
-// single spots. This goes when the rock lies in layers with an ore in each (#570).
+// summit as under the sea: no ore keeps to a height (PHASE3_ARCHITECTURE.md
+// §12.22.5). So it has no max_y, and a wall of stone shows it as single spots.
+// Not in a canyon's coloured rock, where its grey picture spoils the bands
+// (§12.21.9). All this goes when the rock lies in layers with an ore in each (#570).
 //
 // threshold and freq are integers, not floats, on purpose: the placement
 // decision must be bit-identical across platforms (PHASE1_ARCHITECTURE.md
