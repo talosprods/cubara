@@ -122,6 +122,9 @@ pub const CLEARING: i32 = 6;
 /// A tree, and water, within this: a minute's walk at 4.3 blocks a second, about.
 pub const TREE_REACH: i32 = 240;
 pub const WATER_REACH: i32 = 260;
+/// ... and the second step, two minutes' walk, where no start is found with water in the
+/// first: a start is always near water (`PROPOSAL_CLIMATE.md` §2.2).
+pub const WATER_FARTHEST: i32 = 520;
 /// How far apart the columns asked for water are.
 const WATER_STEP: i32 = 16;
 /// How far the spot may be searched round the column the map names.
@@ -441,19 +444,28 @@ fn level_round(world: &World, x: i32, z: i32, surface: i32) -> bool {
     })
 }
 
-/// The nearest column of water to `(x, z)` within [`WATER_REACH`], in rings.
+/// The nearest column of water to `(x, z)` within [`WATER_FARTHEST`], in rings; the
+/// columns past [`WATER_REACH`], rarely asked, of a wider tile of their own.
 fn water_within(gen: &WorldGen, x: i32, z: i32) -> Option<i32> {
-    let rings = WATER_REACH / WATER_STEP;
-    (0..=rings)
-        .find(|&ring| {
-            (-ring..=ring).any(|d| {
-                [[d, -ring], [d, ring], [-ring, d], [ring, d]]
-                    .iter()
-                    .any(|[i, j]| {
-                        let column = [x + i * WATER_STEP, z + j * WATER_STEP];
-                        gen.ground_at(column[0], column[1]).water.is_some()
-                    })
-            })
+    let in_ring = |gen: &WorldGen, ring: i32| {
+        (-ring..=ring).any(|d| {
+            [[d, -ring], [d, ring], [-ring, d], [ring, d]]
+                .iter()
+                .any(|[i, j]| {
+                    let column = [x + i * WATER_STEP, z + j * WATER_STEP];
+                    gen.ground_at(column[0], column[1]).water.is_some()
+                })
+        })
+    };
+    let (near, far) = (WATER_REACH / WATER_STEP, WATER_FARTHEST / WATER_STEP);
+    (0..=near)
+        .find(|&ring| in_ring(gen, ring))
+        .or_else(|| {
+            let wide = gen.tiled(
+                [x - WATER_FARTHEST, z - WATER_FARTHEST],
+                [x + WATER_FARTHEST, z + WATER_FARTHEST],
+            );
+            (near + 1..=far).find(|&ring| in_ring(&wide, ring))
         })
         .map(|ring| ring * WATER_STEP)
 }
@@ -668,7 +680,7 @@ pub fn find_spending(
                 // At the budget's end the best there is, if there is any.
                 let enough = (spent.all(&held) && held.any())
                     || (batches >= FOR_ITS_KIND && held.other.is_some())
-                    || (batches >= BATCHES && held.lacking.is_some());
+                    || (batches >= BATCHES && held.any());
                 if enough {
                     return held.best().map(|(_, start)| start);
                 }
@@ -677,24 +689,26 @@ pub fn find_spending(
     }
     places.sort_by_key(|p| std::cmp::Reverse(p.score));
     let found = best_of(world, &lands, kind, &places, terrain, spent, &mut held);
-    found.or(held.best().map(|(_, start)| start))
+    found.or(held.best().or(held.lacking).map(|(_, start)| start))
 }
 
 /// The best starts that are not all a world asks for: one that holds but is not of its
-/// kind, and one that lacks trees or water near.
+/// kind, one whose water is only within [`WATER_FARTHEST`], and one that lacks trees or
+/// water altogether, the last resort: the search walks on rather than take it.
 #[derive(Default)]
 struct Held {
     other: Option<(i32, Start)>,
+    farther: Option<(i32, Start)>,
     lacking: Option<(i32, Start)>,
 }
 
 impl Held {
     fn any(&self) -> bool {
-        self.other.is_some() || self.lacking.is_some()
+        self.other.is_some() || self.farther.is_some()
     }
 
     fn best(&self) -> Option<(i32, Start)> {
-        self.other.or(self.lacking)
+        self.other.or(self.farther)
     }
 }
 
@@ -721,10 +735,15 @@ fn best_of(
         };
         let share = lands.name_at(world, start.at).map_or(0, |(_, share)| share);
         let score = sight + kind.stands(share) * 4 + if border { 100 } else { 0 };
+        let close = near.water.is_some_and(|d| d <= WATER_REACH);
         if near.tree.is_none() || near.water.is_none() {
             let score = score + if near.tree.is_some() { 1000 } else { 0 };
             if held.lacking.is_none_or(|(b, _)| score > b) {
                 held.lacking = Some((score, start));
+            }
+        } else if !close {
+            if held.farther.is_none_or(|(b, _)| score > b) {
+                held.farther = Some((score, start));
             }
         } else if kind.held_by(share, border) {
             if best.is_none_or(|(b, _)| score > b) {

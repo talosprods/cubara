@@ -40,6 +40,9 @@ fn column(s: &Server) -> [i32; 3] {
     s.sim.get(who).expect("the player").pos.floor_block()
 }
 
+/// Water at the second step only: allowed, and counted.
+const FARTHER: &str = "water within two minutes only";
+
 /// What is wrong with the start of `seed`, or nothing.
 fn faults(seed: u64) -> Vec<&'static str> {
     let (s, lands) = server(seed);
@@ -85,8 +88,14 @@ fn faults(seed: u64) -> Vec<&'static str> {
     let step_ahead =
         (1..=20).any(|d| world.column(x + dx * d / 256, z + dz * d / 256).surface > surface);
     let tipped = look.y > -0.04 || look.y < -0.13;
-    let water = (-32..=32)
-        .any(|j| (-32..=32).any(|i| world.column(x + i * 8, z + j * 8).water_top.is_some()));
+    // How far the nearest water is, ring after ring of columns eight apart.
+    let wet = |i: i32, j: i32| world.column(x + i * 8, z + j * 8).water_top.is_some();
+    let water = (0..=65)
+        .find(|&r| (-r..=r).any(|d| wet(d, -r) || wet(d, r) || wet(-r, d) || wet(r, d)))
+        .map(|r| r * 8);
+    if water.is_none_or(|d| d > 260) {
+        println!("seed {seed}: the nearest water is {water:?} blocks off");
+    }
     [
         // The budget ends a search only once it holds something, so the regions run
         // past it on a long walk: the worst of seeds 0 to 199 asked 256.
@@ -110,7 +119,8 @@ fn faults(seed: u64) -> Vec<&'static str> {
         (t - c.amp > 100, "no winter"),
         (!(1400..=2600).contains(&(t + c.amp)), "no pleasant summer"),
         (gen.trunk_within(x, z, 240).is_none(), "no tree near"),
-        (!water, "no water near"),
+        (water.is_none_or(|d| d > 520), "no water near"),
+        (water.is_some_and(|d| d > 260 && d <= 520), FARTHER),
     ]
     .into_iter()
     .filter_map(|(wrong, what)| wrong.then_some(what))
@@ -154,15 +164,18 @@ fn every_start_meets_the_hard_conditions() {
 #[test]
 #[ignore = "two hundred worlds"]
 fn every_start_meets_the_hard_conditions_on_200_seeds() {
-    // All of them but for water: where the budget ends before a place with water in
-    // reach is found, the start lacks it. Measured: 7 of these 200.
+    // All of them; where the budget ends before a place with water within a minute's
+    // walk, within two.
     let mut wrong = all_faults(0..200);
-    let dry = vec!["no water near"];
-    let lacking = wrong.iter().filter(|(_, what)| *what == dry).count();
-    println!("{lacking} of 200 starts lack water within a minute's walk");
-    wrong.retain(|(_, what)| *what != dry);
+    let farther = vec![FARTHER];
+    let second = wrong.iter().filter(|(_, what)| *what == farther).count();
+    println!("{second} of 200 starts have water within 520 blocks only");
+    wrong.retain(|(_, what)| *what != farther);
     assert_eq!(wrong, vec![]);
-    assert!(lacking <= 10, "{lacking} starts without water near");
+    assert!(
+        second <= 20,
+        "{second} starts without water within a minute"
+    );
 }
 
 #[test]
