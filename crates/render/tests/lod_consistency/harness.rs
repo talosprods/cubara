@@ -401,7 +401,7 @@ fn layers_of(
 impl Setup {
     /// The default world, the real block registry and textures, the default
     /// lighting. No trees and no ores: both are other systems (R2 draws
-    /// trees beyond level 0; ore never surfaces).
+    /// trees beyond level 0; beyond it ore is stone).
     pub fn new() -> Self {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
         let registry = BlockRegistry::load(&assets).expect("assets/blocks must be valid");
