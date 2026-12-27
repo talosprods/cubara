@@ -4545,14 +4545,17 @@ mod block_tests {
     fn cliffs() -> Vec<(&'static str, WorldGen, PatchKey)> {
         use crate::worldgen::places;
         let mut out = Vec::new();
-        for (_, gen) in crate::worldgen::tests::worlds().into_iter().take(1) {
-            let [x, z] = rim(&gen, places::canyon(&gen).expect("a canyon"));
-            let (fx, fz) = places::face(&gen).expect("a face of rock");
-            for level in [3, 4] {
-                for (name, x, z) in [("canyon", x, z), ("cliff", fx, fz)] {
-                    let key = PatchKey::containing(level, x.into(), z.into());
-                    out.push((name, gen.clone(), key));
-                }
+        // The canyon of the game's world, and the face of the rock world: the
+        // game's own steepest flank wears no stone under this seed.
+        let [(_, game), (_, rock)]: [_; 2] = crate::worldgen::tests::worlds()
+            .try_into()
+            .expect("two worlds");
+        let [x, z] = rim(&game, places::canyon(&game).expect("a canyon"));
+        let (fx, fz) = places::face(&rock).expect("a face of rock");
+        for level in [3, 4] {
+            for (name, gen, x, z) in [("canyon", &game, x, z), ("cliff", &rock, fx, fz)] {
+                let key = PatchKey::containing(level, x.into(), z.into());
+                out.push((name, gen.clone(), key));
             }
         }
         out
@@ -4561,8 +4564,9 @@ mod block_tests {
     /// **A tall wall at a canyon's rim and at a cliff shows the stone level 0
     /// does**: of the walls taller than their quad is wide, the share of
     /// stone is within 0.1 (chosen, not derived) of that of level 0's risers
-    /// facing their way between the middles of their two quads. By the higher
-    /// quad alone it was far off: turf hung over the rock.
+    /// facing their way between the middles of their two quads. So are the
+    /// **lips** among them, those whose higher quad alone shows under a
+    /// quarter stone: by it alone they were far off, turf hung over the rock.
     #[test]
     fn a_cliffs_far_wall_wears_its_rock() {
         for name in ["canyon", "cliff"] {
@@ -4584,7 +4588,9 @@ mod block_tests {
                 (drawn - level0).abs() <= 0.1,
                 "{name}: {drawn} for {level0}"
             );
-            assert!((alone - level0).abs() > 0.1, "{name}: {alone} for {level0}");
+            assert!(lips > 10, "{name}: only {lips} lips");
+            assert!((lip - lip_level0).abs() <= 0.1, "{name}: lips {lip}");
+            assert!((lip_alone - lip_level0).abs() > 0.3, "{name}: {lip_alone}");
         }
     }
 
@@ -4601,8 +4607,9 @@ mod block_tests {
                  the higher quad alone, {level0:.3} level 0",
                 key.quad()
             );
+            // (A thousandth of play: a mix is rounded to 255ths.)
             assert!(
-                (drawn - level0).abs() <= (alone - level0).abs(),
+                (drawn - level0).abs() <= (alone - level0).abs() + 0.001,
                 "{name}: {drawn} and {alone} for {level0}"
             );
         }
