@@ -2174,6 +2174,7 @@ fn main() {
             std::process::exit(2);
         }
         let floors = floors.unwrap_or_default();
+        let cliff = value("--cliff").map(screenshot::cliff);
         let eye = match stand {
             Some((x, z)) => {
                 let world = screenshot::world_with(floors);
@@ -2181,7 +2182,9 @@ fn main() {
                 log::info!("--stand {x},{z}: the eye at {eye:?}");
                 Some(eye)
             }
-            None => value("--eye").and_then(bench::parse_eye),
+            None => cliff
+                .map(|c| c.0)
+                .or(value("--eye").and_then(bench::parse_eye)),
         };
         let radius = if stand.is_some() {
             streaming::render_radius_chunks()
@@ -2211,6 +2214,7 @@ fn main() {
             eye,
             look: value("--look")
                 .and_then(bench::parse_eye)
+                .or(cliff.map(|c| c.1))
                 .unwrap_or([1.0, -0.2, 0.0]),
             radius: value("--radius")
                 .and_then(|r| r.parse().ok())

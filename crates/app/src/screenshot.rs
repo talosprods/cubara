@@ -553,3 +553,86 @@ mod tests {
         }
     }
 }
+
+/// `--cliff KIND,BACK,UP`, for a look at the ore in a wall: the eye and the look.
+pub fn cliff(text: &str) -> ([f32; 3], [f32; 3]) {
+    let mut parts = text.split(',');
+    let canyon = parts.next() == Some("canyon");
+    let mut number = || -> i32 {
+        parts
+            .next()
+            .and_then(|n| n.parse().ok())
+            .expect("KIND,BACK,UP")
+    };
+    let (back, up) = (number(), number());
+    let world = cubara_server::assets::with_the_lands(world_with(Floors::Drawn));
+    let structures = crate::lands::structures(true);
+    let registry = load_registry().with_the_leaves_of(&structures);
+    let blocks = cubara_world::TerrainBlocks::from_registry(&registry)
+        .with_oak(&structures, &registry)
+        .with_ores(&crate::game::load_ore_registry(), &registry);
+    let iron = registry.id_of("cubara:iron_ore").expect("iron ore");
+    let mut rock = vec![registry.id_of("cubara:stone").expect("stone"), iron];
+    rock.extend((1..=11).filter_map(|i| registry.id_of(&format!("cubara:rock_{i}"))));
+    let gen = world.worldgen();
+    let (cx, cz) = if canyon {
+        (-24062, 25529)
+    } else {
+        (2336, 7522)
+    };
+    for ring in 0..260i32 {
+        for i in -ring..=ring {
+            for j in -ring..=ring {
+                if i.abs().max(j.abs()) != ring {
+                    continue;
+                }
+                let (x, z) = (cx + i * 32, cz + j * 32);
+                let foot = gen.surface_height(x, z);
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let top = gen.surface_height(x + dx * 8, z + dz * 8);
+                    if top - foot < 28 {
+                        continue;
+                    }
+                    let open = |s: i32| gen.surface_height(x - dx * s, z - dz * s) < foot + up - 3;
+                    if !(1..=420).step_by(9).all(|s| s > back || open(s))
+                        || !(0..60).step_by(6).all(|s| s > back || open(s))
+                    {
+                        continue;
+                    }
+                    // The face: along the wall and up, the first solid block one meets.
+                    let (mut stone, mut ore, mut other) = (0, 0, 0);
+                    for along in -12..12 {
+                        for y in foot + 3..foot + 27 {
+                            let first = (0..24).find_map(|s| {
+                                gen.block_at(
+                                    x + dx * s + dz * along,
+                                    y,
+                                    z + dz * s + dx * along,
+                                    blocks,
+                                )
+                            });
+                            match first {
+                                Some(b) if b == iron => ore += 1,
+                                Some(b) if rock.contains(&b) => stone += 1,
+                                _ => other += 1,
+                            }
+                        }
+                    }
+                    let coloured = gen.rock_colour(x + dx * 8, foot + 12, z + dz * 8).is_some();
+                    if other * 5 > stone || coloured != canyon {
+                        continue;
+                    }
+                    let eye = [
+                        (x - dx * back) as f32 + 0.5,
+                        (foot + up) as f32,
+                        (z - dz * back) as f32 + 0.5,
+                    ];
+                    let look = [dx as f32, if back < 60 { 0.12 } else { -0.05 }, dz as f32];
+                    println!("CLIFF {text}: foot {foot}, top {top}, face {stone} rock {ore} iron {other} else; --eye {},{},{} --look {},{},{}", eye[0], eye[1], eye[2], look[0], look[1], look[2]);
+                    return (eye, look);
+                }
+            }
+        }
+    }
+    panic!("no such wall");
+}
