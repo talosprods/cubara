@@ -7030,7 +7030,7 @@ mod tests {
         assert_eq!(l.diffuse_weight, 0.75);
         assert_eq!(l.shade.down, glam::Vec3::splat(0.28));
         assert_eq!(l.shade.up, glam::Vec3::splat(0.42));
-        assert_eq!(l.shade.walls, [glam::Vec3::splat(0.35); 2]);
+        assert_eq!(l.shade.walls, [glam::Vec3::splat(0.5); 2]);
         assert_eq!(l.sun_side(), glam::Vec2::ZERO, "no side differs");
         assert_eq!(l.ao_floor, 0.4);
         // The colour a frame clears to: the sky.
@@ -7062,7 +7062,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 39 * 16);
         assert_eq!(
             f.shade.map(|side| side[0]),
-            [0.42, 0.28, 0.35, 0.35],
+            [0.42, 0.28, 0.5, 0.5],
             "up, down, the walls"
         );
         assert_eq!(std::mem::offset_of!(FrameUniform, shade), 64 + 15 * 16);

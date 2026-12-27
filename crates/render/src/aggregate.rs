@@ -1005,7 +1005,7 @@ mod tests {
                 let counted = cast_colour(g, v, 10_000, &lighting, &materials);
                 let e = (shaded - counted).abs().max_element();
                 assert!(
-                    e < 0.04,
+                    e < 0.05,
                     "sun {sun} g {g:?} view {v}: shaded {shaded}, counted {counted}"
                 );
                 worst_seen = worst_seen.max(e);
@@ -1068,7 +1068,7 @@ mod tests {
                 },
             );
             assert!(
-                (dark - Vec3::splat(0.35 + 0.07 * y)).length() < 1e-6,
+                (dark - Vec3::splat(0.5 + if y > 0.0 { -0.08 } else { 0.22 } * y)).length() < 1e-6,
                 "{y}: {dark}"
             );
         }

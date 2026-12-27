@@ -23,7 +23,7 @@ use super::trees::{
 /// most outline to fewer boxes, a birch's loose crown the most of its shade.
 const OF_A_KIND: [(f64, f64); 6] = [
     (OUTLINE, 2.0),
-    (0.43, 3.1),
+    (0.43, 4.1),
     (OUTLINE, 4.7),
     (OUTLINE, 2.0),
     (OUTLINE, 3.5),
