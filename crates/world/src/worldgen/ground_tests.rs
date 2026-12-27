@@ -993,6 +993,9 @@ fn steep_quads(
 /// for its neighbours, so its rock comes from its fall, and is held against what the
 /// voxels bare under the same ground: the tops under the same quads and, far more,
 /// the walls between the middles of the quads each stands between.
+/// (Measured on these quads' walls when the far walls came to show both quads'
+/// risers: 0.899 drawn, 0.798 in level 0 between the middles; 0.406 by the
+/// quad's own risers alone, 0.505 in level 0 in the quad's own square.)
 #[test]
 fn a_steep_quad_bares_what_the_land_under_it_does() {
     let grounds = Arc::new(surfaces());
