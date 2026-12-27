@@ -6,14 +6,25 @@ use super::{Column, NodeGround, WorldGen};
 use crate::node::NodeKey;
 use cubara_voxel::BlockId;
 
-/// The rows under the cells that hold their column's top that are a side face
-/// towards `x + toward` in the node over `height`, and how many of them are turf.
-fn riser_rows(level: u32, height: &dyn Fn(i32) -> i32, toward: i32) -> (usize, usize) {
+/// The rows up to `cut`, under the cells that hold their column's top, that are a
+/// side face towards `x + toward` in the node over `height`, and how many of them
+/// are turf.
+fn riser_rows(
+    level: u32,
+    height: &dyn Fn(i32, i32) -> i32,
+    toward: i32,
+    cut: i32,
+) -> (usize, usize) {
     let blocks = super::tests::test_blocks();
     let gen = WorldGen::new(super::tests::DEFAULT_TEST_SEED);
     let node = NodeKey::new(level, [0, 0, 0]);
     let (w, v) = (node.extent_chunks(), node.cell_height_blocks());
-    let ground = NodeGround::over([0, 0], w, |i, _| Column::whole(height(i)), |_, _, _| None);
+    let ground = NodeGround::over(
+        [0, 0],
+        w,
+        |i, k| Column::whole(height(i, k)),
+        |_, _, _| None,
+    );
     let chunk = gen.generate_aniso_over([0, 0, 0], w, v, blocks, &ground);
     let (mut rows, mut turf) = (0, 0);
     for k in 1..15 {
@@ -23,7 +34,7 @@ fn riser_rows(level: u32, height: &dyn Fn(i32) -> i32, toward: i32) -> (usize, u
             for j in 0..16 * w / v {
                 let y = j * v;
                 // Not the cell that holds the top, and part of it shows.
-                if y + v > top || y + v - 1 <= beside {
+                if y + v > top || y + v - 1 <= beside || y + v - 1 > cut {
                     continue;
                 }
                 let block = chunk.get(i as usize, j as usize, k as usize);
@@ -39,8 +50,10 @@ fn riser_rows(level: u32, height: &dyn Fn(i32) -> i32, toward: i32) -> (usize, u
 }
 
 /// Level 0 shows turf in the first row of a cliff and soil and rock under it. So no
-/// riser under a coarse cell's top is turf, wherever in a cell the cliff stands:
-/// every place within one inside the node, and at both of the node's edges.
+/// riser of a meadow's lip is turf further down than half a cell's width, wherever
+/// in a cell the cliff stands: every place within one inside the node, and at both
+/// of the node's edges. The meadow has steps of a block, which is what its own
+/// columns show: turf.
 fn a_cliff_at(level: u32) {
     const LOW: i32 = 3;
     let w = NodeKey::new(level, [0, 0, 0]).extent_chunks();
@@ -50,14 +63,14 @@ fn a_cliff_at(level: u32) {
     let mut held = 0;
     for edge in (6 * w..7 * w).chain([w / 2, 15 * w + 1, 16 * w, 16 * w + w / 2]) {
         for toward in [1, -1] {
-            let height = |i: i32| {
+            let height = |i: i32, k: i32| {
                 if (i < edge) == (toward == 1) {
-                    high
+                    high - i32::from((i + k).rem_euclid(3) == 0)
                 } else {
                     LOW
                 }
             };
-            let (rows, turf) = riser_rows(level, &height, toward);
+            let (rows, turf) = riser_rows(level, &height, toward, high - 1 - w / 2);
             held += rows;
             if turf > 0 {
                 failures.push(format!("edge {edge}, facing {toward}: {turf} of {rows}"));
@@ -94,11 +107,35 @@ fn an_even_slope_stays_green_from_afar() {
     for level in [1, 2, 3] {
         let w = NodeKey::new(level, [0, 0, 0]).extent_chunks();
         for toward in [1, -1] {
-            let height = |i: i32| 9 * w - toward * (i - 8 * w);
-            let (rows, turf) = riser_rows(level, &height, toward);
+            let height = |i: i32, _| 9 * w - toward * (i - 8 * w);
+            let (rows, turf) = riser_rows(level, &height, toward, i32::MAX);
             assert!(rows > 0, "no riser at level {level}");
             assert_eq!(turf, rows, "level {level}, facing {toward}");
         }
+    }
+}
+
+/// A meadow that breaks into a slope of three blocks a column shows turf far under
+/// its lip at level 0, a row in three: from afar the lip keeps some of it too.
+#[test]
+fn a_meadow_breaking_into_a_slope_keeps_some_green() {
+    for level in [2, 3] {
+        let w = NodeKey::new(level, [0, 0, 0]).extent_chunks();
+        let high = 3 * w + 8;
+        let (mut rows, mut turf) = (0, 0);
+        for edge in 6 * w..7 * w {
+            let height = |i: i32, k: i32| {
+                let step = i32::from((i + k).rem_euclid(3) == 0);
+                (high - 3 * (i - edge).max(0) - step).max(3)
+            };
+            let (more, green) = riser_rows(level, &height, 1, high - 1 - w / 2);
+            rows += more;
+            turf += green;
+        }
+        assert!(
+            turf * 10 > rows && turf < rows,
+            "level {level}: {turf} of {rows} rows are turf"
+        );
     }
 }
 
