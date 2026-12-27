@@ -19,4 +19,5 @@ Ore(
     replaces:  "cubara:stone",
     threshold: 800,
     freq:      350,
+    max_y:     Some(40),
 )

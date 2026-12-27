@@ -92,7 +92,7 @@ impl<'a> Rocks<'a> {
         lo: [i32; 3],
         hi: [i32; 3],
     ) -> Self {
-        let ores = OreSet::EMPTY;
+        let ores = if lo == hi { OreSet::EMPTY } else { blocks.ores };
         let blocks = TerrainBlocks { ores, ..blocks };
         let corners = RefCell::new(None);
         Self::new(gen, blocks, |layers| {

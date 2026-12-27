@@ -3986,9 +3986,9 @@ impl WorldGen {
     /// loose grey block in the band. The layers give each rock an ore of its own (#570).
     #[inline]
     fn stone_or_ore(&self, [x, y, z]: [i32; 3], rock_y: i32, blocks: TerrainBlocks) -> BlockId {
-        match self.stone_at(x, rock_y, z, blocks) {
-            stone if stone == blocks.stone => self.ore_or(x, y, z, stone, blocks.ores),
-            rock => rock,
+        match self.ore_or(x, y, z, blocks.stone, blocks.ores) {
+            stone if stone == blocks.stone => self.stone_at(x, rock_y, z, blocks),
+            ore => ore,
         }
     }
 
