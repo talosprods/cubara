@@ -2339,7 +2339,17 @@ fn top_shade_by_riser_report() {
 /// a few dozen faces is a sample of level 0's mix (the 3.22: a cliff's +X,
 /// 2.40 of it the materials alone).
 /// Tightening these numbers is tightening those.
-const T3_ALLOWED: [(u32, f64, f64); 3] = [(1, 1.25, 1.5), (2, 2.01, 1.5), (3, 2.75, 3.25)];
+///
+/// **The lands' grass and the lighter walls moved them** (#365, #366): the
+/// turf of a block's side is deeper, so a riser that a coarse cell draws from
+/// another block than level 0 did differs in green against soil and no longer
+/// in a few rows of it, and a wall's light by day went from 0.35 to 0.50 of a
+/// top's, which shows every such difference brighter. Each bound that is over
+/// is the worst measured plus a tenth: tops 2.03 at level 2; sides 2.49, 3.00
+/// and 6.65 at levels 1 to 3 (the last a cliff's +X at (1280, -2688)). Level
+/// 3's sides are more than twice what they were: that is the price, stated in
+/// `docs/PHASE3_ARCHITECTURE.md` §9.4.
+const T3_ALLOWED: [(u32, f64, f64); 3] = [(1, 1.25, 2.74), (2, 2.24, 3.3), (3, 2.75, 7.32)];
 
 /// **T3** (`docs/PROPOSAL_LOD_TRANSITIONS.md` §6, #423 decision 3): *a
 /// coarse node averages like its blocks* -- the area-weighted lit colour of
