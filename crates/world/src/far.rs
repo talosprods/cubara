@@ -4545,15 +4545,17 @@ mod block_tests {
     fn cliffs() -> Vec<(&'static str, WorldGen, PatchKey)> {
         use crate::worldgen::places;
         let mut out = Vec::new();
-        // The canyon of the game's world, and the face of the rock world: the
-        // game's own steepest flank wears no stone under this seed.
-        let [(_, game), (_, rock)]: [_; 2] = crate::worldgen::tests::worlds()
-            .try_into()
-            .expect("two worlds");
+        // The canyon of the game's world, and the steepest of the land's own
+        // slopes with biomes (the place `ground_tests::STEEPEST` found by
+        // search): without a canyon or such a slope the walls are turf.
+        let game = crate::worldgen::tests::worlds().remove(0).1;
+        let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let registry = cubara_voxel::BlockRegistry::load(&assets.join("blocks")).unwrap();
+        let surfaces = crate::worldgen::biome::Surfaces::load(&assets, &registry).unwrap();
+        let steep = WorldGen::new(1_234).with_biomes(std::sync::Arc::new(surfaces));
         let [x, z] = rim(&game, places::canyon(&game).expect("a canyon"));
-        let (fx, fz) = places::face(&rock).expect("a face of rock");
         for level in [3, 4] {
-            for (name, gen, x, z) in [("canyon", &game, x, z), ("cliff", &rock, fx, fz)] {
+            for (name, gen, x, z) in [("canyon", &game, x, z), ("cliff", &steep, 19_808, -23_008)] {
                 let key = PatchKey::containing(level, x.into(), z.into());
                 out.push((name, gen.clone(), key));
             }
