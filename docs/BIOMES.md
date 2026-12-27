@@ -757,7 +757,9 @@ higher far off, another land, ground falling away at one's feet; a slope in the 
 
 A new player looks the best of the sixteen ways whose ground lies no higher than their feet for 20 blocks, with no trunk in the line; water
 looked out over, read off the columns, counts for it. The look is level (3° down, 7° where the ground falls away). Three batches are searched
-for the world's kind before the best of another kind is taken. One who returns keeps their own look. The search
+for the world's kind before the best of another kind is taken. The search has a budget, counted and never timed: after 40 regions of the fine map or 32 places asked for their blocks it takes the best it
+has (twice that while nothing has water near). Where nothing at all holds by then it walks on: seeds 0 to 199 ask at most 256 regions, and 7
+of them start without water within 260 blocks. One who returns keeps their own look. The search
 reads the world as generated, so what has been built does not move the start; where something now stands on the column, the open one beside it.
 
 
