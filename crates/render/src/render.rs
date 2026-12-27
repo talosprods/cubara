@@ -416,27 +416,29 @@ pub struct Shade {
     pub down: glam::Vec3,
     /// A wall that looks to the sun's side of the sky, and one to the other.
     pub walls: [glam::Vec3; 2],
+    /// The top of water. `up` is that of the land: grass and soil are rough
+    /// and stand up into a low sun, so they turn golden with it. Water is
+    /// smooth, and shows the sky of all sides alike; gilded as the land it
+    /// would be mud.
+    pub water: glam::Vec3,
 }
 
 impl Shade {
+    /// How much more light a side of a block gets by day than 0.35: at 0.35 the
+    /// side of a step was a dark line across every slope. Chosen, not derived.
+    pub const WALL_LIFT: f32 = 0.50 / 0.35;
     pub const DAY: Self = Self {
         up: glam::Vec3::splat(0.42),
         down: glam::Vec3::splat(0.28),
-        walls: [glam::Vec3::splat(0.35); 2],
+        walls: [glam::Vec3::splat(0.35 * Self::WALL_LIFT); 2],
+        water: glam::Vec3::splat(0.42),
     };
     pub const NONE: Self = Self {
         up: glam::Vec3::ZERO,
         down: glam::Vec3::ZERO,
         walls: [glam::Vec3::ZERO; 2],
+        water: glam::Vec3::ZERO,
     };
-
-    /// On the top of water. `up` is that of the land: grass and soil are rough
-    /// and stand up into a low sun, so they turn golden with it. Water is
-    /// smooth, and shows the sky of all sides alike; gilded as the land it would
-    /// be mud.
-    pub fn on_water(&self) -> glam::Vec3 {
-        (self.walls[0] + self.walls[1]) * 0.5 / Self::DAY.walls[0] * Self::DAY.up
-    }
 }
 
 impl Lighting {
@@ -693,7 +695,13 @@ impl FrameUniform {
                 lighting.sun_color.z,
                 lighting.diffuse_weight,
             ],
-            ambient: [side.x, side.y, lighting.ao_floor, 0.0],
+            ambient: [
+                side.x,
+                side.y,
+                lighting.ao_floor,
+                // How much of the night it is, as the stars show it.
+                lighting.heavens.map_or(0.0, |sky| sky.stars),
+            ],
             fog_color: [
                 lighting.fog_color.x,
                 lighting.fog_color.y,
@@ -7010,7 +7018,7 @@ mod tests {
         assert_eq!(l.diffuse_weight, 0.75);
         assert_eq!(l.shade.down, glam::Vec3::splat(0.28));
         assert_eq!(l.shade.up, glam::Vec3::splat(0.42));
-        assert_eq!(l.shade.walls, [glam::Vec3::splat(0.35); 2]);
+        assert_eq!(l.shade.walls, [glam::Vec3::splat(0.5); 2]);
         assert_eq!(l.sun_side(), glam::Vec2::ZERO, "no side differs");
         assert_eq!(l.ao_floor, 0.4);
         // The colour a frame clears to: the sky.
@@ -7042,7 +7050,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 39 * 16);
         assert_eq!(
             f.shade.map(|side| side[0]),
-            [0.42, 0.28, 0.35, 0.35],
+            [0.42, 0.28, 0.5, 0.5],
             "up, down, the walls"
         );
         assert_eq!(std::mem::offset_of!(FrameUniform, shade), 64 + 15 * 16);

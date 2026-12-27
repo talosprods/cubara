@@ -25,10 +25,16 @@ fn sky_curve(level: f32) -> f32 {
 // west is gold and one that looks away is blue, and a share of that is a sunset
 // shining into a cave through the whole mountain.
 //
+// **By night the share is nearer its square root** (`ambient.w`, 0 by day and 1
+// at night): a night's light is so little that the share under leaves left a
+// wood as black as a cave. The dark itself does not move, so a cave stays one,
+// and 1 stays 1, so nothing changes under the open sky.
+//
 // **And no face is lighter in the dark than it is in the open**, hence the
 // `min`: by night the underside of a ledge has less light than the dark. So a
 // face only ever gets darker on the way into a cave, and under the open sky it
 // has the hour's light and nothing else.
 fn seen_light(sky: f32, hour: vec3<f32>) -> vec3<f32> {
-    return max(hour * sky, min(hour, frame.dark.rgb));
+    let share = mix(sky, sqrt(sky), frame.ambient.w);
+    return max(hour * share, min(hour, frame.dark.rgb));
 }
