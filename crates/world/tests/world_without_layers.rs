@@ -99,9 +99,12 @@ fn without_the_switch_not_one_block_changes_on_every_system() {
         // What moved the coarse cells alone: a cliff's edge keeps its rock from afar
         // (#348, #365), 4,162 of the 409,600 cells here, each in a wall under its top:
         // grass before (31 of them soil or rock), now the rock or soil that shows there.
+        // What moved with the ten lands (`WORLDGEN_VERSION` 19, #365): the lands' climate,
+        // which draws the canyons' floors and the land round them; iron at every height;
+        // and a river's bank that falls away where it stood as a wall.
         [
-            [0x4fa1_1e44_a142_621e, 0xdc2c_dd81_6db0_3536],
-            [0x0638_92d2_24ed_9b44, 0x46ce_dae1_53c2_90d2],
+            [0x20dd_529e_5246_cc91, 0x17b8_e633_38df_b5b5],
+            [0x901a_adf3_12e3_ac30, 0x46ce_dae1_53c2_90d2],
         ],
         "the world changed"
     );
