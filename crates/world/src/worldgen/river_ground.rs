@@ -865,10 +865,14 @@ impl Reach {
             ground = rl - BED_DEPTH - BED_ROOT * hw.sqrt();
             water = Some(rl);
         } else {
-            if near < LIFT_REACH {
-                ground = ground.max(rl + BANK_LIFT);
-            }
-            ground = ground.max(foot);
+            // Near a channel its own bank; farther out what the banks of those round
+            // about have come down to. (Near, another river's higher bank would raise the
+            // ground over this one's bed.)
+            ground = ground.max(if near < LIFT_REACH {
+                rl + BANK_LIFT
+            } else {
+                foot
+            });
         }
         Raised {
             ground,
