@@ -213,7 +213,7 @@ fn in_closed_woods(w: &Game) -> Vec<(String, TreeSite)> {
         gen.trees_of_column(chunk, terrain, |_, _| true, |site| out.push(site));
         out
     };
-    for ring in 0..130 {
+    for ring in 0..130_i32 {
         let along = -ring..=ring;
         let square = along
             .clone()
