@@ -33,7 +33,7 @@ use crate::far_wood::Wooded;
 use crate::worldgen::biome::SurfaceId;
 use crate::worldgen::map::maps::lod_level;
 use crate::worldgen::wood::{Stand, SQUARE};
-use crate::worldgen::GROUND_DIRECTIONS;
+use crate::worldgen::{GROUND_DIRECTIONS, PICKED_GROUND};
 use crate::{TerrainBlocks, WorldGen};
 
 /// Quads along one side of a patch.
@@ -693,9 +693,13 @@ pub struct QuadGround {
     pub top: [u8; 2],
     /// How open level 0's top faces are to the sky.
     pub top_open: u8,
-    /// Per direction ([`crate::worldgen::GROUND_DIRECTIONS`]): the share of
-    /// level 0's risers that is the surface block's side, and that is soil.
-    /// The rest is stone.
+    /// **The wall on the quad's side `d`**
+    /// ([`crate::worldgen::GROUND_DIRECTIONS`]): the share of level 0's risers
+    /// facing that way that is the surface block's side, and that is soil; the
+    /// rest is stone. A wall stands for the ground from the middle of the
+    /// higher quad to the middle of the lower, so these are the risers of this
+    /// quad's columns **and of the quad's beside it on that side**, each as
+    /// much as there is of them ([`Risers`]).
     pub sides: [[u8; 2]; 4],
     /// Per direction, how open those risers are.
     pub side_open: [u8; 4],
@@ -744,9 +748,18 @@ impl QuadGround {
     /// depth below each column's *own* surface (issue #423 decision 2), and
     /// not by how tall the wall is.
     ///
+    /// **This is the quad by itself.** A wall between two quads shows the
+    /// risers facing its way of both of them ([`Risers::stand_wall`]), which
+    /// [`generate_with`] puts in [`sides`](Self::sides) after every quad has
+    /// been asked: that is decision 2 in its meaning -- level 0's risers
+    /// facing the wall's way, of all the ground the wall stands for. By the
+    /// higher quad alone, the lip of a cliff (a meadow with steps of one
+    /// block) dressed the whole drop to the quad beside it in turf.
+    ///
     /// Where level 0 has no riser facing a direction among the sampled
-    /// columns, a wall facing it takes the mix of all four directions
-    /// together, and the surface block's side if there is no riser at all.
+    /// columns of either, a wall facing it takes the mix of all four
+    /// directions of this quad together, and the surface block's side if
+    /// there is no riser at all.
     ///
     /// **The top wears what a voxel cell's top wears** over the same
     /// columns ([`WorldGen::top_layer`], the voxels' `top_block`): what
@@ -769,6 +782,18 @@ impl QuadGround {
         beside: [i32; 4],
         blocks: Option<TerrainBlocks>,
     ) -> Self {
+        Self::with_risers(gen, key, [i, j], top, beside, blocks).0
+    }
+
+    /// [`of`](Self::of), and the quad's own [`Risers`].
+    fn with_risers(
+        gen: &WorldGen,
+        key: PatchKey,
+        [i, j]: [i32; 2],
+        top: i32,
+        beside: [i32; 4],
+        blocks: Option<TerrainBlocks>,
+    ) -> (Self, Risers) {
         use crate::worldgen::GroundLayer;
         let q = key.quad();
         let [ox, oz] = key.origin();
@@ -813,14 +838,84 @@ impl QuadGround {
                 _ => fallback,
             }
         });
-        QuadGround {
+        let ground = QuadGround {
             top: wears,
             top_open: unit(faces.top_open),
             sides,
             side_open: faces.side_open.map(unit),
             trees: unit(cover.trees * (1.0 - bare_top)),
             surface: cover.surface.0,
+        };
+        (ground, Risers::new(&faces, bare_wall))
+    }
+}
+
+/// Level 0's risers over one quad's columns, per direction: how much of them
+/// is the surface block's side, how much is soil, how much there is of them
+/// (in block faces, as sampled), and their openness summed over that. What a
+/// wide quad's fall bares ([`WorldGen::bare_rock`]) is taken out of the
+/// first two, so that the rest of the area is stone.
+#[derive(Clone, Copy, Debug)]
+struct Risers([[f32; 4]; 4]);
+
+impl Risers {
+    fn new(faces: &crate::worldgen::GroundFaces, bare_wall: f32) -> Self {
+        let not_bare = 1.0 - bare_wall;
+        Self([0, 1, 2, 3].map(|d| {
+            let [surface, soil, stone] = faces.sides[d];
+            let all = surface + soil + stone;
+            [
+                surface * not_bare,
+                soil * not_bare,
+                all,
+                faces.side_open[d] * all,
+            ]
+        }))
+    }
+
+    /// Those of the quad `(i, j)` in the ring round the patch `key`, whose
+    /// ground is another patch's: worked out as that patch works them out, so
+    /// that the two agree on the wall between them. `top` is a quad's top
+    /// face, for any quad this one's fall is judged on.
+    fn beyond(
+        gen: &WorldGen,
+        key: PatchKey,
+        [i, j]: [i32; 2],
+        top: impl Fn(i32, i32) -> i32,
+    ) -> Self {
+        let q = key.quad();
+        let [ox, oz] = key.origin();
+        let (x0, z0) = ((ox + i as i64 * q) as i32, (oz + j as i64 * q) as i32);
+        let faces = gen.ground_faces(x0, z0, q as i32, face_samples(key));
+        // (Only a wide quad's fall bares anything: its neighbours' tops and
+        // its own columns are asked for no narrower one.)
+        let mut bare_wall = 0.0;
+        if q > i64::from(PICKED_GROUND) {
+            let beside = GROUND_DIRECTIONS.map(|[dx, dz]| top(i + dx, j + dz));
+            let [_, wall] = gen.bare_rock(q as i32, beside);
+            if wall > 0.0 {
+                let n = top_samples(key);
+                let cover = gen.top_wears(x0, z0, q as i32, n, top(i, j) - 1, None);
+                bare_wall = wall * cover.sloping;
+            }
         }
+        Self::new(&faces, bare_wall)
+    }
+
+    /// **The one place a wall between two quads is decided**: on its side
+    /// `d`, `ground` shows the risers facing that way of its own quad (`self`)
+    /// and of the quad beside it there (`beyond`), by how much of them there
+    /// is. No threshold: on an even slope both say the same; at a lip the
+    /// cliff's faces outweigh the few steps of turf above it. Where the quad
+    /// beside has none, `ground` stays the quad's own.
+    fn stand_wall(&self, beyond: &Risers, d: usize, ground: &mut QuadGround) {
+        if beyond.0[d][2] == 0.0 {
+            return;
+        }
+        let [surface, soil, all, open] = [0, 1, 2, 3].map(|k| self.0[d][k] + beyond.0[d][k]);
+        let unit = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        ground.sides[d] = [unit(surface / all), unit(soil / all)];
+        ground.side_open[d] = unit(open / all);
     }
 }
 /// Samples per axis averaged into one vertex's height, at most.
@@ -886,7 +981,10 @@ fn patch_area(key: PatchKey) -> ([i32; 2], [i32; 2]) {
     // The top of a quad of the ring reads the ring round *it* (a cell's top
     // asks whether the cells beside it hold a higher column): two quads out.
     let m = (q / 2 + PATCH_READ_MARGIN).max(q);
-    let (lo, hi) = (-q - m, (PATCH_QUADS as i64 + 2) * q + m);
+    // A wide quad of the ring has its fall judged on the quads beside it, one
+    // further out ([`Risers::beyond`]).
+    let out = if q > i64::from(PICKED_GROUND) { q } else { 0 };
+    let (lo, hi) = (-q - m - out, (PATCH_QUADS as i64 + 2) * q + m + out);
     (
         [(ox + lo) as i32, (oz + lo) as i32],
         [(ox + hi) as i32, (oz + hi) as i32],
@@ -959,6 +1057,7 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
         }
     }
     let mut ground = Vec::with_capacity(PATCH_QUADS * PATCH_QUADS);
+    let mut risers = Vec::with_capacity(PATCH_QUADS * PATCH_QUADS);
     for j in 0..PATCH_QUADS as i32 {
         for i in 0..PATCH_QUADS as i32 {
             let at = (j + 1) as usize * TOPS_SIDE + (i + 1) as usize;
@@ -969,9 +1068,12 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
                 tops[at.wrapping_add_signed((dz * TOPS_SIDE as i32 + dx) as isize)]
             });
             let blocks = trees.map(|t| t.blocks);
-            ground.push(QuadGround::of(gen, key, [i, j], tops[at], beside, blocks));
+            let (own, of_it) = QuadGround::with_risers(gen, key, [i, j], tops[at], beside, blocks);
+            ground.push(own);
+            risers.push(of_it);
         }
     }
+    stand_walls(gen, key, &tops, &water, &stands, &risers, &mut ground);
     let min = heights.iter().copied().fold(f32::INFINITY, f32::min);
     let max = heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let (error_max, error) = if q < 2 {
@@ -1020,6 +1122,59 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
         patch.trees = crate::far_trees::patch_trees(gen, key, &patch.tops, t.blocks, stands);
     }
     patch
+}
+
+/// **Every quad's four walls**, from its risers and those of the quad beside
+/// it ([`Risers::stand_wall`]). `tops` are the ground's, `stands` what stands
+/// on it, `risers` and `ground` the patch's own quads'.
+///
+/// A neighbour that stands in water does not count: its risers are the bed's.
+/// A quad of the ring round the patch is read only where the patch's quad is
+/// drawn higher than it: elsewhere the wall between them has no height, or is
+/// the other patch's.
+fn stand_walls(
+    gen: &WorldGen,
+    key: PatchKey,
+    tops: &[i32],
+    water: &[i32],
+    stands: &[Option<Wooded>],
+    risers: &[Risers],
+    ground: &mut [QuadGround],
+) {
+    const N: i32 = PATCH_QUADS as i32;
+    let at = |i: i32, j: i32| (j + 1) as usize * TOPS_SIDE + (i + 1) as usize;
+    let inside = |i: i32, j: i32| (0..N).contains(&i) && (0..N).contains(&j);
+    let wet = |i: i32, j: i32| standing(tops[at(i, j)], water[at(i, j)]).1;
+    // Where the quad is drawn: on its wood where it has one.
+    let height = |i: i32, j: i32| {
+        let wooded = stands.get(at(i, j)).copied().flatten();
+        let top = wooded.map_or(tops[at(i, j)], |w| w.stand.top + 1);
+        standing(top, water[at(i, j)]).0
+    };
+    // A quad's top, also two quads out, where `tops` holds none.
+    let top = |i: i32, j: i32| match (-1..=N).contains(&i) && (-1..=N).contains(&j) {
+        true => tops[at(i, j)],
+        false => quad_drawn(gen, key, i, j).0,
+    };
+    for j in 0..N {
+        for i in 0..N {
+            let k = (j * N + i) as usize;
+            for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
+                let (a, b) = (i + dx, j + dz);
+                if wet(a, b) {
+                    continue;
+                }
+                let beyond = if inside(a, b) {
+                    risers[(b * N + a) as usize]
+                } else if !wet(i, j) && height(i, j) > height(a, b) {
+                    Risers::beyond(gen, key, [a, b], top)
+                } else {
+                    continue;
+                };
+                risers[k].stand_wall(&beyond, d, &mut ground[k]);
+            }
+        }
+    }
 }
 
 /// **The tilt of a giant canyon's rock under each quad**, 1/256 block
@@ -4194,14 +4349,18 @@ mod block_tests {
     }
 
     /// **A wall is what level 0's risers facing its way are made of**
-    /// (issue #423 decision 2), not what its own height would suggest: its
-    /// mix and openness are its quad's [`QuadGround`] for its direction, and
-    /// a quad's ground is `WorldGen::ground_faces` of its columns.
+    /// (issue #423 decision 2), not what its own height would suggest: the
+    /// risers of all the ground it stands for, which is its quad's columns
+    /// and those of the quad beside it on that side, each as much as there is
+    /// of them (`WorldGen::ground_faces` of both). Not the neighbour's where
+    /// it stands in water; nor, for a quad of the ring round the patch, where
+    /// the wall between them has no height. By the higher quad alone, a
+    /// cliff's lip dressed the whole drop in its own few steps of turf.
     #[test]
     fn a_wall_shows_what_level_0_shows_that_way() {
         use crate::worldgen::GroundLayer;
         let unit = |v: f32| (v * 255.0).round() as u8;
-        let (mut below, mut differing) = (0, 0);
+        let (mut below, mut differing, mut both, mut at_the_edge) = (0, 0, 0, 0);
         // The mountain of each world (`places::mountain`): the game's slopes,
         // and the rock world's cliffs. The exact comparison holds on both;
         // the counts that tell the rules apart are of both together.
@@ -4210,6 +4369,13 @@ mod block_tests {
             let key = PatchKey::containing(3, mx as i64, mz as i64);
             let patch = generate(&gen, key);
             let [ox, oz] = key.origin();
+            let level0 = |i: i32, j: i32| {
+                gen.ground_faces((ox + i as i64 * 8) as i32, (oz + j as i64 * 8) as i32, 8, 4)
+            };
+            let stands = |i: i32, j: i32| {
+                let (top, water) = quad_water(&gen, key, i, j);
+                standing(top, water)
+            };
             for f in &patch.faces {
                 // A sheet of water shows the sea, not the ground under it: the
                 // quad's ground mix is of the seabed (the coast of the rock
@@ -4217,31 +4383,62 @@ mod block_tests {
                 if f.water {
                     continue;
                 }
-                // The quad the face belongs to.
-                let (i, j) = match f.dir {
-                    FaceDir::Top | FaceDir::NegX | FaceDir::NegZ => (f.i0, f.j0),
-                    FaceDir::PosX => (f.i0 - 1, f.j0),
-                    FaceDir::PosZ => (f.i0, f.j0 - 1),
+                // The quads the face belongs to: a wall's run along its line.
+                let quads: Vec<(u8, u8)> = match f.dir {
+                    FaceDir::Top => vec![(f.i0, f.j0)],
+                    FaceDir::NegX => (f.j0..f.j1).map(|j| (f.i0, j)).collect(),
+                    FaceDir::PosX => (f.j0..f.j1).map(|j| (f.i0 - 1, j)).collect(),
+                    FaceDir::NegZ => (f.i0..f.i1).map(|i| (i, f.j0)).collect(),
+                    FaceDir::PosZ => (f.i0..f.i1).map(|i| (i, f.j0 - 1)).collect(),
                 };
-                let g = patch.ground[j as usize * PATCH_QUADS + i as usize];
-                let level0 =
-                    gen.ground_faces((ox + i as i64 * 8) as i32, (oz + j as i64 * 8) as i32, 8, 4);
-                if f.dir == FaceDir::Top {
-                    assert_eq!((f.mix, f.open), (g.top, unit(level0.top_open)), "{f:?}");
-                    continue;
-                }
-                let d = f.dir as usize - 1;
-                assert_eq!((f.mix, f.open), (g.sides[d], g.side_open[d]), "{f:?}");
-                assert_eq!(f.open, unit(level0.side_open[d]), "{f:?}");
-                if let Some(surface) = level0.share(d, GroundLayer::Surface) {
-                    let soil = level0.share(d, GroundLayer::Soil).unwrap();
-                    assert_eq!(f.mix, [unit(surface), unit(soil)], "{f:?}");
+                assert!(!quads.is_empty(), "{f:?}");
+                for (i, j) in quads {
+                    let g = patch.ground[j as usize * PATCH_QUADS + i as usize];
+                    let (i, j) = (i as i32, j as i32);
+                    let own = level0(i, j);
+                    if f.dir == FaceDir::Top {
+                        assert_eq!((f.mix, f.open), (g.top, unit(own.top_open)), "{f:?}");
+                        continue;
+                    }
+                    let d = f.dir as usize - 1;
+                    assert_eq!((f.mix, f.open), (g.sides[d], g.side_open[d]), "{f:?}");
+                    let [dx, dz] = GROUND_DIRECTIONS[d];
+                    let (a, b) = (i + dx, j + dz);
+                    let inside = [a, b].iter().all(|v| (0..PATCH_QUADS as i32).contains(v));
+                    let dry = !stands(a, b).1;
+                    let counts = dry && (inside || stands(i, j).0 > stands(a, b).0);
+                    let beyond = level0(a, b);
+                    let area = |s: [f32; 3]| s[0] + s[1] + s[2];
+                    let (mine, theirs) = (area(own.sides[d]), area(beyond.sides[d]));
+                    let (mix, open) = if counts && theirs > 0.0 {
+                        let all = mine + theirs;
+                        let share = |l: usize| unit((own.sides[d][l] + beyond.sides[d][l]) / all);
+                        let open = own.side_open[d] * mine + beyond.side_open[d] * theirs;
+                        (Some([share(0), share(1)]), unit(open / all))
+                    } else {
+                        let alone = own.share(d, GroundLayer::Surface).map(|surface| {
+                            let soil = own.share(d, GroundLayer::Soil).unwrap();
+                            [unit(surface), unit(soil)]
+                        });
+                        (alone, unit(own.side_open[d]))
+                    };
+                    assert_eq!(f.open, open, "{f:?}");
+                    let Some(mix) = mix else { continue };
+                    assert_eq!(f.mix, mix, "{f:?}");
                     if f.mix[1] > 0 {
                         below += 1;
                     }
                     // Its direction's own mix, not another's.
                     if g.sides.iter().any(|s| *s != g.sides[d]) {
                         differing += 1;
+                    }
+                    // Not the quad's own alone.
+                    let alone = own.share(d, GroundLayer::Surface).map(unit);
+                    if alone != Some(f.mix[0]) {
+                        both += 1;
+                        if !inside {
+                            at_the_edge += 1;
+                        }
                     }
                 }
             }
@@ -4254,6 +4451,147 @@ mod block_tests {
             differing > 200,
             "only {differing} walls tell one direction from another"
         );
+        assert!(
+            both > 200 && at_the_edge > 5,
+            "only {both} walls differ from their quad's own, {at_the_edge} at the edge"
+        );
+    }
+
+    /// A wall of a far patch, over one quad of its run: its height in blocks
+    /// and the share of it that is stone -- as drawn, by its quad alone (the
+    /// rule before), and on level 0's risers facing its way between the
+    /// middles of the two quads it stands between. Walls of no height, water,
+    /// and walls where level 0 has no such riser there are left out.
+    struct FarWall {
+        rise: f64,
+        drawn: f64,
+        alone: f64,
+        level0: f64,
+    }
+
+    fn far_walls(gen: &WorldGen, key: PatchKey) -> Vec<FarWall> {
+        let patch = generate(gen, key);
+        // (Remembered: the same columns are asked over and over.)
+        let gen = &patch_gen(gen, key);
+        let q = key.quad() as i32;
+        let [ox, oz] = key.origin().map(|v| v as i32);
+        let stone = |mix: [u8; 2]| 1.0 - (f64::from(mix[0]) + f64::from(mix[1])) / 255.0;
+        let mut walls = Vec::new();
+        for f in patch.faces.iter().filter(|f| !f.water && f.rise > 0) {
+            let quads: Vec<(u8, u8)> = match f.dir {
+                FaceDir::Top => continue,
+                FaceDir::NegX => (f.j0..f.j1).map(|j| (f.i0, j)).collect(),
+                FaceDir::PosX => (f.j0..f.j1).map(|j| (f.i0 - 1, j)).collect(),
+                FaceDir::NegZ => (f.i0..f.i1).map(|i| (i, f.j0)).collect(),
+                FaceDir::PosZ => (f.i0..f.i1).map(|i| (i, f.j0 - 1)).collect(),
+            };
+            let d = f.dir as usize - 1;
+            let [dx, dz] = GROUND_DIRECTIONS[d];
+            for (i, j) in quads {
+                let (i, j) = (i as i32, j as i32);
+                let from = [ox + i * q + dx * q / 2, oz + j * q + dz * q / 2];
+                let [surface, soil, rock] = gen.ground_faces(from[0], from[1], q, q).sides[d];
+                let area = surface + soil + rock;
+                if area == 0.0 {
+                    continue;
+                }
+                let at = (j + 1) as usize * TOPS_SIDE + (i + 1) as usize;
+                let beside = GROUND_DIRECTIONS.map(|[dx, dz]| {
+                    patch.tops[at.wrapping_add_signed((dz * TOPS_SIDE as i32 + dx) as isize)]
+                });
+                let own = QuadGround::of(gen, key, [i, j], patch.tops[at], beside, None);
+                walls.push(FarWall {
+                    rise: f64::from(f.rise),
+                    drawn: stone(f.mix),
+                    alone: stone(own.sides[d]),
+                    level0: f64::from(rock / area),
+                });
+            }
+        }
+        walls
+    }
+
+    /// The share of stone by area of `walls`: drawn, by the quad alone, and
+    /// level 0's; and how many there are.
+    fn stone_of<'a>(walls: impl Iterator<Item = &'a FarWall>) -> ([f64; 3], usize) {
+        let (mut sum, mut area, mut count) = ([0.0; 3], 0.0, 0);
+        for w in walls {
+            let add = [w.drawn, w.alone, w.level0];
+            sum.iter_mut().zip(add).for_each(|(s, v)| *s += v * w.rise);
+            area += w.rise;
+            count += 1;
+        }
+        (sum.map(|s| s / area), count)
+    }
+
+    /// The far patches the two tests below look at, found by rule: round the
+    /// middle of a canyon (`places::canyon`: its walls are the sheer cliffs of
+    /// the game's land) and at a face of rock (`places::face`), in quads of 8
+    /// and of 16.
+    fn cliffs() -> Vec<(&'static str, WorldGen, PatchKey)> {
+        use crate::worldgen::places;
+        let mut out = Vec::new();
+        for (_, gen) in crate::worldgen::tests::worlds().into_iter().take(1) {
+            let [x, z] = places::canyon(&gen).expect("a canyon");
+            let (fx, fz) = places::face(&gen).expect("a face of rock");
+            for level in [3, 4] {
+                for (name, x, z) in [("canyon", x, z), ("cliff", fx, fz)] {
+                    let key = PatchKey::containing(level, x.into(), z.into());
+                    out.push((name, gen.clone(), key));
+                }
+            }
+        }
+        out
+    }
+
+    /// **A tall wall at a canyon's rim and at a cliff shows the stone level 0
+    /// does**: of the walls taller than their quad is wide, the share of
+    /// stone is within 0.1 (chosen, not derived) of that of level 0's risers
+    /// facing their way between the middles of their two quads. By the higher
+    /// quad alone it was far off: turf hung over the rock.
+    #[test]
+    fn a_cliffs_far_wall_wears_its_rock() {
+        for name in ["canyon", "cliff"] {
+            let mut walls = Vec::new();
+            for (_, gen, key) in cliffs().into_iter().filter(|c| c.0 == name) {
+                let q = key.quad() as f64;
+                walls.extend(far_walls(&gen, key).into_iter().filter(|w| w.rise > q));
+            }
+            let ([drawn, alone, level0], count) = stone_of(walls.iter());
+            // The lips: tall walls whose higher quad alone shows little stone.
+            let ([lip, lip_alone, lip_level0], lips) =
+                stone_of(walls.iter().filter(|w| w.alone < 0.25));
+            eprintln!(
+                "{name}: {count} tall walls, stone {drawn:.3} drawn, {alone:.3} by the higher quad \
+                 alone, {level0:.3} level 0; {lips} lips: {lip:.3}, {lip_alone:.3}, {lip_level0:.3}"
+            );
+            assert!(count > 50, "{name}: only {count} tall walls");
+            assert!(
+                (drawn - level0).abs() <= 0.1,
+                "{name}: {drawn} for {level0}"
+            );
+            assert!((alone - level0).abs() > 0.1, "{name}: {alone} for {level0}");
+        }
+    }
+
+    /// **Over whole patches the walls' stone, by area, is no further from
+    /// level 0's than it was** by the higher quad alone: the gentle ground
+    /// does not pay for the cliffs.
+    #[test]
+    fn a_patchs_walls_are_no_further_from_level_0s_stone() {
+        for (name, gen, key) in cliffs() {
+            let walls = far_walls(&gen, key);
+            let ([drawn, alone, level0], count) = stone_of(walls.iter());
+            eprintln!(
+                "{name} at quads of {}: {count} walls, stone {drawn:.3} drawn, {alone:.3} by \
+                 the higher quad alone, {level0:.3} level 0",
+                key.quad()
+            );
+            assert!(
+                (drawn - level0).abs() <= (alone - level0).abs(),
+                "{name}: {drawn} and {alone} for {level0}"
+            );
+        }
     }
 
     /// **The far terrain's blocks are on the world's block grid**, and on
