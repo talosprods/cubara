@@ -1464,9 +1464,8 @@ mod tests {
                 } else {
                     WIDE_BY
                 };
-                for off_by in [near, far] {
+                for (off_by, ring) in [(near, NEAR_BY), (far, WIDE_BY)] {
                     // The boxes are those of the ring, whatever this kind is held to.
-                    let ring = if off_by == far { WIDE_BY } else { NEAR_BY };
                     let boxes = crown.boxes_within(ring);
                     let (off, all) = crown.outline_off(&boxes);
                     let n = boxes.len();

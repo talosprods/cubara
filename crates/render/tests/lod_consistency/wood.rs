@@ -275,8 +275,9 @@ fn a_tree_of_every_kind_has_the_next_forms_outline() {
 /// is measured, chosen, not derived. **Higher than with the far boxes sought by what they
 /// held** (0.17 to 0.40), which for many forms were the last ring's own two boxes and so off
 /// by nothing: the far boxes are now sought by the crown's outline from the side, the last
-/// ring's are not. What holds them to the crown is `a_far_tree_has_the_shape_of_its_kind`.
-const FAR_FORM: [f64; 6] = [0.67, 0.74, 0.67, 0.52, 0.63, 0.69];
+/// ring's are not, but for the spruce's cone (the last one, back within what it was).
+/// What holds them to the crown is `a_far_tree_has_the_shape_of_its_kind`.
+const FAR_FORM: [f64; 6] = [0.67, 0.74, 0.67, 0.52, 0.63, 0.37];
 
 /// **A tree's far form has the outline of its kind**: the step from the boxes of the last
 /// ring to the two boxes on the far terrain, each crown by itself.
