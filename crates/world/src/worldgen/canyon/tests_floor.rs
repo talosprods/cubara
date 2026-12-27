@@ -2229,13 +2229,15 @@ fn a_canyons_floor_is_pinned_at_1000_places() {
 
 /// Before the mountains (#357, `WORLDGEN_VERSION` 18) the first was 0x59ec_99f9_403d_0987 and the
 /// last 0xc7f2_acd7_9843_5047: the valleys that these two canyons follow are others now.
+/// Before the ten lands (#365, 19) they were 0x602e_5379_9d14_b92d and 0x34e5_adb1_1e19_0eb9:
+/// their climate draws which floor a canyon has.
 const PINNED: [u64; 6] = [
-    0x602e53799d14b92d,
-    0x5b51d913a6a96709,
-    0xb12ff37910a9d0ac,
-    0x3ae490b8377c2100,
-    0xca7bb0d9e295ca95,
-    0x34e5adb11e190eb9,
+    0xac19_8956_6996_c293,
+    0xf842_1568_3294_1e92,
+    0x3ed7_5e24_d4fd_c4f0,
+    0xade1_7d3b_e5af_eb3e,
+    0xc338_116d_d24e_8465,
+    0x6529_06ea_7e2a_c529,
 ];
 
 #[test]

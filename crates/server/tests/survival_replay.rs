@@ -238,7 +238,11 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // **And for the lands' two patch blocks**, `tundra_heath` and `alpine_flowers`: two
 // blocks and two items more, so ids move. Without those four files (and the lines that
 // name them) this test gives the old value (run so, 2026-12).
-const KNOWN_SURVIVAL_HASH: u64 = 0xC08F_CDE0_4029_45C9;
+//
+// **And for the ten lands switched on** (#365, `WORLDGEN_VERSION` 19): the script is played
+// in another land, from the lands' own start, digs the iron that lies at every height, and
+// a new player looks another way at its first step. It was 0xC08F_CDE0_4029_45C9.
+const KNOWN_SURVIVAL_HASH: u64 = 0x44BD_D80E_B0FA_BCEB;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

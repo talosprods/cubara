@@ -755,7 +755,9 @@ fn climate_is_bit_identical() {
     assert_eq!(h, PINNED_LATTICE, "{h:#018x}");
 }
 
-const PINNED_LATTICE: u64 = 0xfa9e128a5c744812;
+/// The climate of the ten lands, which is the game's since `WORLDGEN_VERSION` 19 (#365); it
+/// was 0xfa9e_128a_5c74_4812 while this asked the climate from before them.
+const PINNED_LATTICE: u64 = 0xb30cc3ffa2d53b2c;
 
 #[test]
 fn a_cold_cache_and_a_warm_one_give_the_same_lattice() {
