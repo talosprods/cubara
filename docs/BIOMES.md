@@ -602,9 +602,14 @@ fewer trees.
 **As built** (step 1, #364). The first two levers are in, the third is not.
 
 - **Boxes from level 1 on**, in the leaves' own texture, as many as the outline of the crown asks (`Crown::boxes_within`): with its trunk a tree is some 50
-  A spruce's skirts lie a block thick, so its boxes are sought row by row (`skirts` in its file): looked through two rows at a time, the tallest was 34
-  hundredths off its outline, now 22. At most 8 boxes a crown. **Within 12 hundredths near by are oak, acacia and birch**; a giant is up to 17, a jungle
-  tree and a spruce up to 23, and more boxes would be faces on every far tree [M]. All kinds are within 25 further out.
+  **A spruce's near boxes are a fir**, to 288 four bands of a skirt and a notch narrowing to the tip, further out a cone of
+  5 steps: sought box by box its skirts were plates a block thick round a post, the plates were lost to sight and a band of
+  square towers stood between the pointed spruces near by and far off. To 288 some 41 faces where there were 48, up to 30
+  hundredths off its outline; further out some 26, up to 37 (measured; the lone slope was judged by eye).
+  **Within 12 hundredths near by are oak, acacia and birch**; a giant is up to 17, a jungle tree up to 23, and more boxes
+  would be faces on every far tree [M]. All other kinds are within 25 further out.
+  **A wall of leaves in a wood's shade takes no corner shade** (`leaf_ao`): with it a row of a crown that lies deeper than
+  those over and under it was a black slit.
 - **A far wood of spruces is darker than its needles** (`far_colour: 82`, PROVISIONAL): a square lies in the open light and a near spruce shades itself.
   triangles at level 1 and some 30 at level 2, and no tree is drawn as a model of its blocks.
 - **Fewer triangles a crown.** Two thirds of the first version's were small faces: every leaf had its own light and its own shade in the corners, so
