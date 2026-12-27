@@ -809,4 +809,25 @@ mod tests {
         });
         assert_eq!(found, PIN);
     }
+
+    /// A step of the land within [`CLEAR_AHEAD`] stands in the face of who looks that way,
+    /// wherever it is: asked of the first columns with such a step to their east.
+    #[test]
+    fn a_step_ahead_is_not_clear() {
+        let world = World::with_seed(1);
+        let (gen, east) = (world.worldgen(), WAYS[4]);
+        let surface = |x: i32| gen.surface_height(x, 0);
+        let stepped = (0..4000)
+            .filter(|&x| (1..=CLEAR_AHEAD).any(|d| surface(x + d) > surface(x)))
+            .step_by(40)
+            .take(5)
+            .collect::<Vec<_>>();
+        assert_eq!(stepped.len(), 5, "land that never rises");
+        for x in stepped {
+            assert!(
+                !clear_ahead(gen, [x, 0], surface(x), east),
+                "column {x}: a step ahead counted as clear"
+            );
+        }
+    }
 }
