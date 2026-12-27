@@ -13,7 +13,8 @@ Structure(
     // The turf of every land (docs/BIOMES.md 7.4).
     grows_on: [
         "cubara:grass", "cubara:dry_grass", "cubara:savanna_grass",
-        "cubara:jungle_grass", "cubara:forest_moss", "cubara:tundra_lichen",
+        "cubara:jungle_grass", "cubara:forest_moss", "cubara:tundra_lichen", "cubara:tundra_heath",
+        "cubara:alpine_flowers",
         "cubara:alpine_grass", "cubara:podzol",
     ],
     density:  12,

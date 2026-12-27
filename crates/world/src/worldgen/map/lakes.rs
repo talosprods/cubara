@@ -49,6 +49,22 @@ pub const LAKE_REACH: f64 = 2.2;
 /// seeds (24.8% to 32.0%); the share at this value is in the pull request.
 pub const LAKE_LIFT_REACH: f64 = 1.6;
 
+/// What a block along a lake and one across it count for in its outline.
+const SHRUNK: (f64, f64) = (0.66, 1.3);
+
+/// The map level whose dry lakes may have a spring: ponds of 35 to 170 blocks.
+pub const SPRING_LEVEL: u8 = 2;
+/// A spring rises only where the air holds less than this, per-mille: an oasis is a thing
+/// of dry land.
+pub const SPRING_WET: u16 = 250;
+
+/// **An oasis is a dry lake with a spring** (`docs/BIOMES.md` §9.1): one in `springs` of
+/// the ponds that lie dry in dry land (`wet`, per-mille). It keeps its place, its id and its
+/// level, and holds water.
+pub fn has_a_spring(lake: &Lake, wet: u16, springs: u64) -> bool {
+    springs > 0 && lake.level == SPRING_LEVEL && wet < SPRING_WET && lake.id.is_multiple_of(springs)
+}
+
 /// One lake: where it is, how large, which way its river comes from, the height of
 /// its water and who it is (§12.18). Made by the map level that chose it and
 /// handed down unchanged to every finer one, so a lake is one lake on all levels.
@@ -78,16 +94,42 @@ impl Lake {
     /// with a wobbled outline (the prototype's, PROVISIONAL).
     pub fn sdf(&self, x: f64, z: f64) -> f64 {
         let (dx, dz) = (x - self.x, z - self.z);
-        let (a, b) = (
-            (dx * self.ux + dz * self.uz) * 0.66,
-            (dz * self.ux - dx * self.uz) * 1.3,
-        );
+        let (a, b) = self.shrunk(dx, dz);
         let d = (a * a + b * b).sqrt();
         if d > 2.0 * self.r {
             return d - self.r;
         }
+        d - self.outline(dx, dz)
+    }
+
+    /// About how far `(x, z)` lies from the shore, in blocks, negative inside. The
+    /// ellipse of [`sdf`](Self::sdf) counts a block along the lake for two thirds of one
+    /// and a block across it for one and a third; and its outline keeps its wobble here at
+    /// every distance, so nothing steps.
+    pub fn off_shore(&self, x: f64, z: f64) -> f64 {
+        let (dx, dz) = (x - self.x, z - self.z);
+        let (a, b) = self.shrunk(dx, dz);
+        let d = (a * a + b * b).sqrt();
+        let off = d - self.outline(dx, dz);
+        if d <= 0.0 {
+            return off;
+        }
+        let ((along, across), (a, b)) = (SHRUNK, (a / d, b / d));
+        off / ((a * along) * (a * along) + (b * across) * (b * across)).sqrt()
+    }
+
+    /// `(dx, dz)` from its middle on the ellipse's own axes, along and across.
+    fn shrunk(&self, dx: f64, dz: f64) -> (f64, f64) {
+        (
+            (dx * self.ux + dz * self.uz) * SHRUNK.0,
+            (dz * self.ux - dx * self.uz) * SHRUNK.1,
+        )
+    }
+
+    /// How far out the shore lies on those axes, by the wobble at `(dx, dz)`.
+    fn outline(&self, dx: f64, dz: f64) -> f64 {
         let q = 1.0 / self.r;
-        d - self.r
+        self.r
             * (0.85
                 + 0.40 * gradient_noise(self.id, dx * q, dz * q)
                 + 0.2 * gradient_noise(self.id.wrapping_add(1), dx * q * 2.6, dz * q * 2.6))

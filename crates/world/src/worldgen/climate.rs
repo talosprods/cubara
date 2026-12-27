@@ -62,6 +62,9 @@ pub struct ClimateRules {
     /// between: [`LATTICE`] times a power of two, at most the shadow's own step.
     /// Reading them is nearly all a view of the climate costs.
     pub relief: i32,
+    /// One in so many of the ponds that lie dry in dry land has a spring
+    /// ([`has_a_spring`](super::map::lakes::has_a_spring)); 0 for none.
+    pub springs: u64,
 }
 
 impl ClimateRules {
@@ -70,6 +73,7 @@ impl ClimateRules {
         lapse: LAPSE_AS_BUILT,
         swing_per_block: 0.15,
         relief: LATTICE,
+        springs: 0,
     };
     /// Half the scale, the steeper fall, one swing at every height (BIOMES.md
     /// §4.1, §4.2). PROVISIONAL. The shadow's heights four cells apart (§11): map level
@@ -79,6 +83,7 @@ impl ClimateRules {
         lapse: LAPSE,
         swing_per_block: 0.0,
         relief: 4 * LATTICE,
+        springs: SPRING,
     };
 
     pub fn of(biomes: bool) -> Self {
@@ -104,6 +109,12 @@ impl ClimateRules {
         round(table(&T_TABLE, t_field(seed, x, z, self.shrink)))
     }
 }
+
+/// One dry pond in so many of a dry land is an oasis. Set by what eight worlds give
+/// (`a_desert_has_water_within_ten_km_nine_times_in_ten`): of 174 desert places 93 in 100
+/// have an oasis, a lake or a river of 8 blocks wide within 10 km, 70 without a spring, and
+/// the nearest oasis lies at 6 km in the middle. PROVISIONAL.
+pub const SPRING: u64 = 5;
 
 /// How far inland a climate still counts, in blocks.
 const INLAND_MOST: i32 = 30_000;

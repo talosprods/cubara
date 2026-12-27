@@ -1,11 +1,11 @@
 // Points: centi-degrees Celsius at the column's height, humidity per-mille.
-// Spruces close together, one birch in ten. Moss lies in patches over four tenths of the
+// Spruces close together, one birch in ten. Moss lies in patches over six tenths of the
 // needles (docs/BIOMES.md §7.4).
 Biome(
     name:   "cubara:taiga",
     at:     Climate(t: 0, wet: 550),
     ground: (top: "cubara:podzol", sub: "cubara:soil", sub_depth: 3),
-    patch:  Some((block: "cubara:forest_moss", share: 400)),
+    patch:  Some((block: "cubara:forest_moss", share: 600)),
     bed:    "cubara:gravel",
     trees:  (share: 700, mix: [("cubara:spruce", 9), ("cubara:birch", 1)]),
 )

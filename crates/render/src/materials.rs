@@ -184,6 +184,29 @@ fn mip_chain(base: Vec<u8>) -> Vec<Vec<u8>> {
     levels
 }
 
+/// The texture whose own features are only for near by: the alpine flowers. Every block of
+/// a drift has the same ones, so from a middle distance they were a grid of dots.
+const FADED_TEXTURE: &str = "alpine_flowers_top";
+/// How much of its difference from the mean colour each smaller picture of
+/// [`FADED_TEXTURE`] keeps, from level 1 on; the levels after the last keep none. Chosen, not
+/// derived. PROVISIONAL.
+const FADED_KEEP: [f32; 1] = [0.5];
+
+/// Draws every level of `chain` below the first towards the tile's mean colour, in linear
+/// light ([`FADED_KEEP`]).
+fn fade_mips(chain: &mut [Vec<u8>]) {
+    let mean = linear_mean(&chain[0]);
+    for (level, data) in chain.iter_mut().enumerate().skip(1) {
+        let keep = FADED_KEEP.get(level - 1).copied().unwrap_or(0.0);
+        for texel in data.as_chunks_mut::<4>().0 {
+            for c in 0..3 {
+                let own = srgb_to_linear(texel[c]);
+                texel[c] = linear_to_srgb(mean[c] + (own - mean[c]) * keep);
+            }
+        }
+    }
+}
+
 /// **A diagnostic recolouring of the ground's textures** (issue #493: the
 /// owner chooses a soil colour from screenshots of candidates). The default
 /// changes nothing -- the game's colours are its texture files, as authored.
@@ -363,7 +386,7 @@ const LEAF_TILE: &str = "forest_leaves";
 /// crown, where the oak's own bark is a dark red post. PROVISIONAL.
 const WOOD_BARK: [f32; 3] = [2.2, 3.0, 4.3];
 /// The grass of a wood's floor: moss, warmer and darker than a field's. PROVISIONAL.
-const WOOD_GRASS: [f32; 3] = [1.6, 0.62, 0.3];
+const WOOD_GRASS: [f32; 3] = [0.66, 0.61, 0.88];
 
 /// Each texel of the tile times `by`, in linear light.
 fn tint(tile: &mut [u8], by: [f32; 3]) {
@@ -404,6 +427,7 @@ pub(crate) fn tile_array(
     queue: &wgpu::Queue,
     label: &'static str,
     tiles: Vec<Vec<u8>>,
+    faded: Option<usize>,
 ) -> wgpu::TextureView {
     // Never zero layers: wgpu refuses an empty texture.
     let layer_count = tiles.len().max(1) as u32;
@@ -433,7 +457,11 @@ pub(crate) fn tile_array(
     // Uploads level 0 *and* every mip below it, so no caller can add a layer
     // and leave its chain undefined.
     let write_layer = |layer: u32, pixels: Vec<u8>| {
-        for (level, data) in mip_chain(pixels).iter().enumerate() {
+        let mut chain = mip_chain(pixels);
+        if faded == Some(layer as usize) {
+            fade_mips(&mut chain);
+        }
+        for (level, data) in chain.iter().enumerate() {
             let size = TILE_SIZE >> level;
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -513,7 +541,8 @@ pub fn build(
         load_tile(textures_dir, name, palette)
             .unwrap_or_else(|| solid_tile(placeholder_color(name)))
     });
-    let view = tile_array(device, queue, "block-texture-array", tiles.collect());
+    let faded = names.iter().position(|&name| name == FADED_TEXTURE);
+    let view = tile_array(device, queue, "block-texture-array", tiles.collect(), faded);
     let sampler = tile_sampler(device);
 
     (view, sampler, TextureLayers::from_registry(registry))
@@ -755,6 +784,31 @@ mod tests {
         assert_ne!(placeholder_color("stone"), placeholder_color("soil"));
     }
 
+    /// **The flowers are only for near by**: level 0 is the file's own, level 1 keeps half of
+    /// what sets a texel apart from the mean, and every level after it is the mean.
+    #[test]
+    fn a_faded_tiles_smaller_pictures_go_to_its_mean() {
+        let tile = load_icon(FADED_TEXTURE).expect("the flowers ship");
+        let plain = mip_chain(tile.clone());
+        let mut faded = plain.clone();
+        fade_mips(&mut faded);
+        assert_eq!(faded[0], tile);
+        let mean = linear_mean(&tile).map(linear_to_srgb);
+        let apart = |level: &[u8]| {
+            let texels = level.as_chunks::<4>().0;
+            let far = texels
+                .iter()
+                .flat_map(|t| (0..3).map(|c| t[c].abs_diff(mean[c])));
+            far.max().expect("a texel")
+        };
+        let (half, whole) = (apart(&faded[1]), apart(&plain[1]));
+        assert!(whole > 30, "nothing to fade: {whole}");
+        assert!(half > 0 && half * 3 < whole * 2, "{half} of {whole}");
+        for level in &faded[2..] {
+            assert!(apart(level) <= 1, "{}", apart(level));
+        }
+    }
+
     #[test]
     fn mip_chain_halves_down_to_one_pixel() {
         let chain = mip_chain(solid_tile([10, 20, 30]));
@@ -866,8 +920,8 @@ mod tests {
         assert!(seen >= SOIL_TEXTURES.len(), "no textures were compared");
         for (name, srgb) in [
             ("soil", [104, 68, 44]),
-            ("grass_side", [96, 99, 64]),
-            ("grass_top", [75, 145, 96]),
+            ("grass_side", [109, 121, 51]),
+            ("grass_top", [114, 146, 56]),
             ("stone", [126, 130, 136]),
         ] {
             assert_eq!(encoded(mean_color(name).unwrap()), srgb, "{name}");
@@ -923,7 +977,8 @@ mod tests {
             }
             assert_eq!(a[3], b[3], "alpha moved");
         }
-        assert!(green >= 48 && soil >= 128, "{green} green, {soil} soil");
+        // The turf hangs 8 to 12 of 16 rows deep: at least 4 rows are soil.
+        assert!(green >= 48 && soil >= 64, "{green} green, {soil} soil");
         // The soil under the green edge is the soil of the block below it:
         // the same colour, to within the two textures' own difference.
         let soil_part: Vec<u8> = after

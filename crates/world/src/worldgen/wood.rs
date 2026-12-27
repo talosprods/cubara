@@ -6,6 +6,7 @@
 //! whoever asks -- a chunk, its neighbour, one block, a coarse level, a far patch
 //! -- gets the same tree. Integers only (`ARCHITECTURE.md` Rule 1).
 
+use super::flats::FLAT;
 use super::*;
 use crate::keep::Keep;
 use cubara_voxel::{BlockRegistry, Crowns, Stature, TreeLook, TreePart, CROWN_REACH};
@@ -30,6 +31,10 @@ const STEEPER: i64 = 21;
 const GROVES: [i32; 2] = [1650, 1900];
 /// How many squares in 1,000 hold an oak in the one forest of step 1.
 const OF_OAKS: u32 = 650;
+/// From this much soaked on, of 1,000, trees stand by the water of a dry land
+/// ([`Wood::by_water`]); they come to all of their share at its edge, by the square of the
+/// rest of the way: most of them close to it. PROVISIONAL.
+const BY_WATER_FROM: i32 = 300;
 /// The ground a tree stands on steps less than this to every side (#359).
 const STEP: i32 = 2;
 /// A tree of a wood is a few boxes wherever it is not blocks (§8.3, and the first of the
@@ -69,6 +74,11 @@ pub struct Stock {
 pub(crate) struct Stocked {
     share: i32,
     groves: i32,
+    /// So many whatever the grove is: round the pond of an oasis.
+    always: i32,
+    /// Whether it is no wood however close the trees stand: those by the water of a dry land.
+    /// From afar each stays a tree, or a river's acacias were a hedge (§8.3).
+    open: bool,
 }
 
 impl Stocked {
@@ -77,14 +87,42 @@ impl Stocked {
         Self {
             share: self.share * to / 1000,
             groves: self.groves * to / 1000,
+            always: self.always * to / 1000,
+            ..self
+        }
+    }
+
+    /// Of 1,000 parts so many of it, and the rest of `other`.
+    fn mixed(self, parts: i32, other: Self) -> Self {
+        let mean = |a: i32, b: i32| (a * parts + b * (1000 - parts)) / 1000;
+        Self {
+            share: mean(self.share, other.share),
+            groves: mean(self.groves, other.groves),
+            always: mean(self.always, other.always),
+            open: self.open || other.open,
+        }
+    }
+
+    /// Whether it has no tree at all.
+    fn is_bare(self) -> bool {
+        self.share == 0 && self.groves == 0 && self.always == 0
+    }
+
+    /// What of it stands up as a wood from afar (§8.3): nothing where it is open.
+    pub(crate) fn as_a_wood(self) -> Self {
+        match self.open {
+            true => Self::default(),
+            false => self,
         }
     }
 
     /// As much of each as the one of the two that has more of it.
-    fn or_more(self, other: Self) -> Self {
+    pub(super) fn or_more(self, other: Self) -> Self {
         Self {
             share: self.share.max(other.share),
             groves: self.groves.max(other.groves),
+            always: self.always.max(other.always),
+            open: self.open || other.open,
         }
     }
 
@@ -92,7 +130,7 @@ impl Stocked {
     fn in_a(self, grove: i32) -> i32 {
         let [edge, thick] = GROVES;
         let inside = ((grove - edge) * 1000 / (thick - edge)).clamp(0, 1000);
-        ((self.share * grove + self.groves * inside) / 1000).min(1000)
+        ((self.share * grove + self.groves * inside) / 1000 + self.always).min(1000)
     }
 }
 
@@ -101,6 +139,18 @@ impl Stock {
         Stocked {
             share: self.share as i32,
             groves: self.groves as i32,
+            always: 0,
+            open: false,
+        }
+    }
+
+    /// The same of what stands by the water: a pond or a `lake` has a grove round it.
+    fn stocked_by_water(&self, lake: bool) -> Stocked {
+        Stocked {
+            share: self.share as i32,
+            groves: 0,
+            always: if lake { self.groves as i32 } else { 0 },
+            open: true,
         }
     }
 
@@ -124,8 +174,15 @@ pub struct Wood {
     pub crowns: Arc<Crowns>,
     /// By kind ([`Crown::kind`](cubara_voxel::Crown::kind)).
     pub blocks: Arc<[TreeBlocks]>,
-    /// By [`BiomeId`](biome::BiomeId); a world without biomes has one, everywhere.
+    /// By [`BiomeId`](biome::BiomeId); a world without biomes has one, everywhere. After them
+    /// those of [`by_water`](Self::by_water).
     pub lands: Arc<[Stock]>,
+    /// By [`BiomeId`](biome::BiomeId) which of `lands` stands where water has made another
+    /// land of ground under that one's air (`docs/BIOMES.md` §9): where it says none, the
+    /// trees are those of the land it has become.
+    by_water: Arc<[Option<u8>]>,
+    /// The most squares in 1,000 that hold a tree by a pond whatever the grove is.
+    most_by_a_pond: i32,
     /// The tallest trunk and the widest reach among the kinds that grow in it.
     largest: (i32, i32),
     /// The most any of its lands is stocked with.
@@ -137,8 +194,7 @@ pub struct Wood {
 struct Standing {
     /// The land its trees are of: an index of [`Wood::lands`].
     land: usize,
-    /// Of 1,000 trees of that land's share how many stand there.
-    thin: i32,
+    stocked: Stocked,
     stunted: bool,
 }
 
@@ -146,8 +202,16 @@ impl Wood {
     fn new(
         blocks: &BlockRegistry,
         structures: &cubara_voxel::StructureRegistry,
-        lands: Vec<Stock>,
+        mut lands: Vec<Stock>,
+        by_water: Vec<Option<Stock>>,
     ) -> Option<Self> {
+        let round_a_pond = by_water.iter().flatten().map(|stock| stock.groves as i32);
+        let most_by_a_pond = round_a_pond.max().unwrap_or(0);
+        let by_water = by_water.into_iter().map(|stock| {
+            lands.push(stock?);
+            Some(lands.len() as u8 - 1)
+        });
+        let by_water = by_water.collect();
         let crowns = structures.woods()?.clone();
         let kinds = structures.kinds().map(|kind| {
             let log = blocks.id_of(&kind.trunk.block)?;
@@ -171,6 +235,8 @@ impl Wood {
             crowns,
             blocks: kinds?,
             lands: lands.into(),
+            by_water,
+            most_by_a_pond,
             largest: (tall, reach),
         })
     }
@@ -191,7 +257,7 @@ impl Wood {
             groves: 0,
             mix: vec![(0, 1)],
         };
-        Self::new(blocks, structures, vec![oaks])
+        Self::new(blocks, structures, vec![oaks], vec![None])
     }
 
     /// Every land with the trees its file names: those of the structures that are kinds of
@@ -212,7 +278,48 @@ impl Wood {
             })
         };
         let lands = biomes.all().iter().map(|land| stock(&land.trees));
-        Self::new(blocks, structures, lands.collect::<Option<_>>()?)
+        let by_water = (biomes.all().iter()).map(|land| match &land.by_water {
+            Some(trees) => stock(trees).map(Some),
+            None => Some(None),
+        });
+        Self::new(
+            blocks,
+            structures,
+            lands.collect::<Option<_>>()?,
+            by_water.collect::<Option<_>>()?,
+        )
+    }
+
+    /// **What stands where water has made a dry land green** (`docs/BIOMES.md` §9.2): the
+    /// trees its file has for that, from its own thickness where the green ends to theirs at
+    /// the water. `None` for any other place.
+    fn stands_by_water(&self, at: &biome::Among) -> Option<(usize, Stocked)> {
+        let by = at.by_water?;
+        let dry = usize::from(by.land.0);
+        let land = usize::from((*self.by_water.get(dry)?)?);
+        let close = (by.soak - BY_WATER_FROM).max(0) * 1000 / (1000 - BY_WATER_FROM);
+        let stocked = self.lands[land].stocked_by_water(by.lake);
+        let stocked = stocked.mixed(close * close / 1000, self.lands[dry].stocked());
+        Some((land, stocked.thinned(at.thin)))
+    }
+
+    /// The most squares in 1,000 that can hold a tree under a dry `air` with this `grove`,
+    /// **whatever the water does**: by a river, and by a lake or a pond, whose grove is far
+    /// more. Where a land's file names the trees by its water, water leaves it its own, or
+    /// those across its border, or gives it a mean of its own and those
+    /// ([`stands_by_water`](Self::stands_by_water)). `None` for any other land, which water
+    /// can turn into a wood: there the most of all lands bounds it.
+    fn room_under(&self, biomes: &biome::Biomes, air: &biome::Air, grove: i32) -> Option<[i32; 2]> {
+        let own = biomes.pick(air);
+        let by = (*self.by_water.get(usize::from(own.0))?)?;
+        let across = biomes.among(air).across;
+        let dry = [own, across].map(|land| self.lands[usize::from(land.0)].stocked());
+        let dry = dry.map(|stocked| stocked.in_a(grove));
+        let by = &self.lands[usize::from(by)];
+        Some([false, true].map(|lake| {
+            let wet = by.stocked_by_water(lake).in_a(grove);
+            dry.into_iter().chain([wet]).fold(0, i32::max)
+        }))
     }
 
     /// The tallest trunk, and how far the widest crown reaches: what bounds a tree.
@@ -229,9 +336,10 @@ impl Wood {
     /// tops show them: in the open lands, or where there are none in all.
     pub(crate) fn weights_in_the_open(&self) -> [f32; 8] {
         let open = |land: &&Stock| (land.share as i32) < WOOD_FROM && land.share > 0;
-        let any = self.lands.iter().any(|land| open(&land));
+        let lands = &self.lands[..self.by_water.len()];
+        let any = lands.iter().any(|land| open(&land));
         let mut weights = [0.0; 8];
-        for land in self.lands.iter().filter(|land| !any || open(land)) {
+        for land in lands.iter().filter(|land| !any || open(land)) {
             let all: u32 = land.mix.iter().map(|(_, weight)| weight).sum();
             for &(kind, weight) in &land.mix {
                 weights[kind as usize] += (land.share * weight) as f32 / all.max(1) as f32;
@@ -567,10 +675,25 @@ impl WorldGen {
     }
 
     /// Whose trees stand in the middle of a square of `w` blocks, in a world of biomes
-    /// ([`biome::Biomes::among`]).
-    fn among(&self, square: [i32; 2], w: i32) -> Option<biome::Among> {
-        let surfaces = self.surfaces()?;
-        Some(surfaces.biomes().among(&self.air_over(square, w)))
+    /// ([`biome::Biomes::among`]): those of the land its ground is, water and all.
+    pub(super) fn among(&self, square: [i32; 2], w: i32) -> Option<biome::Among> {
+        let biomes = self.surfaces()?.biomes();
+        let air = self.dry_air_over(square, w);
+        Some(self.among_under(biomes, square, w, air))
+    }
+
+    /// [`among`](Self::among) of a square whose dry `air` is known.
+    fn among_under(
+        &self,
+        biomes: &biome::Biomes,
+        square: [i32; 2],
+        w: i32,
+        air: biome::Air,
+    ) -> biome::Among {
+        self.water_over(square, w, air).map_or_else(
+            || biomes.among(&air),
+            |by| biomes.among_by_water(&air, &by.air, by.in_1000(), by.lake),
+        )
     }
 
     /// How thickly a square of `w` blocks is stocked with trees, before the grove is
@@ -583,13 +706,11 @@ impl WorldGen {
         self.among(square, w).map_or_else(
             || of(0),
             |at| {
-                let [own, across] = [at.own, at.across].map(|land| of(land.0.into()));
-                let mean = |a: i32, b: i32| (a * (1000 - at.strays) + b * at.strays) / 1000;
-                Stocked {
-                    share: mean(own.share, across.share),
-                    groves: mean(own.groves, across.groves),
+                if let Some((_, stocked)) = wood.stands_by_water(&at) {
+                    return stocked;
                 }
-                .thinned(at.thin)
+                let [own, across] = [at.own, at.across].map(|land| of(land.0.into()));
+                across.mixed(at.strays, own).thinned(at.thin)
             },
         )
     }
@@ -597,52 +718,58 @@ impl WorldGen {
     /// Squares in 1,000 with a tree at a column of a place so `stocked`, the grove counted
     /// in.
     pub(crate) fn grown_in(&self, stocked: Stocked, x: i32, z: i32) -> i32 {
-        match stocked == Stocked::default() {
+        match stocked.is_bare() {
             true => 0,
             false => stocked.in_a(grove(self.seed, x, z)),
         }
     }
 
-    /// Squares in 1,000 with a tree round the column `(x, z)`, the grove counted in. 0 in a
-    /// world without woods.
-    pub(crate) fn wooded(&self, x: i32, z: i32) -> i32 {
-        self.wooded_over([x, z], 1)
-    }
-
-    /// The same of a square of `w` blocks, asked at its middle.
+    /// Squares in 1,000 with a tree in a square of `w` blocks, the grove counted in, asked at
+    /// its middle. 0 in a world without woods.
     pub(crate) fn wooded_over(&self, square: [i32; 2], w: i32) -> i32 {
         let [x, z] = square.map(|v| v + w / 2);
         self.grown_in(self.stocked_over(square, w), x, z)
     }
 
+    /// The same of what may stand up as a wood from afar ([`Stocked::as_a_wood`]).
+    pub(crate) fn wood_over(&self, square: [i32; 2], w: i32) -> i32 {
+        let [x, z] = square.map(|v| v + w / 2);
+        self.grown_in(self.stocked_over(square, w).as_a_wood(), x, z)
+    }
+
     /// The land whose trees a square of `w` blocks follows, by a `draw` of its own: near a
     /// border now and then the one across it.
-    fn standing(&self, square: [i32; 2], w: i32, draw: u64) -> Standing {
-        let at = self.among(square, w);
-        let whole = Standing {
-            land: 0,
-            thin: 1000,
-            stunted: false,
+    fn standing(&self, wood: &Wood, square: [i32; 2], w: i32, draw: u64) -> Standing {
+        Self::standing_at(wood, self.among(square, w), draw)
+    }
+
+    /// [`standing`](Self::standing) of a place whose lands are known.
+    fn standing_at(wood: &Wood, at: Option<biome::Among>, draw: u64) -> Standing {
+        let Some(at) = at else {
+            return Standing {
+                land: 0,
+                stocked: wood.lands[0].stocked(),
+                stunted: false,
+            };
         };
-        at.map_or(whole, |at| Standing {
-            land: match (draw % 1000) as i32 >= at.strays {
+        let (land, stocked) = wood.stands_by_water(&at).unwrap_or_else(|| {
+            let land: usize = match (draw % 1000) as i32 >= at.strays {
                 true => at.own.0.into(),
                 false => at.across.0.into(),
-            },
-            thin: at.thin,
+            };
+            (land, wood.lands[land].stocked().thinned(at.thin))
+        });
+        Standing {
+            land,
+            stocked,
             stunted: at.stunted,
-        })
+        }
     }
 
     /// Whether a wood stands at the column: thick enough to be one, on ground that
     /// carries trees.
     pub fn is_wooded(&self, x: i32, z: i32) -> bool {
-        self.wooded(x, z) >= WOOD_FROM && self.carries_a_wood(&self.column(x, z))
-    }
-
-    /// [`wooded`](Self::wooded) of a whole square: asked at its middle.
-    fn square_share(&self, [i, j]: [i32; 2]) -> i32 {
-        self.wooded_over([i * SQUARE, j * SQUARE], SQUARE)
+        self.wood_over([x, z], 1) >= WOOD_FROM && self.carries_a_wood(&self.column(x, z))
     }
 
     /// Whether a node of `level` draws a tree as the fewer boxes of its two models: from
@@ -654,34 +781,58 @@ impl WorldGen {
     /// Whether the square stands in a wood, where wide cells stand up; outside one a
     /// tree stays a tree at every distance.
     pub(crate) fn in_a_wood(&self, square: [i32; 2]) -> bool {
-        self.square_share(square) >= WOOD_FROM
+        self.wood_over(square.map(|v| v * SQUARE), SQUARE) >= WOOD_FROM
     }
 
     /// The tree of the square, before anybody has looked at the ground: `None` where
     /// the draw leaves the square empty.
     pub(super) fn drawn_in(&self, square: [i32; 2]) -> Option<Drawn> {
-        self.drawn_among(square, self.wood.as_ref()?.most)
+        self.drawn(square, self.wood.as_ref()?.most, true)
     }
 
     /// The same of a square in a place that has no more trees than that
     /// ([`room_over`](Self::room_over)).
-    pub(super) fn drawn_among(&self, [i, j]: [i32; 2], most: Stocked) -> Option<Drawn> {
+    pub(super) fn drawn_among(&self, square: [i32; 2], most: Stocked) -> Option<Drawn> {
+        self.drawn(square, most, true)
+    }
+
+    /// [`drawn_among`](Self::drawn_among). With `weighed` a draw that the dry air already
+    /// rules out does not ask the water; without it, as the tests hold beside that, every
+    /// draw that any land has room for does.
+    pub(super) fn drawn(&self, [i, j]: [i32; 2], most: Stocked, weighed: bool) -> Option<Drawn> {
         let wood = self.wood.as_ref()?;
         let middle = [i, j].map(|v| v * SQUARE + SQUARE / 2);
         let h = crate::noise::hash(self.seed ^ 0x300D, i, 0, j);
         // What no land there has room for is not asked which land it stands in.
         let draw = (h % 1000) as i32;
         let grove = grove(self.seed, middle[0], middle[1]);
-        if draw >= most.in_a(grove) {
-            return None;
-        }
         // The middle 6 x 6: trunks of two squares are at least 3 apart.
         let inside = |bits: u32| 1 + ((h >> bits) % (SQUARE as u64 - 2)) as i32;
         let [x, z] = [i * SQUARE + inside(16), j * SQUARE + inside(28)];
+        // (Only by a pond a square may hold one more often than that.)
+        let over = draw - most.in_a(grove);
+        if over >= 0 && !(over < wood.most_by_a_pond && self.may_be_wet(x, z)) {
+            return None;
+        }
         let own = self.look_drawn([i, j]);
-        let standing = self.standing([x, z], 1, own >> 32);
+        let at = match self.surfaces() {
+            None => None,
+            Some(surfaces) => {
+                let biomes = surfaces.biomes();
+                let air = self.dry_air_over([x, z], 1);
+                let room = wood.room_under(biomes, &air, grove);
+                let none = |[river, lake]: [i32; 2]| {
+                    draw >= lake || draw >= river && !self.may_be_by_a_lake(x, z)
+                };
+                if weighed && room.is_some_and(none) {
+                    return None;
+                }
+                Some(self.among_under(biomes, [x, z], 1, air))
+            }
+        };
+        let standing = Self::standing_at(wood, at, own >> 32);
         let land = &wood.lands[standing.land];
-        let thick = land.stocked().thinned(standing.thin).in_a(grove);
+        let thick = standing.stocked.in_a(grove);
         if draw >= thick {
             return None;
         }
@@ -714,13 +865,35 @@ impl WorldGen {
             return Default::default();
         };
         let all = (wood.most, wood.lands.len());
-        let Some((surfaces, air)) = self.surfaces().zip(self.air_within(min, w)) else {
+        let Some((_, air)) = self.surfaces().zip(self.air_within(min, w)) else {
             return all;
         };
+        // Where water may wet the square, its ground may be as wet as water makes any, and
+        // stand in a land of the dry air or of a wetter one (§5): the one with its trees by
+        // the water, the other with its own.
+        let soak = self.soak_within(min, w);
+        let air = [air[0], air[1].soaked(soak, || FLAT)];
+        self.room_in(&air, soak > 0)
+    }
+
+    /// The same between two airs: the lands that may stand there, and where the ground is
+    /// `wet` also the trees they have by their water.
+    pub(super) fn room_in(&self, air: &[biome::Air; 2], wet: bool) -> (Stocked, usize) {
+        let Some((wood, surfaces)) = self.wood.as_ref().zip(self.surfaces()) else {
+            return Default::default();
+        };
         let mut room = (Stocked::default(), 0);
-        surfaces.biomes().may_stand(&air, |land, left| {
-            let own = wood.lands[usize::from(land.0)].stocked().thinned(left);
-            room = (room.0.or_more(own), room.1 + 1);
+        surfaces.biomes().may_stand(air, |land, left| {
+            let stocked = wood.lands[usize::from(land.0)].stocked();
+            let mut most = stocked.thinned(left);
+            let by = wood.by_water.get(usize::from(land.0)).copied().flatten();
+            if let Some(by) = by.filter(|_| wet) {
+                // (Mixed with its own trees and thinned by the wet air's share: neither
+                // gives more than the most of the two, unthinned.)
+                let by = wood.lands[usize::from(by)].stocked_by_water(true);
+                most = most.or_more(stocked).or_more(by);
+            }
+            room = (room.0.or_more(most), room.1 + 1);
         });
         room
     }
@@ -750,6 +923,7 @@ impl WorldGen {
     }
 
     /// **The tree of one square**, if it holds one.
+    #[cfg(test)]
     pub(crate) fn tree_in_square(&self, square: [i32; 2]) -> Option<PlacedTree> {
         self.stood(self.drawn_in(square)?)
     }
@@ -985,8 +1159,8 @@ impl WorldGen {
     ///
     /// A square stands as high as its tree. Two squares wide, a cell stands at the
     /// mean of its trees where two or more of its four hold one. Wider it goes by
-    /// `share`, how thickly it is wooded, and not by the draws: one cell in eight would
-    /// drop to the ground by chance.
+    /// `share`, how thick a wood it is ([`wood_over`](Self::wood_over)), and not by the
+    /// draws: one cell in eight would drop to the ground by chance.
     pub(crate) fn stand_over(
         &self,
         [x0, z0]: [i32; 2],
@@ -1002,7 +1176,7 @@ impl WorldGen {
                 return None;
             }
             let draw = crate::noise::hash(self.seed ^ 0xFA2, x0.div_euclid(w), w, z0.div_euclid(w));
-            let land = self.standing([x0, z0], w, draw).land;
+            let land = self.standing(wood, [x0, z0], w, draw).land;
             let (top, from) = crowns.mean_stand(&wood.lands[land].mix, thick as u32);
             return Some(Stand {
                 top: ground + top,
@@ -1015,10 +1189,9 @@ impl WorldGen {
         let (mut count, mut tops, mut lows) = (0, 0, 0);
         let mut whose = [0u8; 8];
         for square in (0..n * n).map(|k| [i0 + k % n, j0 + k / n]) {
-            if !self.in_a_wood(square) {
-                continue;
-            }
-            if let Some(tree) = self.tree_in_square(square) {
+            // (The draw first: of a square it leaves empty nobody asks the land.)
+            let drawn = self.drawn_in(square).filter(|_| self.in_a_wood(square));
+            if let Some(tree) = drawn.and_then(|tree| self.stood(tree)) {
                 let Stand { top, from, .. } = stand_of(&tree, crowns);
                 whose[crowns.get(tree.look).kind()] += 1;
                 (count, tops, lows) = (count + 1, tops + top, lows + from);

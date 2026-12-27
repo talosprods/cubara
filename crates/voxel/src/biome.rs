@@ -50,9 +50,18 @@ pub struct BiomeDef {
     pub at: BiomePoint,
     pub ground: GroundDef,
     pub patch: Option<PatchDef>,
+    /// How much of the ground is a shallow pool, per-mille: the heart of its patches,
+    /// which have to be the larger.
+    #[serde(default)]
+    pub pools: u32,
     /// The ground under water.
     pub bed: String,
     pub trees: TreesDef,
+    /// What stands instead where water beside a place has made its ground another land's
+    /// (BIOMES.md §9.2): `share` at the edge of the water, and `groves` of the 1,000 more by
+    /// a pond or a lake. Without it the trees are those of the land it has become.
+    #[serde(default)]
+    pub by_water: Option<TreesDef>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -93,8 +102,11 @@ pub struct Biome {
     pub sub_depth: u8,
     /// The patch's block and its share in per-mille.
     pub patch: Option<(BlockId, u32)>,
+    /// How much of the ground is a pool, a block deep, in the heart of the patches; per-mille.
+    pub pools: u32,
     pub bed: BlockId,
     pub trees: TreesDef,
+    pub by_water: Option<TreesDef>,
 }
 
 #[derive(Debug)]
@@ -287,21 +299,26 @@ impl BiomeRegistry {
                     SUB_DEPTH.end()
                 )));
             }
-            let most = def.trees.share.max(def.trees.groves);
-            if most > 1000 {
-                return Err(nonsense(format!(
-                    "{most} of 1,000 squares cannot hold a tree"
-                )));
-            }
-            if most > 0 && def.trees.mix.is_empty() {
-                return Err(nonsense("trees stand, but none is named".into()));
-            }
-            for (tree, weight) in &def.trees.mix {
-                if trees.get(tree).is_none() {
-                    return Err(nonsense(format!("there is no tree {tree}")));
+            for stand in [Some(&def.trees), def.by_water.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                let most = stand.share.max(stand.groves);
+                if most > 1000 {
+                    return Err(nonsense(format!(
+                        "{most} of 1,000 squares cannot hold a tree"
+                    )));
                 }
-                if *weight == 0 {
-                    return Err(nonsense(format!("{tree} has weight 0")));
+                if most > 0 && stand.mix.is_empty() {
+                    return Err(nonsense("trees stand, but none is named".into()));
+                }
+                for (tree, weight) in &stand.mix {
+                    if trees.get(tree).is_none() {
+                        return Err(nonsense(format!("there is no tree {tree}")));
+                    }
+                    if *weight == 0 {
+                        return Err(nonsense(format!("{tree} has weight 0")));
+                    }
                 }
             }
             let patch = match &def.patch {
@@ -314,6 +331,12 @@ impl BiomeRegistry {
                 Some(p) => Some((block(&p.block)?, p.share)),
                 None => None,
             };
+            if def.pools > 0 && patch.is_none_or(|(_, share)| def.pools >= share) {
+                return Err(nonsense(format!(
+                    "pools of {} per mille do not lie in its patches",
+                    def.pools
+                )));
+            }
             let biome = Biome {
                 name: def.name.clone(),
                 at: def.at,
@@ -321,8 +344,10 @@ impl BiomeRegistry {
                 sub: block(&def.ground.sub)?,
                 sub_depth: def.ground.sub_depth,
                 patch,
+                pools: def.pools,
                 bed: block(&def.bed)?,
                 trees: def.trees.clone(),
+                by_water: def.by_water.clone(),
             };
             if let Some(other) = by_name.values().find(|b| b.at == biome.at) {
                 return Err(nonsense(format!(
@@ -445,6 +470,36 @@ mod tests {
         }
     }
 
+    /// **A tree that grows on a land's ground grows on its patches of turf too** (the
+    /// heath, the flowers, the moss): else a wood had holes in the shape of its patches.
+    #[test]
+    fn a_tree_of_a_lands_ground_grows_on_its_turf_patches() {
+        let (blocks, trees) = registries();
+        let biomes = BiomeRegistry::load(&assets().join("biomes"), &blocks, &trees).unwrap();
+        let turf = |b| {
+            blocks.texture_for_face(b, crate::Face::PosY)
+                != blocks.texture_for_face(b, crate::Face::NegY)
+        };
+        let mut asked = 0;
+        for file in std::fs::read_dir(assets().join("structures")).unwrap() {
+            let file = file.unwrap().path();
+            let stem = file.file_stem().unwrap().to_str().unwrap();
+            let tree = trees.get(&format!("cubara:{stem}")).expect("its structure");
+            let grows = |b| {
+                let name = blocks.name_of(b).expect("a block");
+                tree.grows_on.iter().any(|g| g == name)
+            };
+            for land in biomes.all() {
+                let patch = land.patch.map(|(block, _)| block).filter(|&b| turf(b));
+                if let Some(patch) = patch.filter(|_| grows(land.top)) {
+                    asked += 1;
+                    assert!(grows(patch), "{stem} in {}", land.name);
+                }
+            }
+        }
+        assert!(asked > 6, "{asked}");
+    }
+
     #[test]
     fn a_file_that_says_nonsense_is_refused_by_name() {
         assert!(load("cubara:x", "cubara:x").is_ok());
@@ -462,6 +517,12 @@ mod tests {
                 "patch: None",
                 "patch: Some((block: \"cubara:soil\", share: 1000))",
                 "1000 per mille",
+            ),
+            ("patch: None", "patch: None, pools: 100", "pools of 100"),
+            (
+                "patch: None",
+                "patch: None, by_water: Some((share: 5, mix: [(\"cubara:palm\", 1)]))",
+                "no tree cubara:palm",
             ),
         ] {
             let error = load(from, to).expect_err(to).to_string();

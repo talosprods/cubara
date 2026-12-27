@@ -512,6 +512,13 @@ pub fn places(seed: u64) {
     say("coast", beach.map(|b| b.1));
     say("border", places::biome_border(&gen));
     say("flank", places::bare_flank(&gen));
+    say("desert_river", places::desert_river(&gen));
+    let [dune, air] = places::oasis(&gen).map_or([None; 2], |eyes| eyes.map(Some));
+    say("oasis", dune);
+    say("oasis_from_the_air", air);
+    let [inside, hill] = places::swamp(&gen).map_or([None; 2], |eyes| eyes.map(Some));
+    say("swamp", inside);
+    say("swamp_from_a_hill", hill);
     // The ground round the beach's eye, seen from above (x east, z down): what
     // the top block is, and how high it stands over the sea.
     let Some((eye, _)) = beach else { return };

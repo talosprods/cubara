@@ -212,17 +212,26 @@ fn a_land_wears_its_patches() {
             "cubara:tundra",
             "cubara:tundra_lichen",
             "cubara:soil",
-            "cubara:gravel",
-            250,
-            "cubara:gravel",
-            3,
+            "cubara:tundra_heath",
+            300,
+            "cubara:soil",
+            2,
+        ),
+        (
+            "cubara:alpine_meadow",
+            "cubara:alpine_grass",
+            "cubara:soil",
+            "cubara:alpine_flowers",
+            500,
+            "cubara:soil",
+            1,
         ),
         (
             "cubara:taiga",
             "cubara:podzol",
             "cubara:soil",
             "cubara:forest_moss",
-            400,
+            600,
             "cubara:soil",
             4,
         ),
@@ -364,12 +373,14 @@ fn plain_surfaces(registry: &BlockRegistry) -> Surfaces {
                     sub_depth: 3,
                 },
                 patch: None,
+                pools: 0,
                 bed: "cubara:soil".into(),
                 trees: TreesDef {
                     share: 1,
                     groves: 0,
                     mix: vec![("cubara:oak".into(), 1)],
                 },
+                by_water: None,
             };
             (PathBuf::from("test"), def)
         })
@@ -537,10 +548,11 @@ fn a_chunk_that_asks_once_is_right() {
         let tile = gen.tiled([x0, z0], [x0 + 191, z0 + 175]);
         for (i, j) in (0..11).flat_map(|j| (0..12).map(move |i| (i * 16, j * 16))) {
             let [cx, cz] = [x0 + i, z0 + j];
-            let answer = tile.biome_of_square([cx, cz], 16);
-            let all: std::collections::BTreeSet<u8> = (0..256)
-                .map(|k| tile.air_at(cx + k % 16, cz + k / 16))
-                .map(|air| grounds.biomes().pick(&air).0)
+            let columns = || (0..256).map(|k| [cx + k % 16, cz + k / 16]);
+            let lowest = columns().map(|[x, z]| tile.surface_height(x, z)).min();
+            let answer = tile.biome_of_square([cx, cz], 16, lowest.expect("columns"));
+            let all: std::collections::BTreeSet<u8> = columns()
+                .map(|at| grounds.biomes().pick(&tile.soaked_air(at)).0)
                 .collect();
             mixed += usize::from(all.len() > 1);
             match answer {
@@ -603,6 +615,7 @@ fn a_border_is_bent_and_clean() {
                     continue;
                 }
                 let (mut open, mut size, mut inside) = (vec![start], 0, true);
+                let mut beside = land[start];
                 while let Some(k) = open.pop() {
                     let [x, z] = [k as i32 % SIDE, k as i32 / SIDE];
                     size += 1;
@@ -613,14 +626,17 @@ fn a_border_is_bent_and_clean() {
                             continue;
                         }
                         let next = (z * SIDE + x) as usize;
-                        if land[next] == land[k] && !std::mem::replace(&mut seen[next], true) {
+                        if land[next] != land[k] {
+                            beside = land[next];
+                        } else if !std::mem::replace(&mut seen[next], true) {
                             open.push(next);
                         }
                     }
                 }
                 if inside {
                     let [i, j] = [start as i32 % SIDE, start as i32 / SIDE];
-                    loose.push((size, seed, x0 + i, z0 + j));
+                    let lands = [land[start], beside];
+                    loose.push((size, seed, x0 + i, z0 + j, lands));
                 }
             }
         }
@@ -724,7 +740,7 @@ fn a_wide_quad_is_the_land_under_it() {
             let patch = far::generate(&gen, key);
             let q = key.quad() as i32;
             let [ox, oz] = key.origin().map(|v| v as i32);
-            let (mut dry, mut foreign, mut most) = (0, 0, 0);
+            let (mut dry, mut foreign, mut most) = (0, Vec::new(), 0);
             let [mut bare, mut shown] = [0.0; 2];
             for k in 0..256 {
                 let [i, j] = [k % 16 * 2, k / 16 * 2];
@@ -759,7 +775,13 @@ fn a_wide_quad_is_the_land_under_it() {
                     }
                     let has = wear[usize::from(own.surface)];
                     dry += 1;
-                    foreign += i32::from(4 * has < 36 - rock);
+                    if 4 * has < 36 - rock {
+                        let worn = (0..)
+                            .zip(wear)
+                            .filter(|(_, n)| *n > 0)
+                            .collect::<Vec<(u8, i32)>>();
+                        foreign.push(([ox + i * q, oz + j * q], own.surface, worn));
+                    }
                     most += i32::from(Some(&has) == wear.iter().max());
                     named.insert(own.surface);
                 }
@@ -767,11 +789,12 @@ fn a_wide_quad_is_the_land_under_it() {
             let [bare, shown] = [bare, shown].map(|sum| sum / f64::from(dry.max(1)));
             eprintln!(
                 "quads of {q} at {name}: {dry} dry, {most} wear what most of their columns do, \
-                 {foreign} what under a quarter does; bare {shown:.3} for {bare:.3}"
+                 {} what under a quarter does; bare {shown:.3} for {bare:.3}",
+                foreign.len()
             );
             assert!(
-                foreign * 50 <= dry,
-                "quads of {q} at {name}: {foreign} of {dry}"
+                foreign.len() as i32 * 50 <= dry,
+                "quads of {q} at {name}: {foreign:?} of {dry}"
             );
             assert!(
                 most * 10 >= dry * 9,
@@ -833,12 +856,9 @@ fn every_ground_has_a_number_under_32() {
     let surfaces = surfaces();
     let all = surfaces.all();
     eprintln!("{} grounds", all.len());
-    // The leaves of six trees by their season want ten more (§10).
-    assert!(
-        all.len() + 10 <= super::biome::MAX_SURFACES,
-        "{}",
-        all.len()
-    );
+    // Four stay free, for a volcano's dark ground and what a later land may need (§10).
+    // The woods' leaves take none: their colours are a table of their own.
+    assert!(all.len() + 4 <= super::biome::MAX_SURFACES, "{}", all.len());
     assert_eq!(all.iter().filter(|s| s.rock).count(), 1);
     // Beside the biomes' own, which keep a number each, no ground is there twice.
     let first = usize::from(surfaces.of_biome(BiomeId(0)).0) + 10;
@@ -1010,5 +1030,48 @@ fn what_a_slope_bares() {
                 wall / quads,
             );
         }
+    }
+}
+
+/// **A drift's flowers are strewn**: one column of three, in no pattern that a shift of a
+/// few blocks lays over itself; every other ground stays what it is.
+#[test]
+fn the_flowers_of_a_drift_are_strewn() {
+    let registry = blocks();
+    let surfaces = surfaces();
+    let flowers = registry.id_of("cubara:alpine_flowers").expect("a block");
+    let drift = (0..surfaces.all().len() as u8)
+        .map(SurfaceId)
+        .find(|&s| surfaces.get(s).top == flowers)
+        .expect("the flowers' ground");
+    let has = |x, z| surfaces.strewn(drift, [x, z]) == drift;
+    let square = || (-48..48).flat_map(|x| (-48..48).map(move |z| (x, z)));
+    let kept = square().filter(|&(x, z)| has(x, z)).count();
+    assert!((2700..3450).contains(&kept), "{kept} of 9216");
+    for (dx, dz) in (0..8).flat_map(|dx| (0..8).map(move |dz| (dx, dz))).skip(1) {
+        let same = square()
+            .filter(|&(x, z)| has(x, z) && has(x + dx, z + dz))
+            .count();
+        assert!(
+            same * 2 < kept,
+            "{same} of {kept} over themselves at {dx}, {dz}"
+        );
+    }
+    let meadow = surfaces.strewn(
+        drift,
+        (0..).map(|x| [x, 0]).find(|&[x, z]| !has(x, z)).unwrap(),
+    );
+    assert_eq!(
+        surfaces.get(meadow).top,
+        registry.id_of("cubara:alpine_grass").expect("a block")
+    );
+    for other in (0..surfaces.all().len() as u8)
+        .map(SurfaceId)
+        .filter(|&s| s != drift)
+    {
+        assert!(
+            (0..8).all(|x| surfaces.strewn(other, [x, 0]) == other),
+            "{other:?}"
+        );
     }
 }

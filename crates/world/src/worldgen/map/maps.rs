@@ -425,6 +425,19 @@ impl Maps {
         self.kept_climate.square(self, x, z)
     }
 
+    /// The humidity of the air at one place after another, per-mille, out of the kept squares
+    /// of the climate: the last one is held on to, for places that lie close together.
+    pub(crate) fn wet_by_squares(&self) -> impl FnMut(i32, i32) -> i32 + '_ {
+        let mut held: Option<Arc<crate::worldgen::climate::ClimateView>> = None;
+        move |x, z| {
+            let view = match held.take() {
+                Some(view) if view.covers(x, z) => view,
+                _ => self.climate_square(x, z),
+            };
+            held.insert(view).at(x, z).wet
+        }
+    }
+
     pub fn seed(&self) -> u64 {
         self.seed
     }
@@ -2013,6 +2026,12 @@ impl View<'_> {
             }
         }
         Tile { i0, j0, w, h, g }
+    }
+
+    /// [`ground_lod`](Self::ground_lod) at a column, or at the nearest one of the view's area.
+    pub(crate) fn ground_in_reach(&self, x: i32, z: i32) -> i32 {
+        let ([x0, z0], [x1, z1]) = self.area;
+        self.ground_lod(x.clamp(x0, x1), z.clamp(z0, z1))
     }
 
     /// As [`Maps::ground_lod`]: the ground with the rise that stands in for the

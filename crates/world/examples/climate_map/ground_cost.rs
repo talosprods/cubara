@@ -76,6 +76,12 @@ pub fn print(seed: u64) {
     for (name, place) in grounds {
         chunks(name, place, &bare, &on, blocks);
     }
+    let rivers = places::rivers_by_land(&on);
+    for (land, place) in &rivers {
+        let names = on.surfaces().expect("biomes").names();
+        let name = format!("a river in {}", names[usize::from(*land)]);
+        chunks(&name, *place, &bare, &on, blocks);
+    }
     for (name, place) in [grounds[0], grounds[3]] {
         for level in [1, 3, 4, 5, 7, 9, 12] {
             patch(name, place, level, &bare, &on, blocks);

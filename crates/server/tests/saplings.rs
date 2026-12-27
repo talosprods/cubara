@@ -301,7 +301,7 @@ fn a_sapling_is_planted_on_every_turf_and_nowhere_else() {
         Angle::ZERO,
         Angle::from_radians(-1.55),
     );
-    let stack = rig.s.items.as_ref().unwrap().new_stack(item, 9).unwrap();
+    let stack = rig.s.items.as_ref().unwrap().new_stack(item, 16).unwrap();
     let slot = rig.s.sim.player_mut(rig.who).inventory.selected_slot() as usize;
     rig.s
         .sim
@@ -324,7 +324,7 @@ fn a_sapling_is_planted_on_every_turf_and_nowhere_else() {
         rig.s.set_block(ground, block);
         rig.s.apply_as(rig.who, Action::Place);
         assert_eq!(rig.at(above), BlockId::AIR, "{name}");
-        assert_eq!(held(&rig), 9, "a click on {name} plants nothing");
+        assert_eq!(held(&rig), 16, "a click on {name} plants nothing");
     }
 
     // The turf of every land: planted, one spent, and the body walks through it.
@@ -335,7 +335,9 @@ fn a_sapling_is_planted_on_every_turf_and_nowhere_else() {
         "jungle_grass",
         "forest_moss",
         "tundra_lichen",
+        "tundra_heath",
         "alpine_grass",
+        "alpine_flowers",
         "podzol",
     ];
     for (planted, name) in (1..).zip(turfs) {
@@ -344,7 +346,7 @@ fn a_sapling_is_planted_on_every_turf_and_nowhere_else() {
         rig.s.set_block(ground, block);
         rig.s.apply_as(rig.who, Action::Place);
         assert_eq!(rig.at(above), sapling_block, "{name}");
-        assert_eq!(held(&rig), 9 - planted, "{name}");
+        assert_eq!(held(&rig), 16 - planted, "{name}");
     }
     assert!(
         !rig.s
