@@ -789,7 +789,7 @@ impl Crown {
     /// A crown of skirts as a fir, the lowest box first: its rows in `n` bands as high as
     /// each other, each a skirt as wide as the widest of them and over it a notch as wide as
     /// the narrowest. Skirts and notches narrow from band to band above the widest, and the
-    /// highest notch is as narrow as the trunk, which is the tip.
+    /// highest notch is its narrowest row, the tip.
     fn fir(&self, n: usize) -> Vec<CrownBox> {
         let (low, high) = self.rows;
         let tall = (high - low + 1) as usize;
@@ -810,7 +810,6 @@ impl Crown {
         };
         let mut skirts: Vec<Span> = (0..n).map(|k| of(k, true)).collect();
         let mut notches: Vec<Span> = (0..n).map(|k| of(k, false)).collect();
-        notches[n - 1] = trunk;
         let widest = (0..n).max_by_key(|&k| wide_of(&skirts[k])).expect("a band");
         narrow_above(&mut skirts, widest);
         narrow_above(&mut notches, widest);
@@ -1519,12 +1518,12 @@ mod tests {
                 let near = match kind.name.as_str() {
                     "cubara:jungle" => 23,
                     "cubara:giant" => 17,
-                    // Four skirts are not all of a spruce's notches.
-                    "cubara:spruce" => 40,
+                    // Four skirts are not all of a spruce's notches, five steps none of them.
+                    "cubara:spruce" => 31,
                     _ => NEAR_BY,
                 };
                 let far = if kind.name == "cubara:spruce" {
-                    40
+                    38
                 } else {
                     WIDE_BY
                 };

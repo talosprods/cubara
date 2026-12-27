@@ -559,10 +559,10 @@ fewer trees.
 **As built** (step 1, #364). The first two levers are in, the third is not.
 
 - **Boxes from level 1 on**, in the leaves' own texture, as many as the outline of the crown asks (`Crown::boxes_within`): with its trunk a tree is some 50
-  **A spruce's near boxes are a cone of steps**, 7 to 288 and 5 further out, from the outline with the notches between its
-  skirts filled, the highest step as narrow as the trunk: sought box by box its skirts were plates a block thick round a
-  post, the plates were lost to sight and a band of square towers stood between the pointed spruces near by and far off.
-  Some 26 faces further out where there were 48. Against its real, notched outline it is up to 37 hundredths off (measured).
+  **A spruce's near boxes are a fir**, to 288 four bands of a skirt and a notch narrowing to the tip, further out a cone of
+  5 steps: sought box by box its skirts were plates a block thick round a post, the plates were lost to sight and a band of
+  square towers stood between the pointed spruces near by and far off. To 288 some 41 faces where there were 48, up to 30
+  hundredths off its outline; further out some 26, up to 37 (measured; the lone slope was judged by eye).
   **Within 12 hundredths near by are oak, acacia and birch**; a giant is up to 17, a jungle tree up to 23, and more boxes
   would be faces on every far tree [M]. All other kinds are within 25 further out.
   **A wall of leaves in a wood's shade takes no corner shade** (`leaf_ao`): with it a row of a crown that lies deeper than
