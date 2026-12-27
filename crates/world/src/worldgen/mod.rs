@@ -36,6 +36,7 @@ pub(crate) mod river_ground;
 mod rocks;
 mod salts;
 pub mod sinkholes;
+pub mod start;
 #[cfg(feature = "test-land")]
 mod test_caves;
 #[cfg(feature = "test-land")]
