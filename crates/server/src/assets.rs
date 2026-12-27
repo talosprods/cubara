@@ -153,6 +153,24 @@ mod tests {
         load_ore_registry();
     }
 
+    /// A world without its lands, or without its trees, is **another land** than the game's
+    /// of the same seed, and is not equal to it: what loads or joins without them would pass
+    /// for the world it should be.
+    #[test]
+    fn a_world_without_its_lands_is_another() {
+        let game = world(7);
+        let bare = || World::with_seed(7);
+        let without_trees = bare().with_biomes(Arc::new(load_surfaces()));
+        assert!(game.worldgen() == world(7).worldgen(), "the same twice");
+        assert!(game.worldgen() != world(8).worldgen(), "of another seed");
+        assert!(game.worldgen() != without_trees.worldgen(), "without trees");
+        assert!(game.worldgen() != bare().worldgen(), "without lands");
+        assert!(
+            without_trees.worldgen() != bare().worldgen(),
+            "grounds alone"
+        );
+    }
+
     /// `cubara-render`'s loader and this one must not disagree about what a
     /// block is — they differ only in whether they demand textures.
     ///
