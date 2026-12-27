@@ -19,6 +19,10 @@ fn hash(mut sum: u64, bytes: &[u8]) -> u64 {
 /// each block of them asked alone, and nodes of every coarse level, on plain land
 /// and round a canyon's rivers, held to what was recorded before the layers were in
 /// the world (at 64926875). Blocks go by their names, so a new one moves nothing.
+///
+/// **Two sums for each land**: the blocks themselves, which a saved world is made of
+/// and which may only move with `WORLDGEN_VERSION`, and the cells of the coarse levels,
+/// which are drawn from afar and kept nowhere.
 #[test]
 fn without_the_switch_not_one_block_changes_on_every_system() {
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -51,7 +55,8 @@ fn without_the_switch_not_one_block_changes_on_every_system() {
         } else {
             columns.extend((0..12).map(|k| [k * 1789, k * -2741]));
         }
-        let (mut sum, mut rock, mut iron) = (0xcbf2_9ce4_8422_2325, 0, 0);
+        let (mut sum, mut coarse) = (0xcbf2_9ce4_8422_2325, 0xcbf2_9ce4_8422_2325);
+        let (mut rock, mut iron) = (0, 0);
         for (k, [x, z]) in columns.into_iter().enumerate() {
             let top = gen.surface_height(x, z);
             // At the surface, under it, and where the iron is.
@@ -77,22 +82,27 @@ fn without_the_switch_not_one_block_changes_on_every_system() {
             let [nx, ny, nz] = node.dims();
             for i in 0..nx * ny * nz {
                 let block = Some(node.get(i % nx, i / nx % ny, i / (nx * ny)));
-                sum = hash(sum, name(block).as_bytes());
+                coarse = hash(coarse, name(block).as_bytes());
             }
         }
-        eprintln!("{seed}: {sum:#x}, {rock} blocks of a canyon's rock, {iron} of iron");
-        got.push(sum);
+        eprintln!("{seed}: blocks {sum:#x}, coarse {coarse:#x}, {rock} of a canyon's rock, {iron} of iron");
+        got.push([sum, coarse]);
         assert_eq!(rock > 1000, cell.is_some(), "{rock}");
         assert!(iron > 100, "{iron}");
     }
     assert_eq!(
         got,
-        // (0x0e78_009a_f43f_1a09 and 0x580e_2772_901a_029e before the caves lay along
-        // cracks, `WORLDGEN_VERSION` 16, #535; 0x280a_bac3_e92a_f900 for the canyon's
-        // land while the banks of its rivers were rounded before the canyon's lift and
-        // again after it, 17, #348: they lie up to a block higher now. These maps have no
-        // floors in their canyons and no mountains of #357, and the other land has no canyon.)
-        [0x0798_5dd8_a72d_e30c, 0xea85_6f2e_ee97_675a],
+        // What moved the blocks: the caves along cracks (`WORLDGEN_VERSION` 16, #535), and
+        // in the canyon's land the banks of its rivers, a block higher at most since they
+        // are rounded after the canyon's lift alone (17, #348). These maps have no floors in
+        // their canyons and no mountains of #357, and the other land has no canyon.
+        // What moved the coarse cells alone: a cliff's edge keeps its rock from afar
+        // (#348, #365), 4,162 of the 409,600 cells here, each in a wall under its top:
+        // grass before (31 of them soil or rock), now the rock or soil that shows there.
+        [
+            [0x4fa1_1e44_a142_621e, 0xdc2c_dd81_6db0_3536],
+            [0x0638_92d2_24ed_9b44, 0x46ce_dae1_53c2_90d2],
+        ],
         "the world changed"
     );
 }
