@@ -1,6 +1,8 @@
 //! The four tests of `docs/BIOMES.md` §15, step 1, but for the drawn one.
 
 use super::climate::Climate;
+use super::flats::FLAT;
+use super::soak::WHOLE;
 use super::wood::{Wood, SQUARE};
 use super::*;
 use crate::far::{generate_with, PatchKey, WithTrees, PATCH_QUADS, TOPS_SIDE};
@@ -877,12 +879,14 @@ fn the_bounds_of_the_air_hold() {
 
 /// **A far patch leaves no tree out for not asking**: where it knows of a whole quad how
 /// many trees there is room for, its list is the one of a patch that asks of every square
-/// in which land it stands.
+/// in which land it stands. And it asks for no more than it has to: a quad that no water
+/// reaches knows its lands by the air alone, and one that some water reaches asks for no
+/// more than its lands and the trees by their water have room for.
 #[test]
 fn a_far_patch_asks_no_square_for_nothing() {
     let (gen, blocks) = lands();
     let most = gen.wood().expect("woods").room();
-    let (mut trees, mut one_land) = (0, 0);
+    let (mut trees, mut dry, mut wet, mut widened) = (0, 0, 0, 0);
     for ([x, z], level) in DIFFERENT.into_iter().zip([6, 6, 5, 4, 6, 5]) {
         let key = PatchKey::containing(level, x.into(), z.into());
         let (q, min) = (key.quad() as i32, key.origin().map(|v| v as i32));
@@ -895,7 +899,27 @@ fn a_far_patch_asks_no_square_for_nothing() {
         for k in 0..(PATCH_QUADS * PATCH_QUADS) as i32 {
             let quad = [k % PATCH_QUADS as i32, k / PATCH_QUADS as i32];
             let first = [0, 1].map(|a| min[a] + quad[a] * q);
-            one_land += usize::from(gen.room_over(first, q).1 == 1);
+            let (room, lands) = gen.room_over(first, q);
+            let air = gen.air_within(first, q).expect("air");
+            let (dry_room, dry_lands) = gen.room_in(&air, false);
+            if gen.soak_within(first, q) == 0 {
+                dry += 1;
+                assert_eq!(
+                    (room, lands),
+                    (dry_room, dry_lands),
+                    "no water reaches the quad of {q} at {first:?}"
+                );
+            } else {
+                wet += 1;
+                widened += usize::from((room, lands) != (dry_room, dry_lands));
+                // The most water can make of its air.
+                let wettest = [air[0], air[1].soaked(WHOLE, || FLAT)];
+                let (most_room, most_lands) = gen.room_in(&wettest, true);
+                assert!(
+                    room.or_more(most_room) == most_room && lands <= most_lands,
+                    "{room:?} of {lands} lands in the quad of {q} at {first:?}"
+                );
+            }
             let squares = first.map(|v| v / SQUARE);
             gen.trees_of_squares(
                 squares,
@@ -916,10 +940,12 @@ fn a_far_patch_asks_no_square_for_nothing() {
         assert_eq!(quick, slow, "quads of {q} at {min:?}");
         trees += slow.len();
     }
-    println!(
-        "{trees} trees, one land in {one_land} quads of {}",
-        6 * PATCH_QUADS.pow(2)
-    );
+    println!("{trees} trees, {dry} dry quads, {wet} wet, {widened} of those widened");
     assert!(trees > 5_000, "{trees} trees");
-    assert!(one_land > 1_000, "{one_land} quads know their one land");
+    assert!(dry > 2_500, "{dry} quads that no water reaches");
+    assert!(wet > 2_500, "{wet} quads that water reaches");
+    assert!(
+        widened > 2_500,
+        "{widened} quads that ask more for their water"
+    );
 }
