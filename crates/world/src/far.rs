@@ -33,7 +33,7 @@ use crate::far_wood::Wooded;
 use crate::worldgen::biome::SurfaceId;
 use crate::worldgen::map::maps::lod_level;
 use crate::worldgen::wood::{Stand, SQUARE};
-use crate::worldgen::{GroundFaces, GROUND_DIRECTIONS};
+use crate::worldgen::GROUND_DIRECTIONS;
 use crate::{TerrainBlocks, WorldGen};
 
 /// Quads along one side of a patch.
@@ -769,38 +769,6 @@ impl QuadGround {
         beside: [i32; 4],
         blocks: Option<TerrainBlocks>,
     ) -> Self {
-        let faces = |[i, j]: [i32; 2]| quad_faces(gen, key, i, j);
-        let lower = |d: usize| {
-            let [dx, dz] = GROUND_DIRECTIONS[d];
-            faces([i + dx, j + dz])
-        };
-        Self::over(
-            gen,
-            key,
-            [i, j],
-            top,
-            beside,
-            blocks,
-            &faces([i, j]),
-            &lower,
-        )
-    }
-
-    /// [`of`](Self::of) with the level-0 faces of the quad, `faces`, worked
-    /// out already, and `lower` for those of the quad beside it in a
-    /// direction: asked only where the wall to it is taller than the quad is
-    /// wide.
-    #[allow(clippy::too_many_arguments)]
-    fn over(
-        gen: &WorldGen,
-        key: PatchKey,
-        [i, j]: [i32; 2],
-        top: i32,
-        beside: [i32; 4],
-        blocks: Option<TerrainBlocks>,
-        faces: &GroundFaces,
-        lower: &dyn Fn(usize) -> GroundFaces,
-    ) -> Self {
         use crate::worldgen::GroundLayer;
         let q = key.quad();
         let [ox, oz] = key.origin();
@@ -826,6 +794,7 @@ impl QuadGround {
             GroundLayer::Soil => [0, loose],
             GroundLayer::Stone => [0, 0],
         };
+        let faces = gen.ground_faces(x0 as i32, z0 as i32, q as i32, face_samples(key));
         let all: [f32; 3] = [0, 1, 2].map(|l| faces.sides.iter().map(|s| s[l]).sum());
         let total: f32 = all.iter().sum();
         let not_bare = 1.0 - bare_wall;
@@ -836,17 +805,12 @@ impl QuadGround {
             mix(1.0, 0.0)
         };
         let sides = [0, 1, 2, 3].map(|d| {
-            let drop = top - beside[d];
-            let below = (i64::from(drop) > q).then(|| lower(d));
-            match wall_risers(faces, below.as_ref(), d, drop, q as i32) {
-                Some(risers) => {
-                    let area: f32 = risers.iter().sum();
-                    mix(
-                        risers[GroundLayer::Surface as usize] / area,
-                        risers[GroundLayer::Soil as usize] / area,
-                    )
-                }
-                None => fallback,
+            match (
+                faces.share(d, GroundLayer::Surface),
+                faces.share(d, GroundLayer::Soil),
+            ) {
+                (Some(surface), Some(soil)) => mix(surface, soil),
+                _ => fallback,
             }
         });
         QuadGround {
@@ -859,50 +823,6 @@ impl QuadGround {
         }
     }
 }
-/// What level 0 shows over the quad `(i, j)` of the patch `key`
-/// ([`WorldGen::ground_faces`]).
-fn quad_faces(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> GroundFaces {
-    let q = key.quad();
-    let [ox, oz] = key.origin();
-    let (x0, z0) = (ox + i as i64 * q, oz + j as i64 * q);
-    gen.ground_faces(x0 as i32, z0 as i32, q as i32, face_samples(key))
-}
-
-/// **The level-0 risers a quad's wall facing `d` stands for**, by
-/// [`GroundLayer`](crate::worldgen::GroundLayer), `drop` blocks down to the
-/// quad beside it, `q` blocks wide; `None` where none is known.
-///
-/// A wall taller than the quad is wide is steeper than a block a column: a
-/// cliff's edge, whose face may stand in the quad `below`, behind a lip that is
-/// all meadow. So that quad's risers count with the quad's own -- on a slope
-/// they are the same, on a cliff they are its rock -- and where neither has
-/// any, the wall is what a column that tall shows: surface, soil, stone.
-pub(crate) fn wall_risers(
-    own: &GroundFaces,
-    below: Option<&GroundFaces>,
-    d: usize,
-    drop: i32,
-    q: i32,
-) -> Option<[f32; 3]> {
-    let deep = drop > q;
-    let mut risers = own.sides[d];
-    if let Some(below) = below.filter(|_| deep) {
-        for (sum, more) in risers.iter_mut().zip(below.sides[d]) {
-            *sum += more;
-        }
-    }
-    if risers.iter().sum::<f32>() > 0.0 {
-        return Some(risers);
-    }
-    deep.then(|| {
-        let mut column = [0.0; 3];
-        for depth in 0..drop {
-            column[WorldGen::ground_layer(depth) as usize] += 1.0;
-        }
-        column
-    })
-}
-
 /// Samples per axis averaged into one vertex's height, at most.
 const FOOTPRINT_SAMPLES: i64 = 4;
 
@@ -1038,10 +958,6 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
             }
         }
     }
-    let quads = PATCH_QUADS as i32;
-    let faces: Vec<GroundFaces> = (0..quads * quads)
-        .map(|k| quad_faces(gen, key, k % quads, k / quads))
-        .collect();
     let mut ground = Vec::with_capacity(PATCH_QUADS * PATCH_QUADS);
     for j in 0..PATCH_QUADS as i32 {
         for i in 0..PATCH_QUADS as i32 {
@@ -1053,19 +969,7 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
                 tops[at.wrapping_add_signed((dz * TOPS_SIDE as i32 + dx) as isize)]
             });
             let blocks = trees.map(|t| t.blocks);
-            let own = |i: i32, j: i32| (j * quads + i) as usize;
-            let lower = |d: usize| {
-                let [dx, dz] = GROUND_DIRECTIONS[d];
-                let (i, j) = (i + dx, j + dz);
-                match (0..quads).contains(&i) && (0..quads).contains(&j) {
-                    true => faces[own(i, j)],
-                    false => quad_faces(gen, key, i, j),
-                }
-            };
-            let (at_quad, top, faces) = ([i, j], tops[at], &faces[own(i, j)]);
-            ground.push(QuadGround::over(
-                gen, key, at_quad, top, beside, blocks, faces, &lower,
-            ));
+            ground.push(QuadGround::of(gen, key, [i, j], tops[at], beside, blocks));
         }
     }
     let min = heights.iter().copied().fold(f32::INFINITY, f32::min);

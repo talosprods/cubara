@@ -2460,7 +2460,7 @@ impl WorldGen {
         hash: u64,
     ) -> Option<BlockId> {
         let w = ground.step;
-        let row = y + v - 1;
+        let (row, own) = (y + v - 1, [x, z]);
         let lower = [(-1, 0), (1, 0), (0, -1), (0, 1)]
             .map(|(dx, dz)| [x + dx * w, z + dz * w])
             .map(|[x, z]| (ground.cell_top(x, z, w) < row).then_some([x, z]));
@@ -2489,7 +2489,18 @@ impl WorldGen {
                     for row in y..y + v {
                         let n = faces(c, row);
                         if found.is_none() && pick < n {
-                            found = Some(self.material_in_cell([x, z], c, row, rocks));
+                            // What the column there wears and is made of, in the
+                            // colour of rock of this cell's own column and row.
+                            let wears = self.wears_at_row([x, z], c, row);
+                            let [x, z] = rocks.column(own, c.at);
+                            found = Some(self.material_of(
+                                [x, row, z],
+                                c.surface,
+                                c.cover,
+                                c.water().is_some(),
+                                wears,
+                                rocks,
+                            ));
                         }
                         if found.is_none() {
                             pick -= n;
@@ -3799,20 +3810,6 @@ impl WorldGen {
     /// other aggregate of the ground are this, never a second rule that
     /// happens to agree (`ARCHITECTURE.md` Rule 5).
     pub fn ground_faces(&self, x0: i32, z0: i32, w: i32, n: i32) -> GroundFaces {
-        self.ground_faces_over(&|x, z| self.column(x, z), x0, z0, w, n)
-    }
-
-    /// [`ground_faces`](Self::ground_faces) over the columns `source` gives
-    /// instead of the world's own, so that a test can hand in ground made by
-    /// hand.
-    pub(crate) fn ground_faces_over(
-        &self,
-        source: &dyn Fn(i32, i32) -> Column,
-        x0: i32,
-        z0: i32,
-        w: i32,
-        n: i32,
-    ) -> GroundFaces {
         // Heights are asked for more than once per column (a column is its
         // neighbours' neighbour); when every column is counted they are all
         // in the square and one ring around it, so they are worked out once.
@@ -3820,7 +3817,7 @@ impl WorldGen {
         let side = (w + 2) as usize;
         let grid: Vec<Column> = if exact {
             (0..side * side)
-                .map(|k| source(x0 - 1 + (k % side) as i32, z0 - 1 + (k / side) as i32))
+                .map(|k| self.column(x0 - 1 + (k % side) as i32, z0 - 1 + (k / side) as i32))
                 .collect()
         } else {
             Vec::new()
@@ -3829,7 +3826,7 @@ impl WorldGen {
             if exact {
                 grid[(z - z0 + 1) as usize * side + (x - x0 + 1) as usize]
             } else {
-                source(x, z)
+                self.column(x, z)
             }
         };
 
