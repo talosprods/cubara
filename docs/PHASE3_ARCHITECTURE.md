@@ -2625,6 +2625,10 @@ added; what follows from it:
   column's own *surface*: stone under the soil
   (`a_coarse_riser_is_made_of_level_0s_faces`) -- under the cell's own
   risers, that is: the slope's come first (below, "Measured after").
+  One row is not asked of the cell itself: deeper than its own steps account
+  for, half its width of the tallest, it is the edge of a cliff whose drop is
+  in the cells beside, and wears a face level 0 shows there at those rows
+  (#365).
   `ground_faces` counts the same faces per direction, so a far wall beside
   a sunk quad is mixed from them (`ground_faces_are_level_0s_risers`).
 - **A top wears what §9.6 gave it**: what level 0 shows from above one of
@@ -2809,7 +2813,7 @@ not measured. An accelerator only (§3).
 `a_cells_top_is_its_columns_mean_and_its_summit` (the rule over the columns'
 tops, cells a pit sinks among them); `a_pits_floor_is_the_first_ground_under_the_carved_surface`
 (a column's top is level 0's); `a_coarse_riser_is_made_of_level_0s_faces`
-(slope first, then a pit's wall); `ground_faces_are_level_0s_risers` (pit
+(slope first, a cliff's edge from the cells beside, then a pit's wall); `ground_faces_are_level_0s_risers` (pit
 walls and floor risers among them); `a_coarse_cell_is_cave_only_where_all_its_ground_is`;
 `a_quads_top_is_the_voxel_cells_top` (sunk quads among them);
 `a_morphed_pit_is_closed_and_stands_on_its_parent` and
