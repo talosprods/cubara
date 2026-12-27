@@ -5,32 +5,18 @@
 //! The conditions are written out here again, not asked of the search.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use cubara_server::headless::{Config, Session};
 use cubara_server::Server;
 use cubara_voxel::{Angle, BiomeRegistry};
-use cubara_world::biome::Surfaces;
 use cubara_world::climate::climate;
-use cubara_world::wood::Wood;
-use cubara_world::{World, SEA_LEVEL};
+use cubara_world::SEA_LEVEL;
 
-fn assets() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
-}
-
-/// A server over a new world of `seed` with the lands and their trees, and the names of
-/// the lands.
+/// A server over a new world of the game of `seed`, and the names of the lands.
 fn server(seed: u64) -> (Server, BiomeRegistry) {
     let blocks = cubara_server::assets::load_block_registry();
-    let trees = cubara_server::assets::load_structure_registry();
-    let lands = BiomeRegistry::load(&assets().join("biomes"), &blocks, &trees).expect("biomes");
-    let surfaces = Surfaces::load(&assets(), &blocks).expect("surfaces");
-    let wood = Wood::of_the_lands(&blocks, &lands, &trees.in_a_wood()).expect("the lands' trees");
-    let world = World::with_seed(seed)
-        .with_biomes(Arc::new(surfaces))
-        .with_wood(wood);
-    let mut s = Server::over(world);
+    let lands = cubara_server::assets::load_biome_registry(&blocks);
+    let mut s = Server::over(cubara_server::assets::world(seed));
     s.open(Path::new("cubara-nonexistent-start-test"));
     (s, lands)
 }

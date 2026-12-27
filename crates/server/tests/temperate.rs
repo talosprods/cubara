@@ -86,6 +86,8 @@ fn origin_t_sl(seed: u64) -> i32 {
 /// the climate taken out of the search (the default world starts at humidity
 /// 317), with the reach back at 64 km (seed 639), and with the check of the
 /// column found round the candidate turned round.
+/// Those numbers are of #361's climate. The game's has its zones half as far apart
+/// since the ten lands (#365); the seeds chosen by rule are other ones, the rest are kept.
 ///
 /// The 1,000 seeds of the issue's line are
 /// `every_spawn_is_temperate_on_1000_seeds` below, run once for the pull request

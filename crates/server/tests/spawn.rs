@@ -19,6 +19,15 @@ fn world_with_seed(seed: u64) -> Server {
     s
 }
 
+/// A new world of `seed` without lands. It starts by the rule from before them
+/// (`Server::land_spawn`), which a world with lands falls back on where its own search
+/// finds no place. Where the game's worlds start is asked in `tests/start.rs`.
+fn without_lands(seed: u64) -> Server {
+    let mut s = Server::over(cubara_world::World::with_seed(seed));
+    s.open(std::path::Path::new("cubara-nonexistent-spawn-fixture"));
+    s
+}
+
 fn column(spawn: FixedVec3) -> (i32, i32, i32) {
     let b = |f: cubara_voxel::Fixed| f.to_f32().floor() as i32;
     (b(spawn.x), b(spawn.y), b(spawn.z))
@@ -90,7 +99,7 @@ fn spawn_is_deterministic() {
     }
 }
 
-/// **The default world starts gentle, by a coast, with mountains in reach**
+/// **Without lands the default world starts gentle, by a coast, with mountains in reach**
 /// (#350 decision 9, `CONTINENT_SEED_MIX` provisional): the start `world_spawn`
 /// picks is dry, its relief over 9 x 9 columns 32 apart (+-128 blocks) is
 /// what the gentlest of the first 64 land points gives (measured 50, room to
@@ -104,9 +113,7 @@ fn spawn_is_deterministic() {
 /// bar not moved: where the default world starts is #350's open question.
 #[test]
 fn the_default_world_starts_gentle_by_a_coast_with_mountains_in_reach() {
-    let mut s = Server::new();
-    s.open(std::path::Path::new("cubara-nonexistent-spawn-fixture"));
-    s.new_world(cubara_world::DEFAULT_SEED);
+    let s = without_lands(cubara_world::DEFAULT_SEED);
     let (x, feet, z) = column(s.world_spawn().expect("a spawn"));
     let ground = s.world.surface_height(x, z);
     assert_eq!(feet, ground + 2);
@@ -155,7 +162,8 @@ fn the_default_world_starts_gentle_by_a_coast_with_mountains_in_reach() {
 }
 
 /// **A world whose origin is far out at sea does not make every region out to
-/// the coast to find its start** (#350): the search goes over the coarse
+/// the coast to find its start** (#350), here without lands (with them the search has a
+/// budget, `tests/start.rs`): the search goes over the coarse
 /// ground and asks the fine ground only where that is not clearly under the
 /// sea. Seed 24's origin is about 15 km from land (on the land of world version 9;
 /// seed 10's was on the land before it); every column asked about
@@ -167,9 +175,7 @@ fn the_default_world_starts_gentle_by_a_coast_with_mountains_in_reach() {
 #[test]
 fn a_world_far_out_at_sea_makes_few_regions_to_find_its_start() {
     const BOUND: usize = 40;
-    let mut s = Server::new();
-    s.open(std::path::Path::new("cubara-nonexistent-spawn-fixture"));
-    s.new_world(24);
+    let s = without_lands(24);
     assert!(
         s.world.surface_height(0, 0) < cubara_world::SEA_LEVEL,
         "the origin is not at sea"
