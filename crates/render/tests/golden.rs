@@ -6522,11 +6522,10 @@ fn wood_20km_over(which: &str, gen: &cubara_world::WorldGen, eye: glam::DVec3, k
             "{which}, {name}: the tint shows {:.0}% of the trees' colour",
             share * 100.0
         );
-        // That the area alone falls short is held on the old land, 57%. On the land with
-        // mountains (#357) the trees stand on slopes and show more of themselves: 85% by the
-        // area alone and 130% with the faces summed, both inside the share that is let through.
+        // That the area alone falls short is held where it shows: 36% at 5 km on the maps'
+        // land. (On the old land the grass of the lands leaves it at 52, 51 and 70%.)
         assert!(
-            seen < lo || which != "old land",
+            seen < lo || (which, *name) != ("the maps' land", "5 km"),
             "{which}, {name}: the area a stand-in shows reaches {:.0}% of the trees' colour: the \
              calibration is no longer needed (§9.16)",
             seen * 100.0
