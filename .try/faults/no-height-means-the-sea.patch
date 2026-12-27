@@ -1,0 +1,13 @@
+diff --git a/crates/world/src/worldgen/ores.rs b/crates/world/src/worldgen/ores.rs
+index 8b39b7c0..b454d2dd 100644
+--- a/crates/world/src/worldgen/ores.rs
++++ b/crates/world/src/worldgen/ores.rs
+@@ -139,7 +139,7 @@ impl TerrainBlocks {
+             self.ores.push(OreGen {
+                 block,
+                 replaces,
+-                max_y: def.max_y.unwrap_or(i32::MAX),
++                max_y: def.max_y.unwrap_or(40),
+                 threshold_milli: def.threshold,
+                 freq_milli: def.freq,
+                 seed_mix: ore_seed_mix(&def.name),

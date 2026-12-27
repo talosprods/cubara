@@ -1,0 +1,12 @@
+diff --git a/assets/ores/iron.ron b/assets/ores/iron.ron
+index aab64da3..090e1a69 100644
+--- a/assets/ores/iron.ron
++++ b/assets/ores/iron.ron
+@@ -16,6 +16,7 @@
+ Ore(
+     name:      "cubara:iron_ore",
+     replaces:  "cubara:stone",
++    max_y:     Some(40),
+     threshold: 800,
+     freq:      350,
+ )

@@ -1,0 +1,13 @@
+diff --git a/crates/world/src/worldgen/ores.rs b/crates/world/src/worldgen/ores.rs
+index 8b39b7c0..5d9f4f60 100644
+--- a/crates/world/src/worldgen/ores.rs
++++ b/crates/world/src/worldgen/ores.rs
+@@ -167,7 +167,7 @@ impl WorldGen {
+             return stone;
+         }
+         for ore in ores.iter() {
+-            if ore.replaces != stone || y > ore.max_y {
++            if ore.replaces != stone || y > ore.max_y + 40 {
+                 continue;
+             }
+             let freq = ore.freq_milli as f32 * 0.001;

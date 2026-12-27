@@ -1,0 +1,13 @@
+diff --git a/crates/world/src/worldgen/rocks.rs b/crates/world/src/worldgen/rocks.rs
+index 4e895e0f..a0b75cb8 100644
+--- a/crates/world/src/worldgen/rocks.rs
++++ b/crates/world/src/worldgen/rocks.rs
+@@ -92,7 +92,7 @@ impl<'a> Rocks<'a> {
+         lo: [i32; 3],
+         hi: [i32; 3],
+     ) -> Self {
+-        let ores = OreSet::EMPTY;
++        let ores = blocks.ores;
+         let blocks = TerrainBlocks { ores, ..blocks };
+         let corners = RefCell::new(None);
+         Self::new(gen, blocks, |layers| {
