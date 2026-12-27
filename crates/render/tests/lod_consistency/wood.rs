@@ -20,14 +20,16 @@ use super::trees::{
 /// The same two for each kind of tree by itself, in the order of a wood: oak, acacia,
 /// birch, giant, jungle tree, spruce. The oak's are the bounds above. The others are a
 /// little over what is measured, chosen, not derived: an acacia's flat plates lose the
-/// most outline to fewer boxes, a birch's loose crown the most of its shade.
+/// most outline to fewer boxes, a birch's loose crown the most of its shade, and a spruce
+/// is a fir to here and a cone beyond (measured 0.63: a fir beyond too would be 14 faces
+/// more for every far spruce).
 const OF_A_KIND: [(f64, f64); 6] = [
     (OUTLINE, 2.0),
     (0.43, 3.1),
     (OUTLINE, 4.7),
     (OUTLINE, 2.0),
     (OUTLINE, 3.5),
-    (OUTLINE, 2.0),
+    (0.65, 2.0),
 ];
 
 /// Trees with each form of crown.
