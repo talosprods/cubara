@@ -20,14 +20,16 @@ use super::trees::{
 /// The same two for each kind of tree by itself, in the order of a wood: oak, acacia,
 /// birch, giant, jungle tree, spruce. The oak's are the bounds above. The others are a
 /// little over what is measured, chosen, not derived: an acacia's flat plates lose the
-/// most outline to fewer boxes, a birch's loose crown the most of its shade.
+/// most outline to fewer boxes, a birch's loose crown the most of its shade, and a spruce
+/// is a fir to here and a cone beyond (measured 0.63: a fir beyond too would be 14 faces
+/// more for every far spruce).
 const OF_A_KIND: [(f64, f64); 6] = [
     (OUTLINE, 2.0),
     (0.43, 3.1),
     (OUTLINE, 4.7),
     (OUTLINE, 2.0),
     (OUTLINE, 3.5),
-    (OUTLINE, 2.0),
+    (0.65, 2.0),
 ];
 
 /// Trees with each form of crown.
@@ -275,8 +277,9 @@ fn a_tree_of_every_kind_has_the_next_forms_outline() {
 /// is measured, chosen, not derived. **Higher than with the far boxes sought by what they
 /// held** (0.17 to 0.40), which for many forms were the last ring's own two boxes and so off
 /// by nothing: the far boxes are now sought by the crown's outline from the side, the last
-/// ring's are not. What holds them to the crown is `a_far_tree_has_the_shape_of_its_kind`.
-const FAR_FORM: [f64; 6] = [0.67, 0.74, 0.67, 0.52, 0.63, 0.69];
+/// ring's are not, but for the spruce's cone (the last one, back within what it was).
+/// What holds them to the crown is `a_far_tree_has_the_shape_of_its_kind`.
+const FAR_FORM: [f64; 6] = [0.67, 0.74, 0.67, 0.52, 0.63, 0.37];
 
 /// **A tree's far form has the outline of its kind**: the step from the boxes of the last
 /// ring to the two boxes on the far terrain, each crown by itself.
