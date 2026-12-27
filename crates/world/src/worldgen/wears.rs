@@ -144,6 +144,7 @@ impl QuadSky<'_> {
 /// (`what_a_slope_bares`): a top keeps most of its ground, a wall turns to stone.
 const BARE_TOPS: [f32; 3] = [0.65, 1.65, 0.1];
 const BARE_WALLS: [f32; 3] = [0.45, 1.75, 0.9];
+pub static WALL_LINE: std::sync::Mutex<[f32; 3]> = std::sync::Mutex::new(BARE_WALLS);
 
 impl From<&Ground> for Place {
     fn from(own: &Ground) -> Self {
@@ -629,7 +630,7 @@ impl WorldGen {
         let fall = (east - west).abs().max((south - north).abs()) as f32 / (2 * q) as f32;
         let share =
             |[from, to, most]: [f32; 3]| most * ((fall - from) / (to - from)).clamp(0.0, 1.0);
-        [share(BARE_TOPS), share(BARE_WALLS)]
+        [share(BARE_TOPS), share(*WALL_LINE.lock().unwrap())]
     }
 
     /// **A chunk asks once** (§6.3): the one biome of every column of the square of

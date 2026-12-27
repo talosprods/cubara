@@ -1094,3 +1094,32 @@ fn the_flowers_of_a_drift_are_strewn() {
         );
     }
 }
+
+#[test]
+#[ignore]
+fn a_whole_mountains_lines_on_steep_quads() {
+    let grounds = Arc::new(surfaces());
+    for line in [
+        [0.45, 1.75, 0.9],
+        [0.45, 1.75, 0.45],
+        [0.75, 1.75, 0.9],
+        [1.0, 1.75, 0.9],
+        [1.25, 2.0, 0.9],
+        [8.0, 9.0, 0.0],
+    ] {
+        *crate::worldgen::wears::WALL_LINE.lock().unwrap() = line;
+        let mut sum = [0.0f64; 3];
+        for (seed, at) in STEEPEST {
+            let gen = WorldGen::new(seed).with_biomes(Arc::clone(&grounds));
+            for (_, _, _, wall, between) in steep_quads(&gen, 5, at, 0, 0.75).into_iter().take(8) {
+                let add = [1.0, wall, between];
+                sum.iter_mut().zip(add).for_each(|(sum, v)| *sum += v);
+            }
+        }
+        println!(
+            "STEEP {line:?}: walls {:.3} for {:.3}",
+            sum[1] / sum[0],
+            sum[2] / sum[0]
+        );
+    }
+}
