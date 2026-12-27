@@ -432,7 +432,10 @@ The level of a corner is a share of the light the hour lays on its face (§7.2).
 ```wgsl
 // light.wgsl. 0.8 of the brightness on screen a level: 0.8^2.2 in the linear light the shader works in.
 fn sky_curve(level: f32) -> f32 { return select(exp2(-0.70823 * (15.0 - level)), 1.0, level >= 15.0); }
-fn seen_light(sky: f32, hour: vec3<f32>) -> vec3<f32> { return max(hour * sky, min(hour, frame.dark.rgb)); }
+fn seen_light(sky: f32, hour: vec3<f32>) -> vec3<f32> {
+    let share = mix(sky, sqrt(sky), frame.ambient.w);   // .w: how much of the night it is, as the stars show it
+    return max(hour * share, min(hour, frame.dark.rgb));
+}
 
 // mesh.wgsl, vs_main, after `lit_ao`; `turned` is how far the corner is through the rings' band (§6.2)
 let sky = mix(sky_curve(own_sky), sky_curve(parent_sky), turned);
@@ -444,6 +447,7 @@ out.haze_blend.x = max(haze * sky, moving_fog);     // or a black cave wall glow
 - **Nothing is added per pixel, and the words between the stages stay eleven.** The light was two flat words (three half floats) and one smooth one, the shade; it is three smooth ones with the shade in them, and the pixel does no unpacking. About 20 operations a vertex
   are added. On the quiet M3 an extra compare, select and multiply in this very vertex stage read -0.1 and -0.2% (¹²⁸), a test per node -0.3 to -0.4% (¹²⁶ [R]). So budget 0.004 ms for this step and for step 4 each, and measure them apart (§11.3).
 - With all levels 15 a face has the hour's light and nothing else, to the bit: `sky` is 1 there, and what is taken from the dark is no more than that light. The far terrain is always 15 and does not change.
+- **By night the share is nearer its square root.** Under leaves (level 12) the share is 0.23, and of a night's light that left a closed wood as black as a cave: 85% of a picture in the rainforest under 8 of 255, and no telling a trunk from a gap. By night it is 0.48. The dark itself does not move, so the end of a cave is what it was, and level 15 is 1 either way, so under the open sky nothing changes. Higher levels in a cave's mouth are lighter by night than they were, and never lighter than the open. PROVISIONAL. (*Rejected: lifting the dark with the level*, `dark * (1 + 8.7 * share)`: the pictures hardly moved.)
 - `0.8 a level` is the classic game's old rule ([S: the classic game's wiki, page Light]), read as brightness on screen.
 - **The dark has no side** (`sky.rs`'s `dark`). Until the land answered the sky (§7.1) the dark was a share of the face's own light, one number for its three colours, and that was enough: the light of an hour had one colour. Now a wall that looks to the
   sunset is gold and one that looks away is blue, and a share of that is a sunset shining into a cave through the whole mountain. So the dark is a colour a frame, the same on every face: a share of the shade on the side away from the sun, no
@@ -544,19 +548,20 @@ jumps at dusk. All numbers PROVISIONAL.
 |---|---|---|---|---|---|---|---|---|
 | 00:00 | moon | (0.36, 0.52, 1.00) | 0.105 | (0.010, 0.014, 0.040) | (0.007, 0.0105, 0.028) | the same | (0.004, 0.0055, 0.014) | (0.008, 0.024, 0.084) |
 | 02:15, 21:45 | moon | the same | 0.105 | the same | the same | the same | the same | the same |
-| 03:15, 20:45 | moon | the same | 0.03 | (0.125, 0.058, 0.085) | (0.17, 0.07, 0.08) | (0.026, 0.032, 0.08) | (0.03, 0.02, 0.03) | (0.028, 0.055, 0.158) |
-| 03:45, 20:15 | none | moon before, (1.00, 0.40, 0.14) after | 0 | (0.60, 0.16, 0.115) | (0.62, 0.22, 0.12) | (0.085, 0.08, 0.19) | (0.14, 0.07, 0.06) | (0.099, 0.156, 0.391) |
-| 04:30, 19:30 | sun | (1.00, 0.56, 0.24) | 0.90 | (1.32, 0.46, 0.13) | (0.60, 0.33, 0.20) | (0.17, 0.165, 0.30) | (0.22, 0.15, 0.14) | (0.620, 0.380, 0.300) |
-| 05:15, 18:45 | sun | (1.00, 0.78, 0.50) | 0.95 | (1.02, 0.46, 0.19) | (0.46, 0.36, 0.28) | (0.23, 0.25, 0.36) | (0.27, 0.23, 0.21) | (0.540, 0.560, 0.620) |
-| 06:30, 17:30 | sun | (1.00, 0.93, 0.80) | 0.80 | (0.56, 0.42, 0.34) | (0.37, 0.36, 0.34) | (0.31, 0.33, 0.39) | (0.28, 0.27, 0.27) | (0.45, 0.62, 0.80) |
-| 08:00 to 16:00 | sun | white | 0.75 | 0.42 | 0.35 | 0.35 | 0.28 | (0.45, 0.62, 0.80) |
+| 03:15, 20:45 | moon | the same | 0.03 | (0.09, 0.064, 0.09) | (0.17, 0.07, 0.08) | (0.026, 0.032, 0.08) | (0.03, 0.02, 0.03) | (0.028, 0.055, 0.158) |
+| 03:45, 20:15 | none | moon before, (1.00, 0.40, 0.14) after | 0 | (0.34, 0.22, 0.15) | (0.62, 0.22, 0.12) | (0.085, 0.08, 0.19) | (0.14, 0.07, 0.06) | (0.099, 0.156, 0.391) |
+| 04:30, 19:30 | sun | (1.00, 0.56, 0.24) | 0.90 | (0.95, 0.52, 0.28) | (0.60, 0.33, 0.20) | (0.17, 0.165, 0.30) | (0.22, 0.15, 0.14) | (0.620, 0.380, 0.300) |
+| 05:15, 18:45 | sun | (1.00, 0.78, 0.50) | 0.95 | (0.80, 0.50, 0.30) | (0.46, 0.36, 0.28) | (0.23, 0.25, 0.36) | (0.27, 0.23, 0.21) | (0.540, 0.560, 0.620) |
+| 06:30, 17:30 | sun | (1.00, 0.93, 0.80) | 0.80 | (0.56, 0.42, 0.34) | (0.53, 0.51, 0.49) | (0.44, 0.47, 0.56) | (0.28, 0.27, 0.27) | (0.45, 0.62, 0.80) |
+| 08:00 to 16:00 | sun | white | 0.75 | 0.42 | 0.50 | 0.50 | 0.28 | (0.45, 0.62, 0.80) |
 
 **The land answers the sky.** The shade was one colour with a floor and a ceiling, so under a golden evening every wall was the same blue grey and the grass stayed dull green. Now a face has the light of that part of the sky it looks at:
 
 - **A wall** that looks to the sun's side is warm, one that looks away is blue violet, and one between them is between them. (*Rejected: one between that leans to the warm side.* The green strip on the side of a grass block is 12 to 16 degrees of hue less teal beside its golden top then, but the narrow sides of a stepped cliff become bright lines: 3.6 times the red light of the broad ones where it is 2.7.) Their hue is what the sky's colours (§7.3) give over all that such a wall sees, against the same at noon; made stronger toward a low sun, as those are.
-- **The top of the land** gets more of a low sun than its angle would give a flat board: grass and soil are rough and stand up into it. That is what turns the grass golden at 19:15 and brown at 20:15.
-- **Water is smooth**, and gets the mean of all sides instead (`Shade::on_water`). Gilded as the grass it was mud.
-- By day nothing has a side: from 08:00 to 16:00 the four numbers are the old two and their middle, and the sum is the old one.
+- **The top of the land** gets more of a low sun than its angle would give a flat board: grass and soil are rough and stand up into it. That turns the grass golden at 19:15, and no further: at (1.32, 0.46, 0.13), ten times more red than blue and most of the light on flat ground, grass was mustard, sand traffic-cone orange, and the evening as bright as noon. Now the gold is on the faces that look at the sun, grass stays within 20 degrees of hue of its noon colour (OKLab) at every minute, no ground gets more than 1.6 times as strong in colour, and flat ground only darkens from 17:00 to 21:00 (`a_low_sun_leaves_each_land_its_colour`). PROVISIONAL.
+- **The side of a step** had 0.35 of sky light under a top of 1.14, so every gentle slope was hatched in dark lines. By day it has 0.50 (and 06:30's walls in the same measure): the top is 2.3 times the side in shade, where it was 3.3, and a canyon's wall in shade stays in shade (`the_side_of_a_step_is_in_shade_and_not_in_the_dark`). PROVISIONAL.
+- **Water is smooth**, and gets the mean of all sides instead (`Shade`'s `water`, from the walls before the day's are lifted). Gilded as the grass it was mud.
+- By day nothing has a side: from 08:00 to 16:00 the walls are one number, and the top and the underside are the old ones.
 
 **The night is dark and cold.** Of three nights the bluest was chosen first (2026-12-23), because it showed the outlines best. The owner, on that night: *"schaduwen en contouren zijn gaaf, maar het moet niet welkom voelen om naar buiten te gaan"*. So what the moon reaches keeps its light, a colder one, and what it does not reach is next to black:
 the outlines come from the contrast now and not from a glow that was everywhere. On the screen a stone wall in the shade is (4, 7, 19) at midnight, where it was (14, 26, 47), and grass under the moon (10, 37, 34), where it was (11, 46, 45) [C].

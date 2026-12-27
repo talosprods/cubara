@@ -6531,9 +6531,12 @@ fn wood_20km_over(which: &str, gen: &cubara_world::WorldGen, eye: glam::DVec3, k
 
 /// The share of the trees' colour [`a_fading_wood_keeps_its_colour_out_to_20_km`]
 /// lets the tint show. **Chosen, not derived**: round what the build
-/// measures (M3; 94%, 98% and 115% at 2.2, 5 and 20 km), and over what the
-/// area a stand-in shows reaches (63%, 65% and 78%).
-const FAR_WOOD_SHARE: (f64, f64) = (0.85, 1.3);
+/// measures (79%, 78% and 103% at 2.2, 5 and 20 km), and over what the area a
+/// stand-in shows reaches (52%, 51% and 70%). Before the walls of a block had
+/// 0.5 of the sky's light by day the two were 94%, 98% and 115%, and 63%, 65%
+/// and 78%: lighter sides leave the trees less to move the colour by (-0.96
+/// of 255 at 2.2 km).
+const FAR_WOOD_SHARE: (f64, f64) = (0.74, 1.3);
 
 /// MEASUREMENT (issue #476): [`a_fading_wood_keeps_its_colour_out_to_20_km`]
 /// from every eye of [`FADING_EYES`], with the game's fade and both area
@@ -7780,11 +7783,15 @@ fn no_hour_shines_into_the_dark() {
             let now = clear_hour(Some(t));
             let hour = hours_light(what, &now);
             let dark = cubara_render::sky::dark(&now).min(hour);
+            let night = now.heavens.expect("an hour has a sky").stars;
             let mut above = [255.0f32; 3];
             for sky in [15u32, 14, 12, 8, 0] {
                 let frame = picture(what, sky, now).expect("a GPU");
                 let light = middle_light(&frame, 32);
-                let want = own * (hour * 0.8f32.powf(2.2 * (15 - sky) as f32)).max(dark);
+                let share = 0.8f32.powf(2.2 * (15 - sky) as f32);
+                // By night the share is nearer its square root.
+                let share = share + (share.sqrt() - share) * night;
+                let want = own * (hour * share).max(dark);
                 let seen = light.map(srgb_of);
                 eprintln!("{what} at {name}, level {sky}: {light:?}, for {want}");
                 for c in 0..3 {
@@ -7812,6 +7819,27 @@ fn no_hour_shines_into_the_dark() {
     assert!(
         red_at_dusk[1] > 2.0 * red_at_dusk[2],
         "a wall to the west and one to the east are as red at dusk: {red_at_dusk:?}"
+    );
+}
+
+/// **A wood at night has shapes, and is still a wood at night** (design
+/// §6.3). At eleven at night ground under leaves (level 12) shows between two
+/// and three fifths of the light it has in the open, where it showed under a
+/// quarter and could not be told from a cave. Chosen, not derived. That a
+/// cave's dark is what it was, is `no_hour_shines_into_the_dark`'s.
+#[test]
+fn a_wood_at_night_has_shapes() {
+    let night = clear_hour(Some(23.0 / 24.0));
+    let [wood, open] =
+        [12, 15].map(|sky| daylight_picture(false, sky, night).map(|f| middle_light(&f, 32)[1]));
+    let (Some(wood), Some(open)) = (wood, open) else {
+        headless::skip_or_require_gpu("a_wood_at_night_has_shapes");
+        return;
+    };
+    eprintln!("green at 23:00: under leaves {wood}, in the open {open}");
+    assert!(
+        (0.4..=0.6).contains(&(wood / open)),
+        "under leaves {wood}, in the open {open}"
     );
 }
 
@@ -8774,6 +8802,7 @@ fn assert_ridges(name: &str, eye: glam::Vec3, look: glam::Vec3, t: f32, edges: u
             up: all_round,
             down: all_round,
             walls: [all_round; 2],
+            water: all_round,
         },
         ..lighting
     };

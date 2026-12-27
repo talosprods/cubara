@@ -832,7 +832,10 @@ fn running_water_is_in_the_light_of_its_cell() {
                 let what = format!("{what}, foam {foam}, hour {hour}");
                 let full = hours_light(corner, &now);
                 let dark = cubara_render::sky::dark(&now).min(full);
-                let shaded = (full * 0.8f32.powf(2.2 * 3.0)).max(dark);
+                // By night the share under leaves is nearer its square root.
+                let night = now.heavens.expect("an hour has a sky").stars;
+                let under = 0.8f32.powf(2.2 * 3.0);
+                let shaded = (full * (under + (under.sqrt() - under) * night)).max(dark);
                 let (shade, cave) = (shade[i].2, cave[i].2);
                 for c in 0..3 {
                     let [full, shaded, dark] = [full, shaded, dark].map(|l| f64::from(l[c]));

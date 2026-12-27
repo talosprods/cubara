@@ -2314,9 +2314,13 @@ fn top_shade_by_riser_report() {
 ///
 /// | level | tops: worst, bound | sides: worst, bound |
 /// |---|---|---|
-/// | 1 | 0.99, 1.25 | 1.21, 1.5 |
-/// | 2 | 2.0076, 2.01 | 1.20, 1.5 |
-/// | 3 | 2.60, 2.75 | 3.22, 3.25 (the bound #423 chose, unchanged) |
+/// | 1 | 0.99, 1.25 | 1.68, 1.7 |
+/// | 2 | 2.03, 2.05 | 1.20, 1.5 |
+/// | 3 | 2.60, 2.75 | 3.32, 3.35 |
+///
+/// (The sides' worst and level 2's tops are as measured with the walls of a
+/// block at 0.5 of the sky's light by day; at 0.35 they were 1.21, 2.0076 and
+/// 3.22. A brighter side shows the same difference as more steps of 255.)
 ///
 /// (Before #430, against the chunk-blind level 0: 1.48 / 1.51, 1.93 / 1.63,
 /// 2.98 / 3.12. The bounds #423 asserted were 2.0, 2.0 and 3.0 / 3.25.)
@@ -2339,7 +2343,7 @@ fn top_shade_by_riser_report() {
 /// a few dozen faces is a sample of level 0's mix (the 3.22: a cliff's +X,
 /// 2.40 of it the materials alone).
 /// Tightening these numbers is tightening those.
-const T3_ALLOWED: [(u32, f64, f64); 3] = [(1, 1.25, 1.5), (2, 2.01, 1.5), (3, 2.75, 3.25)];
+const T3_ALLOWED: [(u32, f64, f64); 3] = [(1, 1.25, 1.7), (2, 2.05, 1.5), (3, 2.75, 3.35)];
 
 /// **T3** (`docs/PROPOSAL_LOD_TRANSITIONS.md` §6, #423 decision 3): *a
 /// coarse node averages like its blocks* -- the area-weighted lit colour of

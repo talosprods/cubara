@@ -27,7 +27,7 @@ fn block_light(face: u32) -> vec3<f32> {
 }
 
 // On such a face of water: a smooth surface, that a low sun does not gild as it
-// does the top of the land (`Shade::on_water`), and that keeps less of its light
+// does the top of the land (`Shade`'s `water`), and that keeps less of its light
 // in the dark, for no lake outshines the sky over it (`sky.rs`'s `water_share`).
 fn water_light(face: u32) -> vec3<f32> {
     return frame.faces[face + 6u].rgb;
