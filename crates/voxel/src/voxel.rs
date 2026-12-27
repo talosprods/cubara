@@ -3805,11 +3805,31 @@ mod tests {
         assert_eq!(shades(leaf, under, Face::PosZ), [3], "a slit in the shade");
         assert_eq!(
             shades(leaf, crate::MAX_LIGHT, Face::PosZ),
-            [1],
+            [1, 3],
             "in the open light"
         );
         assert!(shades(stone, under, Face::PosZ)[0] < 3, "a wall of rock");
-        assert_eq!(shades(leaf, under, Face::NegY), [1], "the row's underside");
+        // An underside deep in a corner: walls on three sides of the cell under a leaf.
+        let mut chunk = empty();
+        chunk.set(5, 5, 4, leaf);
+        [(4, 4, 4), (6, 4, 4), (5, 4, 3)]
+            .into_iter()
+            .for_each(|(x, y, z)| chunk.set(x, y, z, leaf));
+        let light = MeshLight::Uniform(CellLight {
+            sky: under,
+            parent_sky: under,
+            block: 0,
+        });
+        let mesh = chunk.build_mesh_lit(&ctx(&wood), no, no, no, beside, None, light);
+        let underside = mesh
+            .opaque
+            .quads()
+            .find(|q| q[0].face() == Face::NegY && q.iter().all(|v| v.y() == 5 && v.x() >= 5));
+        let underside = underside.expect("the underside of the leaf");
+        assert!(
+            underside.iter().all(|v| v.ao() == 1),
+            "an underside keeps it"
+        );
     }
 
     /// **A leaf of a wood has one shade a face** and one of its two lights: a row of leaves
