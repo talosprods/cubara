@@ -7293,6 +7293,30 @@ pub(crate) mod tests {
         [whole, soil, stone]
     }
 
+    /// The side faces level 0 shows at the rows `y..y + v` of the four cells beside
+    /// the one `step` wide at `(x, z)` that stand lower than those rows, by layer.
+    fn shown_beside(gen: &WorldGen, [x, y, z]: [i32; 3], step: i32, v: i32) -> [u64; 3] {
+        let round = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        let mut shown = [0u64; 3];
+        for (dx, dz) in round {
+            let (x, z) = (x + dx * step, z + dz * step);
+            if gen.cell_top(x, z, step) >= y + v - 1 {
+                continue;
+            }
+            for (x, z) in WorldGen::sample_columns(x, z, step, step) {
+                let c = gen.column(x, z);
+                for (dx, dz) in round {
+                    let below = gen.column(x + dx, z + dz).surface;
+                    for row in y.max(below + 1)..=(y + v - 1).min(c.top) {
+                        let layer = gen.layer_at(c.surface, c.cover, c.water_top.is_some(), row);
+                        shown[layer as usize] += 1;
+                    }
+                }
+            }
+        }
+        shown
+    }
+
     #[test]
     fn a_coarse_riser_is_made_of_level_0s_faces() {
         /// **Chosen, not derived**: a hash picks one face per cell, so the
@@ -7336,7 +7360,7 @@ pub(crate) mod tests {
             // layer the cell that stands for them wears.
             let (mut level0, mut coarse) = ([0u64; 3], [0u64; 3]);
             let (mut bare, mut reach, mut tops, mut walls) = (0u32, 0u32, 0u32, 0u32);
-            let mut seals = 0u32;
+            let (mut seals, mut edge) = (0u32, 0u32);
             let games = lands.iter().take(1).zip(&pit);
             for ((_, gen), &(mx, mz)) in lands.iter().zip(&mountains).chain(games) {
                 let (ox, oz) = (mx.div_euclid(size) * size, mz.div_euclid(size) * size);
@@ -7526,6 +7550,45 @@ pub(crate) mod tests {
                                             seals += 1;
                                             continue;
                                         }
+                                        // Deeper than the cell's own steps account
+                                        // for, half its width of the tallest: the
+                                        // edge of a cliff whose drop is in the cells
+                                        // beside. What stands for these rows is what
+                                        // level 0 shows there of those that stand
+                                        // lower; where it shows nothing, the lowest
+                                        // column's own ground at this depth.
+                                        let steps = columns.iter().flat_map(|(c, around)| {
+                                            around.iter().map(|n| (c.top - n.surface, n.surface))
+                                        });
+                                        let (tallest, lowest) = steps
+                                            .fold((0, i32::MAX), |(tall, low), (drop, n)| {
+                                                (tall.max(drop), low.min(n))
+                                            });
+                                        if row <= lowest - tallest * step / 2 {
+                                            let shown = shown_beside(&gen, [x0, y, z0], step, v);
+                                            if shown.iter().sum::<u64>() > 0 {
+                                                assert!(
+                                                    shown[wears as usize] > 0,
+                                                    "{at}: wears {wears:?}, which no face of the \
+                                                     lower cells beside shows ({shown:?})"
+                                                );
+                                            } else {
+                                                let (_, c) = columns
+                                                    .iter()
+                                                    .map(|c| c.0)
+                                                    .enumerate()
+                                                    .min_by_key(|&(k, c)| (c.top, k))
+                                                    .unwrap();
+                                                let wet = c.water_top.is_some();
+                                                assert_eq!(
+                                                    wears,
+                                                    gen.layer_at(c.surface, c.cover, wet, row),
+                                                    "{at}: no face beside, its own ground there"
+                                                );
+                                            }
+                                            edge += 1;
+                                            continue;
+                                        }
                                         assert!(
                                         all[wears as usize] > 0,
                                         "{at}: wears {wears:?}, which none of the cell's level-0 faces shows ({all:?})"
@@ -7584,7 +7647,7 @@ pub(crate) mod tests {
             let total: u64 = level0.iter().sum();
             let share = |n: u64| n as f64 / total as f64;
             println!(
-                "step {step}: {total} faces, level 0 {:.3?}, the cells {:.3?}; {bare} cells with none, {reach} under their lowest column, {walls} on a pit's wall, {tops} top cells, {seals} sealed",
+                "step {step}: {total} faces, level 0 {:.3?}, the cells {:.3?}; {bare} cells with none, {edge} at a cliff's edge, {reach} under their lowest column, {walls} on a pit's wall, {tops} top cells, {seals} sealed",
                 level0.map(share),
                 coarse.map(share)
             );
