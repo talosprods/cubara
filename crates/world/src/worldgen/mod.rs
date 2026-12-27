@@ -1143,7 +1143,7 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// **19** (issue #365, `docs/BIOMES.md`): the ten lands. The climate has half the scale
 /// and a steeper fall with height, so the rivers, the lakes and the canyons' floors that
 /// it draws lie elsewhere; the ground wears what its land wears, and every land grows
-/// trees of its own. Every column may change.
+/// trees of its own. Iron lies at every height. Every column may change.
 pub const WORLDGEN_VERSION: u32 = 19;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
@@ -8549,31 +8549,23 @@ pub(crate) mod tests {
         );
     }
 
+    /// **A coarse cell is never ore** (`docs/ROCK_LAYERS.md` §3): a speck of it would be a
+    /// patch 2, 4 or 8 blocks wide on the wall. The land of levels 1 to 3 is, cell for
+    /// cell, that of a world without ore, though its blocks do hold some.
     #[test]
-    fn lod_nodes_do_contain_ore() {
-        // The deliberate opposite of `lod_nodes_contain_no_tree_blocks`. A
-        // structure must not appear at level > 0 (one stray voxel); a material
-        // must, or distant terrain would be a different colour than near
-        // terrain and the LOD boundary would be visible as a seam.
+    fn a_coarse_cell_is_never_ore() {
         let gen = WorldGen::new(0x5EED);
-        let blocks = ore_blocks();
         // The node (a multiple of 128) round dry land found by rule.
         let (x0, z0) = places::dry_land(&gen);
-        let node = gen.generate(
-            [x0.div_euclid(128) * 128, 0, z0.div_euclid(128) * 128],
-            8,
-            blocks,
-        );
-        let mut any = false;
-        for z in 0..Chunk::SIZE {
-            for y in 0..Chunk::SIZE {
-                for x in 0..Chunk::SIZE {
-                    if node.get(x, y, z) == ORE {
-                        any = true;
-                    }
-                }
-            }
+        let origin = [x0, 0, z0].map(|v| v.div_euclid(128) * 128);
+        let near = gen.generate(origin, 1, ore_blocks());
+        let mut blocks = (0..Chunk::VOLUME).map(|i| near.get(i & 15, i >> 4 & 15, i >> 8));
+        assert!(blocks.any(|block| block == ORE), "no ore near by");
+        for level in 1..=3 {
+            let v = crate::node::NodeKey::new(level, [0; 3]).cell_height_blocks();
+            let ours = gen.generate_aniso(origin, 1 << level, v, ore_blocks());
+            let bare = gen.generate_aniso(origin, 1 << level, v, test_blocks());
+            assert!(ours == bare, "ore at level {level}");
         }
-        assert!(any, "no ore in an LOD node -- §6 wants ore at every level");
     }
 }

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use cubara_server::Server;
 use cubara_sim::{Player, PlayerId};
 use cubara_voxel::rock::ROCKS;
-use cubara_voxel::{Angle, FixedVec3};
+use cubara_voxel::{Angle, Chunk, FixedVec3};
 
 /// High enough that nothing is there.
 const SKY: i32 = 400;
@@ -151,6 +151,39 @@ fn every_pick_opens_what_the_table_says() {
                 "{pick} on {ore}: {got:?}"
             );
         }
+    }
+}
+
+/// **Iron lies at every height, as much of it on high land as under the sea**: nothing
+/// about an ore changes with height (`ROCK_LAYERS.md` §0). The first hour needs it: the
+/// default world starts more than 500 blocks up.
+#[test]
+fn iron_lies_at_every_height() {
+    let (s, _) = fixture();
+    let start = s.world_spawn().expect("a start").to_f32();
+    let id = |name| s.blocks_registry.as_deref().expect("assets").id_of(name);
+    let (stone, iron) = (id("cubara:stone"), id("cubara:iron_ore"));
+    let ground = start[1] as i32;
+    assert!(ground > 500, "the start is at {ground}: take higher land");
+    for y in [-80, 0, 48, 160, 320, ground - 48] {
+        let (mut rock, mut ore) = (0, 0);
+        for i in 0..9 {
+            let by = [i % 3 * 16, 0, i / 3 * 16];
+            let at = [0, 1, 2].map(|a| [start[0] as i32, y, start[2] as i32][a] + by[a]);
+            let origin = at.map(|v| v.div_euclid(16) * 16);
+            let chunk = s.world.worldgen().generate(origin, 1, s.terrain());
+            for b in 0..Chunk::VOLUME {
+                let block = Some(chunk.get(b & 15, b >> 4 & 15, b >> 8));
+                rock += usize::from(block == stone || block == iron);
+                ore += usize::from(block == iron);
+            }
+        }
+        let share = ore as f64 / rock as f64;
+        assert!(rock > 9 * 2048, "{rock} blocks of rock at y {y}");
+        assert!(
+            (0.005..0.02).contains(&share),
+            "{share} of it iron at y {y}"
+        );
     }
 }
 

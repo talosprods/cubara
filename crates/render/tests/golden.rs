@@ -806,9 +806,8 @@ fn iron_ore_is_visible_in_a_cave_wall() {
     // and then for a viewpoint with clear line of sight to it. This vein is at
     // (-31, 17, 5) with 160 of the 343 cells in a 7³ box around it open.
     //
-    // Note the ore is *below* the surface by construction (`max_y: 40`), which
-    // is why none of the other goldens moved when ore was switched on -- they
-    // all frame the surface, and ore never surfaces.
+    // Ore shows where rock does: a cave's wall here, a cliff in the pictures of
+    // high land.
     let world = World::over_test_land(119);
     let eye = glam::vec3(-25.5, 17.5, 5.5);
     let target = glam::vec3(-31.0, 17.5, 5.5);
