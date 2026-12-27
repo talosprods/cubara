@@ -869,6 +869,9 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 6 | `a_desert_has_water_within_ten_km_nine_times_in_ten` (8 worlds; it sets `SPRING`) | no oasis, or one round every corner (over 99%) |
 | 6 | `a_delta_is_open_land` (a fifth of the trees beside it, at most) | `delta_at` is not read |
 | 7 | `a_volcano_is_dark_from_afar` (near and far the same share of basalt, on a cone in a jungle and on one in the cold) | the far cone is grey or green; the tree line decides where a cone is bare |
+| 8 | `a_joined_client_has_the_servers_land`, `a_world_without_its_lands_is_another` | who joins makes the land of the seed alone: grass under them where the others see sand, and no trees |
+| 8 | `a_save_of_an_older_worldgen_version_is_set_aside_untouched` | a world of before the ten lands is opened on them, or changed |
+| 8 | `every_kind_of_tree_holds_its_own_crown`, `a_felled_tree_takes_nothing_from_the_wood_round_it`, `a_row_of_crowns_loses_only_what_hung_by_the_log` (`SEASONS.md` §8.4) | every kind's leaves hang by the oak's reach, and a wood sheds round a tree that is felled |
 
 New golden pictures: `wood_from_inside` and `wood_from_a_hill` (1), `beach` and `two_biomes_reach_the_horizon` (3), `ten_grounds` (4), `six_trees` (5), `desert_river` and `oasis` (6).
 
