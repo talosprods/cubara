@@ -494,34 +494,43 @@ impl Fixture {
         self.server.break_at(target);
     }
 
-    /// Every block of `name` in the shaft straight down from the player: within
-    /// `radius` sideways, from the player's feet to `depth` below, nearest
-    /// first. Where a player who wants ore digs -- and on a mountain that is a
-    /// long way down, which a cube around the player would never reach.
-    fn find_below(&self, name: &str, radius: i32, depth: i32) -> Vec<[i32; 3]> {
-        let p = self
-            .server
-            .sim
-            .player(self.server.local.expect("a local client"))
-            .pos
-            .to_f32();
+    /// The nearest block of `name` under the player's feet, down to `depth`, and no further
+    /// sideways than it takes. Where a player who wants ore digs: down, which on a mountain
+    /// is further than a cube round them would reach, and on from there, for iron lies in
+    /// one rock and not in the next (`docs/ORES_AND_TOOLS.md`).
+    fn find_below(&self, name: &str, depth: i32) -> Option<[i32; 3]> {
+        let registry = self.server.blocks_registry.as_ref();
+        let wanted = registry.expect("assets loaded").id_of(name)?;
+        let who = self.server.local.expect("a local client");
+        let p = self.server.sim.player(who).pos.to_f32();
         let (cx, cy, cz) = (p[0] as i32, p[1] as i32, p[2] as i32);
-        let mut found = Vec::new();
-        for dy in 0..=depth {
-            for dx in -radius..=radius {
-                for dz in -radius..=radius {
-                    let b = [cx + dx, cy - dy, cz + dz];
-                    if self.is(b, name) {
-                        found.push((dx.abs() + dy + dz.abs(), b));
+        let (world, terrain) = (&self.server.world, self.server.terrain());
+        let mut seen = -1;
+        for side in [16, 32, 64, 128] {
+            let area = [-side, side].map(|by| [cx + by, cz + by]);
+            let land = world.worldgen().tiled(area[0], area[1]).remembering();
+            let mut nearest = None;
+            for dy in 0..=depth {
+                for dx in -side..=side {
+                    for dz in -side..=side {
+                        let b = [cx + dx, cy - dy, cz + dz];
+                        let away = (dx.abs() + dy + dz.abs(), b);
+                        if dx.abs().max(dz.abs()) > seen
+                            && nearest.is_none_or(|n| away < n)
+                            && world.block_by(&land, b, terrain) == wanted
+                        {
+                            nearest = Some(away);
+                        }
                     }
                 }
             }
-            if !found.is_empty() {
-                break;
+            if let Some((away, b)) = nearest {
+                println!("{name} at {b:?}, {away} steps from the start");
+                return Some(b);
             }
+            seen = side;
         }
-        found.sort();
-        found.into_iter().map(|(_, b)| b).collect()
+        None
     }
 
     /// Every block of `name` within `radius` of the player, nearest first.
@@ -915,10 +924,9 @@ fn run_survival_script() -> Fixture {
 
     // --- Mine iron ore, which needs the stone pick ------------------------
     f.equip("cubara:stone_pick");
-    let ore = f.find_below("cubara:iron_ore", 16, 256);
-    let vein = *ore
-        .first()
-        .expect("iron ore below spawn; the ladder ends at iron");
+    let vein = f
+        .find_below("cubara:iron_ore", 256)
+        .expect("iron ore under the start; the ladder ends at iron");
     f.dig(vein);
     assert_eq!(
         f.carrying("cubara:raw_iron"),
