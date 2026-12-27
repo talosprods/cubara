@@ -7827,29 +7827,24 @@ fn no_hour_shines_into_the_dark() {
     );
 }
 
-/// **A wood at night has shapes, and a cave stays a cave** (design §6.3). At
-/// eleven at night a wall under leaves (level 12) is at least two and a half
-/// times as light as one no daylight reaches, and still under three fifths of
-/// one in the open. Chosen, not derived. That the cave's is what it was, is
-/// `no_hour_shines_into_the_dark`'s.
+/// **A wood at night has shapes, and is still a wood at night** (design
+/// §6.3). At eleven at night ground under leaves (level 12) shows between two
+/// and three fifths of the light it has in the open, where it showed under a
+/// quarter and could not be told from a cave. Chosen, not derived. That a
+/// cave's dark is what it was, is `no_hour_shines_into_the_dark`'s.
 #[test]
 fn a_wood_at_night_has_shapes() {
     let night = clear_hour(Some(23.0 / 24.0));
-    let [cave, wood, open] = [0, 12, 15].map(|sky| {
-        side_picture(cubara_voxel::Face::NegX, sky, night).map(|f| middle_light(&f, 32)[2])
-    });
-    let (Some(cave), Some(wood), Some(open)) = (cave, wood, open) else {
+    let [wood, open] =
+        [12, 15].map(|sky| daylight_picture(false, sky, night).map(|f| middle_light(&f, 32)[1]));
+    let (Some(wood), Some(open)) = (wood, open) else {
         headless::skip_or_require_gpu("a_wood_at_night_has_shapes");
         return;
     };
-    eprintln!("blue at 23:00: in a cave {cave}, under leaves {wood}, in the open {open}");
+    eprintln!("green at 23:00: under leaves {wood}, in the open {open}");
     assert!(
-        wood >= 2.5 * cave,
-        "under leaves {wood}, in a cave {cave}: no shapes in a wood"
-    );
-    assert!(
-        wood <= 0.6 * open,
-        "under leaves {wood}, in the open {open}: the night under a wood is gone"
+        (0.4..=0.6).contains(&(wood / open)),
+        "under leaves {wood}, in the open {open}"
     );
 }
 

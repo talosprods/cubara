@@ -844,6 +844,10 @@ mod tests {
         assert!((2.0..=2.5).contains(&ratio), "top to side: {ratio}");
         // A lake is not a step: it has the light it had before the walls rose.
         assert_eq!(noon.shade.water, Vec3::splat(0.42));
+        assert!(Sky::at(clock(6, 30))
+            .shade
+            .water
+            .abs_diff_eq(Vec3::new(0.408, 0.414, 0.438), 1e-5));
         assert!(Sky::at(0.0)
             .shade
             .water
