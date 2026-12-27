@@ -6025,7 +6025,8 @@ mod tests {
         game.settle();
 
         // Throw the replica away, exactly as a load does, and rejoin.
-        game.world = Arc::new(World::with_seed(game.server().world.seed()));
+        let seed = game.server().world.seed();
+        game.world = Arc::new(cubara_server::assets::world(seed));
         assert!(
             game.world()
                 .is_solid_at(ground[0], ground[1], ground[2], terrain),
