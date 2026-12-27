@@ -197,6 +197,46 @@ fn every_kind_of_tree_holds_its_own_crown() {
     assert!(furthest.iter().any(|&n| n > furthest[0]), "{furthest:?}");
 }
 
+/// **Only what hung by a log is asked when it goes**, where crown touches crown: a leaf
+/// further off keeps still, though the log that holds it stands further than the flood
+/// looks. And whoever puts the log back before they fall has the leaves back.
+#[test]
+fn a_row_of_crowns_loses_only_what_hung_by_the_log() {
+    let mut w = Game::new();
+    let structures = assets::load_structure_registry();
+    let oak = structures.kinds().next().expect("the oak");
+    let [log, leaf] = [&oak.trunk.block, &oak.canopy.block].map(|name| w.block(name));
+    let reach = oak.leaf_reach as i32;
+    // Five logs in the sky with leaves between them, each leaf as near to one as it must be.
+    let apart = 2 * reach + 1;
+    let at = |x: i32| [x, 400, 8];
+    let world = Arc::make_mut(&mut w.s.world);
+    for x in 0..=4 * apart {
+        let [x, y, z] = at(x);
+        world.set_block(x, y, z, if x % apart == 0 { log } else { leaf });
+    }
+    let row = w.trees(at(0), at(4 * apart));
+    assert_eq!(row.loose(), BTreeSet::new(), "a row that holds");
+
+    let middle = 2 * apart;
+    let own: BTreeSet<Block> = (1..=reach)
+        .flat_map(|by| [at(middle - by), at(middle + by)])
+        .collect();
+    w.s.set_block(at(middle), BlockId::AIR);
+    assert_eq!(w.due(), own, "the leaves that hung by it");
+    w.s.set_block(at(middle), log);
+    assert_eq!(w.due(), BTreeSet::new(), "the log is back");
+    w.run(ALL_DOWN);
+    assert!(w.trees(at(0), at(4 * apart)) == row, "nothing falls");
+
+    w.s.set_block(at(middle), BlockId::AIR);
+    w.run(ALL_DOWN);
+    let left = w.trees(at(0), at(4 * apart));
+    let gone = row.leaves.keys().copied();
+    let gone: BTreeSet<Block> = gone.filter(|p| !left.leaves.contains_key(p)).collect();
+    assert_eq!(gone, own, "what fell");
+}
+
 /// A tree of a closed wood of each kind, by rule: going outward from the middle of the world,
 /// the first of the kind with a dozen others round it.
 fn in_closed_woods(w: &Game) -> Vec<(String, TreeSite)> {
@@ -322,7 +362,7 @@ fn a_felled_tree_takes_nothing_from_the_wood_round_it() {
             let there = trees
                 .leaves
                 .keys()
-                .filter(|p| inside(*p) && !due.contains(*p));
+                .filter(|p| inside(p) && !due.contains(*p));
             there.copied().collect()
         };
         assert!(
