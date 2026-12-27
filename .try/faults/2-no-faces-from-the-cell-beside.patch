@@ -1,0 +1,13 @@
+diff --git a/crates/world/src/worldgen/mod.rs b/crates/world/src/worldgen/mod.rs
+index dc8afb78..a2a469bf 100644
+--- a/crates/world/src/worldgen/mod.rs
++++ b/crates/world/src/worldgen/mod.rs
+@@ -2450,7 +2450,7 @@ impl WorldGen {
+                 }
+             });
+         }
+-        if shown == 0 {
++        if shown != u64::MAX {
+             return None;
+         }
+         let mut pick = hash % shown;
