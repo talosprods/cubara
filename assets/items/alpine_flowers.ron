@@ -1,0 +1,8 @@
+// The turf above the tree line where flowers grow in it.
+//
+// Digging it gives soil; the item is the block itself, as grass has one.
+ItemDef(
+    name:       "cubara:alpine_flowers",
+    max_stack:  64,
+    durability: None,
+)

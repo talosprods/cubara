@@ -1007,6 +1007,15 @@ in one footprint**: `Gentle` at (-4096, -2048), whose coarse tops are
 lighter than level 0's by 0.026 of their light; item 1 below is what is
 missing there.
 
+**With the lands' grass and light the sides stand further off** (#365, #366):
+a block's side has a deeper turf, and a wall's light by day went from 0.35 to
+0.50 of a top's. Measured worst: level 1 sides 2.49, level 2 tops 2.03 and
+sides 3.00, level 3 sides 6.65 (a cliff's +X at (1280, -2688)). `T3_ALLOWED`
+is that plus a tenth where it was over: 1.25 and 2.74, 2.24 and 3.3, 2.75 and
+7.32. So 2/255 no longer holds for the sides at level 1 or 2 in every
+footprint. The lever is the one the far trees and cliffs already pull at:
+which faces a coarse riser wears.
+
 **#430 moved the floor up before it moved it down.** The coarse AO of #423
 had been chosen against a level 0 that was blind at chunk edges (lighter
 than its own blocks there), and a coarse node is 16 cells wide at every
@@ -2616,6 +2625,10 @@ added; what follows from it:
   column's own *surface*: stone under the soil
   (`a_coarse_riser_is_made_of_level_0s_faces`) -- under the cell's own
   risers, that is: the slope's come first (below, "Measured after").
+  One row is not asked of the cell itself: deeper than its own steps account
+  for, half its width of the tallest, it is the edge of a cliff whose drop is
+  in the cells beside, and wears a face level 0 shows there at those rows
+  (#365).
   `ground_faces` counts the same faces per direction, so a far wall beside
   a sunk quad is mixed from them (`ground_faces_are_level_0s_risers`).
 - **A top wears what §9.6 gave it**: what level 0 shows from above one of
@@ -2800,7 +2813,7 @@ not measured. An accelerator only (§3).
 `a_cells_top_is_its_columns_mean_and_its_summit` (the rule over the columns'
 tops, cells a pit sinks among them); `a_pits_floor_is_the_first_ground_under_the_carved_surface`
 (a column's top is level 0's); `a_coarse_riser_is_made_of_level_0s_faces`
-(slope first, then a pit's wall); `ground_faces_are_level_0s_risers` (pit
+(slope first, a cliff's edge from the cells beside, then a pit's wall); `ground_faces_are_level_0s_risers` (pit
 walls and floor risers among them); `a_coarse_cell_is_cave_only_where_all_its_ground_is`;
 `a_quads_top_is_the_voxel_cells_top` (sunk quads among them);
 `a_morphed_pit_is_closed_and_stands_on_its_parent` and

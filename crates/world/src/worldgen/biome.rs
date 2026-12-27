@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 
 use cubara_voxel::biome::{BiomeError, BiomePoint, BiomeRegistry, SurfaceRules};
 use cubara_voxel::rock::LOOSE;
-use cubara_voxel::{BlockId, BlockRegistry, StructureRegistry};
+use cubara_voxel::{BlockId, BlockRegistry, Face, StructureRegistry};
 
 use super::climate::Climate;
 use super::map::gradient::gradient_noise;
@@ -136,6 +136,14 @@ impl Air {
         }
     }
 
+    /// The air over ground that the water beside it soaks by `soak` and that lies as `flat`
+    /// as [`flats`](super::flats) says: the humidity is then the ground's
+    /// ([`soaked`](super::soak::soaked)).
+    pub fn soaked(self, soak: i32, flat: impl FnOnce() -> i32) -> Self {
+        let wet = super::soak::soaked(self.wet, soak, flat, FINE);
+        Self { wet, ..self }
+    }
+
     /// The lowest and the highest of each, `of` among them.
     pub fn bounds([lo, hi]: [Self; 2], of: Self) -> [Self; 2] {
         let each = |f: fn(i32, i32) -> i32, a: Self| Self {
@@ -232,6 +240,19 @@ pub struct Among {
     pub thin: i32,
     /// Over the line where trees end.
     pub stunted: bool,
+    /// Set where water has made the place another land than its air is ([`own`](Self::own)).
+    pub by_water: Option<ByWater>,
+}
+
+/// How a place lies to the water that has made it the land it is ([`Biomes::among_by_water`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByWater {
+    /// The land of its air: that beyond the water's reach.
+    pub land: BiomeId,
+    /// How soaked its ground is, in 1,000: all of that at the water's edge.
+    pub soak: i32,
+    /// Whether the water is a lake's or a pond's.
+    pub lake: bool,
 }
 
 /// The table a column is looked up in.
@@ -293,6 +314,7 @@ impl Biomes {
                     1000
                 },
                 stunted: true,
+                by_water: None,
             };
         }
         let thin = left_below_the_line(warm);
@@ -314,6 +336,21 @@ impl Biomes {
             strays,
             thin,
             stunted: false,
+            by_water: None,
+        }
+    }
+
+    /// [`among`](Self::among) of a place whose ground is as `wet` as water makes it, and whose
+    /// `air` alone would be drier. Where that makes no other land of it, its trees are those
+    /// of its air: beside a river's green the desert is as bare as everywhere.
+    pub fn among_by_water(&self, air: &Air, wet: &Air, soak: i32, lake: bool) -> Among {
+        let land = self.pick(air);
+        if self.pick(wet) == land {
+            return self.among(air);
+        }
+        Among {
+            by_water: Some(ByWater { land, soak, lake }),
+            ..self.among(wet)
         }
     }
 
@@ -495,11 +532,23 @@ pub struct Place {
     pub cover: Cover,
 }
 
+/// Whether the column `(x, z)` of a flower drift is one that has them: one of three, by a
+/// hash of its place.
+fn has_flowers(x: i32, z: i32) -> bool {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B9) ^ (z as u32).wrapping_mul(0x85EB_CA6B);
+    h = (h ^ (h >> 16)).wrapping_mul(0x2C1B_3C6D);
+    (h ^ (h >> 13)).is_multiple_of(3)
+}
+
 /// **The table of grounds** of a world with biomes, and the rules that go before
 /// the biome (§7.2). Built once from the registries.
 #[derive(Clone, Debug)]
 pub struct Surfaces {
+    /// The ground with flowers and that of the meadow round them ([`Surfaces::strewn`]).
+    flowers: Option<(SurfaceId, SurfaceId)>,
     biomes: Biomes,
+    /// By [`BiomeId`].
+    names: Vec<String>,
     /// By [`SurfaceId`]: those of every world, the biomes' own in the order of their
     /// ids, the beds and beaches that are none of these, and bare rock.
     list: Vec<Surface>,
@@ -509,6 +558,10 @@ pub struct Surfaces {
     /// By [`BiomeId`]: the ground of its patches and the value they lie over
     /// ([`Air::patch`]), and what its own ground is from afar.
     patches: Vec<Option<(SurfaceId, i32)>>,
+    /// By [`BiomeId`]: the value its shallow pools lie over; `None` where it has none.
+    pools: Vec<Option<i32>>,
+    /// The driest air over which the wettest ground can lie in a land with pools ([`FINE`]).
+    pools_from: i32,
     from_afar: Vec<SurfaceId>,
     beach: SurfaceId,
     cold_beach: SurfaceId,
@@ -565,8 +618,15 @@ impl Surfaces {
                 let turf = registry.all().iter().position(|of| {
                     of.top == block && of.sub != block && (of.trees.share > 0) == grows
                 });
+                // A turf that is no land's own (the heath, the flowers: its top is another
+                // picture than its underside) lies over this land's soil.
+                let face = |face| blocks.texture_for_face(block, face);
                 let id = match turf {
                     Some(of) => SurfaceId(SurfaceId::COMMON.0 + of as u8),
+                    None if face(Face::PosY) != face(Face::NegY) => {
+                        list.push(ground(block, b.sub, b.sub_depth, grows));
+                        SurfaceId(list.len() as u8 - 1)
+                    }
                     None => loose(&mut list, block, DEEP, grows),
                 };
                 Some((id, patch_over(share)))
@@ -608,13 +668,35 @@ impl Surfaces {
             "{} grounds, and a far face names {MAX_SURFACES}",
             list.len()
         );
+        let flowers = blocks.id_of("cubara:alpine_flowers").and_then(|flowers| {
+            let (land, (patch, _)) = (0..).zip(&patches).find_map(|(k, p)| {
+                p.filter(|(id, _)| list[usize::from(id.0)].top == flowers)
+                    .map(|p| (k, p))
+            })?;
+            Some((patch, SurfaceId(SurfaceId::COMMON.0 + land)))
+        });
+        let biomes = Biomes::new(registry);
+        let pools: Vec<_> = (registry.all().iter())
+            .map(|b| (b.pools > 0).then(|| patch_over(b.pools)))
+            .collect();
+        // (By steps of 10 per-mille and of half a degree: a land is far wider.)
+        let has_pools = |wet: &i32| {
+            let wettest = super::soak::wettest(*wet, FINE);
+            let land = |t: i32| biomes.nearest(t * 50 * FINE, wettest);
+            (-60..=80).any(|t| pools[usize::from(land(t).0)].is_some())
+        };
+        let pools_from = (0..=100).map(|k| k * 10 * FINE).find(has_pools);
         Self {
-            biomes: Biomes::new(registry),
+            flowers,
+            biomes,
+            pools_from: pools_from.map_or(i32::MAX, |wet| wet - 10 * FINE),
+            names: registry.all().iter().map(|b| b.name.clone()).collect(),
             no_beach: registry
                 .all()
                 .iter()
                 .map(|b| rules.beach_never.contains(&b.name))
                 .collect(),
+            pools,
             list,
             beds,
             patches,
@@ -642,6 +724,17 @@ impl Surfaces {
 
     pub fn biomes(&self) -> &Biomes {
         &self.biomes
+    }
+
+    /// What the biomes' files call them, by [`BiomeId`].
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// The biome whose file is called `name`.
+    pub fn named(&self, name: &str) -> Option<BiomeId> {
+        let at = self.names.iter().position(|n| n == name)?;
+        Some(BiomeId(at as u8))
     }
 
     /// The ground `id` names.
@@ -679,6 +772,16 @@ impl Surfaces {
             .unwrap_or(0)
     }
 
+    /// What the column `(x, z)` wears of what [`pick`](Self::pick) says. A drift of flowers
+    /// has them in one column of three, strewn: with them on every block the one picture
+    /// stood in rows. The other columns wear the meadow itself.
+    pub fn strewn(&self, wears: SurfaceId, [x, z]: [i32; 2]) -> SurfaceId {
+        match self.flowers {
+            Some((flowers, meadow)) if wears == flowers && !has_flowers(x, z) => meadow,
+            _ => wears,
+        }
+    }
+
     /// What the land `biome` wears at a place whose air is `air`: its own ground, or one
     /// of its patches.
     fn of_land(&self, biome: BiomeId, air: impl FnOnce() -> Air) -> SurfaceId {
@@ -686,6 +789,30 @@ impl Surfaces {
             Some((patch, over)) if air().patch > over => patch,
             _ => self.of_biome(biome),
         }
+    }
+
+    /// Whether air with `wet` of humidity ([`FINE`]) is too dry for a land with pools, however
+    /// soaked its ground and whatever the bend.
+    pub fn too_dry_for_pools(&self, wet: i32) -> bool {
+        wet + BEND_WET * FINE < self.pools_from
+    }
+
+    /// Whether `land` has pools.
+    pub fn has_pools(&self, land: BiomeId) -> bool {
+        self.pools[usize::from(land.0)].is_some()
+    }
+
+    /// Whether a place whose patches' value is `patch` lies as deep in one as the pools of any
+    /// land do.
+    pub fn is_deep_in_a_patch(&self, patch: i32) -> bool {
+        self.pools.iter().flatten().any(|&over| patch > over)
+    }
+
+    /// Whether a place whose air (with what water gives its ground in it) is `air` may be a
+    /// shallow pool: in the heart of a patch of a land that has them.
+    pub fn is_pool(&self, air: &Air) -> bool {
+        let land = self.biomes.pick(air);
+        self.pools[usize::from(land.0)].is_some_and(|over| air.patch > over)
     }
 
     /// The ground of a land where its patches are not told apart ([`Surface::mixed`]).
@@ -783,7 +910,16 @@ pub struct AirView {
     i0: i32,
     j0: i32,
     n: usize,
-    nodes: Vec<(OnceLock<Air>, OnceLock<Bend>)>,
+    nodes: Vec<Kept>,
+}
+
+/// What is kept of a point: its air, its bend, and of the cell it is the lowest corner of the
+/// one biome of all its columns, if there is one.
+#[derive(Default)]
+struct Kept {
+    still: OnceLock<Air>,
+    bend: OnceLock<Bend>,
+    land: OnceLock<Option<BiomeId>>,
 }
 
 impl AirView {
@@ -802,7 +938,7 @@ impl AirView {
         }
     }
 
-    fn kept(&self, i: i32, j: i32) -> Option<&(OnceLock<Air>, OnceLock<Bend>)> {
+    fn kept(&self, i: i32, j: i32) -> Option<&Kept> {
         let (a, b) = (i - self.i0, j - self.j0);
         if a < 0 || b < 0 || a as usize >= self.n {
             return None;
@@ -813,19 +949,25 @@ impl AirView {
     /// The air at the point `(i, j)`, its bend not in it.
     pub fn still(&self, i: i32, j: i32, make: impl Fn() -> Air) -> Air {
         self.kept(i, j)
-            .map_or_else(&make, |(air, _)| *air.get_or_init(&make))
+            .map_or_else(&make, |kept| *kept.still.get_or_init(&make))
     }
 
     /// The bend at the point `(i, j)`.
     pub fn bend(&self, i: i32, j: i32, make: impl Fn() -> Bend) -> Bend {
         self.kept(i, j)
-            .map_or_else(&make, |(_, bend)| *bend.get_or_init(&make))
+            .map_or_else(&make, |kept| *kept.bend.get_or_init(&make))
+    }
+
+    /// The one biome of every column of the cell whose lowest corner is `(i, j)`.
+    pub fn land(&self, i: i32, j: i32, make: impl Fn() -> Option<BiomeId>) -> Option<BiomeId> {
+        self.kept(i, j)
+            .map_or_else(&make, |kept| *kept.land.get_or_init(&make))
     }
 }
 
 /// The air at a column: `node(i, j)` is that at the lattice's point `(i, j)`.
 pub fn air_between(x: i32, z: i32, node: impl Fn(i32, i32) -> Air) -> Air {
-    Air::of_values(mixed(x, z, |i, j| node(i, j).values()))
+    Air::of_values(mixed(NODE, x, z, |i, j| node(i, j).values()))
 }
 
 /// The bend at a point of the lattice.
@@ -861,18 +1003,22 @@ pub fn bend_node(seed: u64, x: i32, z: i32) -> Bend {
 
 /// The bend at a column of the maps' seed.
 pub fn bend_at(seed: u64, x: i32, z: i32) -> Bend {
-    let [t, wet, patch] = mixed(x, z, |i, j| {
+    let [t, wet, patch] = mixed(NODE, x, z, |i, j| {
         let b = bend_node(seed, i * NODE, j * NODE);
         [b.t, b.wet, b.patch]
     });
     Bend { t, wet, patch }
 }
 
-/// The one mix: `node(i, j)` is what lies at the lattice's point `(i, j)`; the four round
-/// a column by their share of its cell, which is a whole number of 64ths ([`FINE`]). A
-/// point that has no share in it is not asked.
-fn mixed<const N: usize>(x: i32, z: i32, node: impl Fn(i32, i32) -> [i32; N]) -> [i32; N] {
-    let n = NODE;
+/// The one mix: `node(i, j)` is what lies at the point `(i, j)` of a lattice `n` blocks apart;
+/// the four round a column by their share of its cell, which is a whole number of `n * n`ths
+/// ([`FINE`]). A point that has no share in it is not asked.
+pub(super) fn mixed<const N: usize>(
+    n: i32,
+    x: i32,
+    z: i32,
+    node: impl Fn(i32, i32) -> [i32; N],
+) -> [i32; N] {
     let (i, j) = (x.div_euclid(n), z.div_euclid(n));
     let (u, v) = (x - i * n, z - j * n);
     let mut sum = [n * n / 2; N];

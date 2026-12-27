@@ -234,7 +234,11 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // only, again.** The five new kinds of tree are blocks, items and recipes more, and none
 // of them is in a world without biomes. Without the files they add under `assets/` this
 // test gives the old value, with every line of code as it is now (run so, 2026-12).
-const KNOWN_SURVIVAL_HASH: u64 = 0x7FE4_9A5B_8EAB_F16D;
+//
+// **And for the lands' two patch blocks**, `tundra_heath` and `alpine_flowers`: two
+// blocks and two items more, so ids move. Without those four files (and the lines that
+// name them) this test gives the old value (run so, 2026-12).
+const KNOWN_SURVIVAL_HASH: u64 = 0xC08F_CDE0_4029_45C9;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

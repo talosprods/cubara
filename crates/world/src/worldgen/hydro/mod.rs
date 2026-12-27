@@ -1128,6 +1128,7 @@ impl Hydro {
             q: n.q,
             state: n.state,
             evap: 0,
+            wet: 0,
         };
         let node = n.map_node(ox, oz);
         let into = self
@@ -1191,6 +1192,7 @@ impl Hydro {
                         q: u.q,
                         state: u.state,
                         evap: 0,
+                        wet: 0,
                     }),
                     node: node_water,
                     mode: line_mode(false, d == n.main_dir, wettest != 8, d == wettest),

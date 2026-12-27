@@ -592,7 +592,7 @@ impl FloorRenderer {
                 bleed(&mut tiles[tile as usize]);
             }
         }
-        let view = crate::materials::tile_array(device, queue, "floor-texture-array", tiles);
+        let view = crate::materials::tile_array(device, queue, "floor-texture-array", tiles, None);
         let sampler = crate::materials::tile_sampler(device);
         let (vertices, ranges) = shapes(looks);
         self.models = Some(Models {

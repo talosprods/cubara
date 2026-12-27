@@ -198,8 +198,8 @@ mod tests {
         }
         assert!(seen >= 10, "a ground for each biome: {seen}");
         assert_eq!(
-            mixed, 3,
-            "gravel on the tundra, moss in the taiga, mud in the swamp"
+            mixed, 4,
+            "heath on the tundra, moss in the taiga, flowers in the high meadow, mud in the swamp"
         );
         // (Of its lush grass the colours: where woods stand its trees are the land's.)
         let every = usize::from(cubara_render::far::LUSH);
@@ -245,6 +245,32 @@ mod tests {
                 let apart = one.distance(*other);
                 assert!(apart > APART, "lands {a} and {b}: {apart:.3} apart");
             }
+        }
+        // Near by, the pictures themselves: no turf may be taken for the bare soil or
+        // for sand, nor the meadow's grass above the trees for the plain one.
+        let tile = |name: &str| {
+            seen(Vec3::from(
+                cubara_render::materials::mean_color(name).expect("its picture"),
+            ))
+        };
+        let turfs = [
+            "grass_top",
+            "alpine_grass_top",
+            "podzol_top",
+            "forest_moss_top",
+            "jungle_grass_top",
+            "savanna_grass_top",
+            "dry_grass_top",
+            "tundra_lichen_top",
+            "tundra_heath_top",
+        ];
+        let pairs = turfs
+            .iter()
+            .flat_map(|&turf| [(turf, "soil"), (turf, "sand")])
+            .chain([("alpine_grass_top", "grass_top")]);
+        for (one, other) in pairs {
+            let apart = tile(one).distance(tile(other));
+            assert!(apart > APART, "{one} and {other}: {apart:.3} apart");
         }
     }
 

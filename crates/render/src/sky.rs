@@ -93,6 +93,28 @@ const fn shade(up: [f32; 3], down: [f32; 3], to_the_sun: [f32; 3], away: [f32; 3
         up: Vec3::from_array(up),
         down: Vec3::from_array(down),
         walls: [Vec3::from_array(to_the_sun), Vec3::from_array(away)],
+        water: Vec3::new(
+            (to_the_sun[0] + away[0]) * WATER_OF_WALLS,
+            (to_the_sun[1] + away[1]) * WATER_OF_WALLS,
+            (to_the_sun[2] + away[2]) * WATER_OF_WALLS,
+        ),
+    }
+}
+
+/// What the top of water takes of the two walls' sum: half of it, and the 1.2
+/// that a day's top (0.42) had over a day's wall (0.35) when water was set.
+const WATER_OF_WALLS: f32 = 0.5 * 1.2;
+
+/// `shade` with the sides of blocks lit `by` times as much, and the water as it
+/// was: what takes the hatching off a slope is no business of a lake's.
+const fn lifted(shade: Shade, by: f32) -> Shade {
+    let [to, away] = shade.walls;
+    Shade {
+        walls: [
+            Vec3::new(to.x * by, to.y * by, to.z * by),
+            Vec3::new(away.x * by, away.y * by, away.z * by),
+        ],
+        ..shade
     }
 }
 
@@ -139,7 +161,7 @@ const DAY: [SkyRow; 8] = [
         light_out: MOON,
         strength: 0.03,
         shade: shade(
-            [0.125, 0.058, 0.085],
+            [0.090, 0.064, 0.090],
             [0.030, 0.020, 0.030],
             [0.170, 0.070, 0.080],
             [0.026, 0.032, 0.080],
@@ -154,7 +176,7 @@ const DAY: [SkyRow; 8] = [
         light_out: DUSK,
         strength: 0.0,
         shade: shade(
-            [0.600, 0.160, 0.115],
+            [0.340, 0.220, 0.150],
             [0.140, 0.070, 0.060],
             [0.620, 0.220, 0.120],
             [0.085, 0.080, 0.190],
@@ -169,7 +191,7 @@ const DAY: [SkyRow; 8] = [
         light_out: Vec3::new(1.00, 0.56, 0.24),
         strength: 0.90,
         shade: shade(
-            [1.320, 0.460, 0.130],
+            [0.950, 0.520, 0.280],
             [0.220, 0.150, 0.140],
             [0.600, 0.330, 0.200],
             [0.170, 0.165, 0.300],
@@ -184,7 +206,7 @@ const DAY: [SkyRow; 8] = [
         light_out: Vec3::new(1.00, 0.78, 0.50),
         strength: 0.95,
         shade: shade(
-            [1.020, 0.460, 0.190],
+            [0.800, 0.500, 0.300],
             [0.270, 0.230, 0.210],
             [0.460, 0.360, 0.280],
             [0.230, 0.250, 0.360],
@@ -198,11 +220,14 @@ const DAY: [SkyRow; 8] = [
         light_in: Vec3::new(1.00, 0.93, 0.80),
         light_out: Vec3::new(1.00, 0.93, 0.80),
         strength: 0.80,
-        shade: shade(
-            [0.560, 0.420, 0.340],
-            [0.280, 0.270, 0.270],
-            [0.370, 0.360, 0.340],
-            [0.310, 0.330, 0.390],
+        shade: lifted(
+            shade(
+                [0.560, 0.420, 0.340],
+                [0.280, 0.270, 0.270],
+                [0.370, 0.360, 0.340],
+                [0.310, 0.330, 0.390],
+            ),
+            Shade::WALL_LIFT,
         ),
         haze: Vec3::new(0.45, 0.62, 0.80),
         stars: 0.0,
@@ -227,6 +252,7 @@ impl Shade {
             up: mix(a.up, b.up),
             down: mix(a.down, b.down),
             walls: [mix(a.walls[0], b.walls[0]), mix(a.walls[1], b.walls[1])],
+            water: mix(a.water, b.water),
         }
     }
 }
@@ -720,6 +746,112 @@ mod tests {
             assert!(c.z > 1.8 * c.x && c.z > 1.3 * c.y, "{n}: {c}");
         }
         assert!(luminance(face_light(Vec3::X, &night)) < 0.02);
+    }
+
+    /// A colour in OKLab: lightness, and two axes whose angle is the hue and
+    /// whose length is the chroma.
+    fn oklab(c: Vec3) -> (f32, f32, f32) {
+        let l = c
+            .dot(Vec3::new(0.412_221_46, 0.536_332_55, 0.051_445_995))
+            .cbrt();
+        let m = c
+            .dot(Vec3::new(0.211_903_5, 0.680_699_5, 0.107_396_96))
+            .cbrt();
+        let s = c
+            .dot(Vec3::new(0.088_302_46, 0.281_718_85, 0.629_978_7))
+            .cbrt();
+        let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
+        let b = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
+        (
+            0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+            a.hypot(b),
+            b.atan2(a).to_degrees(),
+        )
+    }
+
+    /// The tops of the grounds a land can have.
+    const GROUNDS: [&str; 11] = [
+        "grass_top",
+        "alpine_grass_top",
+        "jungle_grass_top",
+        "forest_moss_top",
+        "podzol_top",
+        "savanna_grass_top",
+        "dry_grass_top",
+        "tundra_heath_top",
+        "tundra_lichen_top",
+        "sand",
+        "red_sand",
+    ];
+
+    /// **A low sun leaves each land its colour.** At every minute of the day the
+    /// top of lit grass keeps its hue within 20 degrees (OKLab) of noon's, and
+    /// no ground grows more than 1.6 times as strong in colour as it is at noon:
+    /// the evening is golden, not mustard and not orange. From five in the
+    /// afternoon to nine flat ground only gets darker, and at a quarter past
+    /// seven it is no more than 0.82 as bright on the screen as at noon. All
+    /// four numbers are chosen, not derived.
+    #[test]
+    fn a_low_sun_leaves_each_land_its_colour() {
+        let lit = |albedo: Vec3, minute: u32| {
+            albedo * face_light(Vec3::Y, &Sky::at(minute as f32 / 1440.0))
+        };
+        for name in GROUNDS {
+            let albedo = Vec3::from(crate::materials::mean_color(name).expect("a texture"));
+            let (_, noon_chroma, noon_hue) = oklab(lit(albedo, 720));
+            for minute in 0..1440 {
+                let (_, chroma, hue) = oklab(lit(albedo, minute));
+                assert!(
+                    chroma <= 1.6 * noon_chroma,
+                    "{name} at minute {minute}: chroma {chroma} against {noon_chroma}"
+                );
+                let turned = (hue - noon_hue + 540.0).rem_euclid(360.0) - 180.0;
+                assert!(
+                    name != "grass_top" || turned.abs() <= 20.0,
+                    "grass at minute {minute}: {turned} degrees from noon's"
+                );
+            }
+        }
+        let grass = Vec3::from(crate::materials::mean_color("grass_top").expect("a texture"));
+        let bright = |minute: u32| luminance(lit(grass, minute));
+        for minute in 17 * 60..21 * 60 {
+            assert!(
+                bright(minute + 1) <= bright(minute) + 1e-6,
+                "flat ground brightens at minute {minute}"
+            );
+        }
+        let share = screen(bright(19 * 60 + 15)) / screen(bright(12 * 60));
+        assert!(
+            (0.67..=0.82).contains(&share),
+            "flat ground at 19:15 shows {share} of noon"
+        );
+    }
+
+    /// **A step does not hatch the slope it is in** (noon): the top of a block
+    /// gets at most 2.6 times the light of its side in shade, and at least twice,
+    /// so that a block still has depth and a canyon's wall stays in shade.
+    /// Chosen, not derived; before, it was 3.3 (four to one on the screen's
+    /// pictures, with the corners' occlusion).
+    #[test]
+    fn the_side_of_a_step_is_in_shade_and_not_in_the_dark() {
+        let noon = Sky::at(0.5);
+        let top = luminance(face_light(Vec3::Y, &noon));
+        let shaded = [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z]
+            .map(|n| luminance(face_light(n, &noon)))
+            .into_iter()
+            .fold(f32::MAX, f32::min);
+        let ratio = top / shaded;
+        assert!((2.0..=2.5).contains(&ratio), "top to side: {ratio}");
+        // A lake is not a step: it has the light it had before the walls rose.
+        assert_eq!(noon.shade.water, Vec3::splat(0.42));
+        assert!(Sky::at(clock(6, 30))
+            .shade
+            .water
+            .abs_diff_eq(Vec3::new(0.408, 0.414, 0.438), 1e-5));
+        assert!(Sky::at(0.0)
+            .shade
+            .water
+            .abs_diff_eq(Vec3::new(0.0084, 0.0126, 0.0336), 1e-6));
     }
 
     #[test]
