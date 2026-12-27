@@ -4524,15 +4524,29 @@ mod block_tests {
         (sum.map(|s| s / area), count)
     }
 
-    /// The far patches the two tests below look at, found by rule: round the
-    /// middle of a canyon (`places::canyon`: its walls are the sheer cliffs of
-    /// the game's land) and at a face of rock (`places::face`), in quads of 8
-    /// and of 16.
+    /// The highest step up of a canyon's wall: walking from its middle along
+    /// the four ways, where the ground climbs most over 32 blocks.
+    fn rim(gen: &WorldGen, [x, z]: [i32; 2]) -> [i32; 2] {
+        let steps = (0..100).flat_map(|k| {
+            GROUND_DIRECTIONS.map(|[dx, dz]| {
+                let at = [x + dx * k * 32, z + dz * k * 32];
+                let over = [at[0] + dx * 32, at[1] + dz * 32];
+                let climb = gen.column_top(over[0], over[1]) - gen.column_top(at[0], at[1]);
+                (climb, over)
+            })
+        });
+        steps.max_by_key(|&(climb, _)| climb).expect("a step").1
+    }
+
+    /// The far patches the two tests below look at, found by rule: at the rim
+    /// of a canyon (`places::canyon`, then [`rim`]: its walls are the sheer
+    /// cliffs of the game's land) and at a face of rock (`places::face`), in
+    /// quads of 8 and of 16.
     fn cliffs() -> Vec<(&'static str, WorldGen, PatchKey)> {
         use crate::worldgen::places;
         let mut out = Vec::new();
         for (_, gen) in crate::worldgen::tests::worlds().into_iter().take(1) {
-            let [x, z] = places::canyon(&gen).expect("a canyon");
+            let [x, z] = rim(&gen, places::canyon(&gen).expect("a canyon"));
             let (fx, fz) = places::face(&gen).expect("a face of rock");
             for level in [3, 4] {
                 for (name, x, z) in [("canyon", x, z), ("cliff", fx, fz)] {
