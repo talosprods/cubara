@@ -6531,9 +6531,12 @@ fn wood_20km_over(which: &str, gen: &cubara_world::WorldGen, eye: glam::DVec3, k
 
 /// The share of the trees' colour [`a_fading_wood_keeps_its_colour_out_to_20_km`]
 /// lets the tint show. **Chosen, not derived**: round what the build
-/// measures (M3; 94%, 98% and 115% at 2.2, 5 and 20 km), and over what the
-/// area a stand-in shows reaches (63%, 65% and 78%).
-const FAR_WOOD_SHARE: (f64, f64) = (0.85, 1.3);
+/// measures (79%, 78% and 103% at 2.2, 5 and 20 km), and over what the area a
+/// stand-in shows reaches (52%, 51% and 70%). Before the walls of a block had
+/// 0.5 of the sky's light by day the two were 94%, 98% and 115%, and 63%, 65%
+/// and 78%: lighter sides leave the trees less to move the colour by (-0.96
+/// of 255 at 2.2 km).
+const FAR_WOOD_SHARE: (f64, f64) = (0.74, 1.3);
 
 /// MEASUREMENT (issue #476): [`a_fading_wood_keeps_its_colour_out_to_20_km`]
 /// from every eye of [`FADING_EYES`], with the game's fade and both area
