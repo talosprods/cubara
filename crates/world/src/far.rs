@@ -872,11 +872,12 @@ fn quad_faces(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> GroundFaces {
 /// [`GroundLayer`](crate::worldgen::GroundLayer), `drop` blocks down to the
 /// quad beside it, `q` blocks wide; `None` where none is known.
 ///
-/// A wall taller than the quad is wide is steeper than a block a column: a
-/// cliff's edge, whose face may stand in the quad `below`, behind a lip that is
-/// all meadow. So that quad's risers count with the quad's own -- on a slope
-/// they are the same, on a cliff they are its rock -- and where neither has
-/// any, the wall is what a column that tall shows: surface, soil, stone.
+/// A wall taller than the quad is wide, over a quad whose own columns show
+/// nothing under the surface block's side, is a cliff's edge: the face stands in
+/// the quad `below`, behind a lip that is all meadow. So that quad's risers count
+/// with the quad's own, and where neither has any, the wall is what a column that
+/// tall shows: surface, soil, stone. A quad that shows soil or stone itself says
+/// what its walls are made of, as before.
 pub(crate) fn wall_risers(
     own: &GroundFaces,
     below: Option<&GroundFaces>,
@@ -884,9 +885,9 @@ pub(crate) fn wall_risers(
     drop: i32,
     q: i32,
 ) -> Option<[f32; 3]> {
-    let deep = drop > q;
+    let lip = drop > q && own.sides.iter().all(|s| s[1] + s[2] == 0.0);
     let mut risers = own.sides[d];
-    if let Some(below) = below.filter(|_| deep) {
+    if let Some(below) = below.filter(|_| lip) {
         for (sum, more) in risers.iter_mut().zip(below.sides[d]) {
             *sum += more;
         }
@@ -894,7 +895,7 @@ pub(crate) fn wall_risers(
     if risers.iter().sum::<f32>() > 0.0 {
         return Some(risers);
     }
-    deep.then(|| {
+    lip.then(|| {
         let mut column = [0.0; 3];
         for depth in 0..drop {
             column[WorldGen::ground_layer(depth) as usize] += 1.0;

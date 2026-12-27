@@ -2432,7 +2432,7 @@ impl WorldGen {
         hash: u64,
     ) -> Option<BlockId> {
         let w = ground.step;
-        let row = y + v - 1;
+        let (row, own) = (y + v - 1, [x, z]);
         let lower = [(-1, 0), (1, 0), (0, -1), (0, 1)]
             .map(|(dx, dz)| [x + dx * w, z + dz * w])
             .map(|[x, z]| (ground.cell_top(x, z, w) < row).then_some([x, z]));
@@ -2461,7 +2461,18 @@ impl WorldGen {
                     for row in y..y + v {
                         let n = faces(c, row);
                         if found.is_none() && pick < n {
-                            found = Some(self.material_in_cell([x, z], c, row, rocks));
+                            // What the column there wears and is made of, in the
+                            // colour of rock of this cell's own column and row.
+                            let wears = self.wears_at_row([x, z], c, row);
+                            let [x, z] = rocks.column(own, c.at);
+                            found = Some(self.material_of(
+                                [x, row, z],
+                                c.surface,
+                                c.cover,
+                                c.water().is_some(),
+                                wears,
+                                rocks,
+                            ));
                         }
                         if found.is_none() {
                             pick -= n;
