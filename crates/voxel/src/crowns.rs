@@ -782,16 +782,59 @@ impl Crown {
         }
     }
 
+    /// A crown of skirts as `n` steps of a cone, the lowest first: the rows in `n` bands as
+    /// high as each other, each as wide as its rows are in the mean of the outline with the
+    /// notches filled, never wider than the one under it above the widest, and the highest
+    /// as narrow as the trunk, which is the tip.
+    fn cone(&self, n: usize) -> Vec<CrownBox> {
+        let (low, high) = self.rows;
+        let tall = (high - low + 1) as usize;
+        let n = n.min(tall);
+        let end = |k: usize| low + (k * tall / n) as i32;
+        // The first block of a row's shadow and the one past its last.
+        let span = |bits: u32| {
+            let first = bits.trailing_zeros() as i32 - CROWN_REACH;
+            let past = 32 - bits.leading_zeros() as i32 - CROWN_REACH;
+            (first, past)
+        };
+        let mean = |k: usize, a: usize| {
+            let rows = (end(k)..end(k + 1)).map(|y| self.shadows(y)[a]);
+            let spans = rows.filter(|&bits| bits != 0).map(span);
+            let (lo, hi, m) = spans.fold((0, 0, 0), |s, (lo, hi)| (s.0 + lo, s.1 + hi, s.2 + 1));
+            let round = |v: i32| (2 * v + m).div_euclid(2 * m.max(1));
+            (round(lo).min(0), round(hi).max(self.width))
+        };
+        let mut steps: Vec<[(i32, i32); 2]> = (0..n).map(|k| [mean(k, 0), mean(k, 1)]).collect();
+        steps[n - 1] = [(0, self.width); 2];
+        let wide = |s: &[(i32, i32); 2]| s[0].1 - s[0].0 + s[1].1 - s[1].0;
+        let widest = (0..n).max_by_key(|&k| wide(&steps[k])).expect("a step");
+        for k in widest + 1..n {
+            let under = steps[k - 1];
+            for (side, (lo, hi)) in steps[k].iter_mut().zip(under) {
+                *side = (side.0.max(lo), side.1.min(hi));
+            }
+        }
+        let mut boxes: Vec<CrownBox> = (0..n)
+            .map(|k| CrownBox {
+                lo: [steps[k][0].0, end(k), steps[k][1].0],
+                hi: [steps[k][0].1, end(k + 1), steps[k][1].1],
+                seen: [true; 6],
+            })
+            .collect();
+        seen_sides(&mut boxes);
+        boxes
+    }
+
     /// The fewest boxes as tall as the crown to a block, whose outline is off by no more
     /// than so many hundredths of its own ([`outline_off`](Self::outline_off)).
     ///
-    /// **A crown of skirts is a stack**, as far away ([`boxes`](Self::boxes)): sought box by
-    /// box its skirts are plates a block thick round a post, the plates are lost to sight
-    /// and a spruce stands as a square tower. It takes a number of boxes for the ring and
-    /// is as near its outline as that brings it.
+    /// **A crown of skirts is a cone of steps**: sought box by box its skirts are plates a
+    /// block thick round a post, the plates are lost to sight and a spruce stands as a square
+    /// tower. It takes a number of steps for the ring and is as near its outline as that
+    /// brings it.
     pub fn boxes_within(&self, hundredths: u32) -> Vec<CrownBox> {
         if self.skirts {
-            return self.boxes(STACK[usize::from(hundredths >= WIDE_BY)]);
+            return self.cone(STEPS[usize::from(hundredths >= WIDE_BY)]);
         }
         self.fitted(|boxes| {
             let (off, all) = self.outline_off(boxes);
@@ -932,9 +975,9 @@ impl Crown {
     }
 }
 
-/// How many boxes the stack of a crown of skirts is, where it takes the place of its blocks
+/// How many steps the cone of a crown of skirts has, where it takes the place of its blocks
 /// and further out ([`Crown::boxes_within`]). PROVISIONAL.
-const STACK: [usize; 2] = [6, 4];
+const STEPS: [usize; 2] = [7, 5];
 
 /// The rows of a box, from the first to before the last, and its `x` and `z`.
 type Slab = (usize, usize, (i32, i32), (i32, i32));
@@ -1412,12 +1455,12 @@ mod tests {
                 let near = match kind.name.as_str() {
                     "cubara:jungle" => 23,
                     "cubara:giant" => 17,
-                    // A stack is further off its skirts' notches than the plates were.
-                    "cubara:spruce" => 37,
+                    // A cone is further off its skirts' notches than the plates were.
+                    "cubara:spruce" => 60,
                     _ => NEAR_BY,
                 };
                 let far = if kind.name == "cubara:spruce" {
-                    44
+                    60
                 } else {
                     WIDE_BY
                 };
@@ -1427,6 +1470,8 @@ mod tests {
                     let boxes = crown.boxes_within(ring);
                     let (off, all) = crown.outline_off(&boxes);
                     let n = boxes.len();
+                    let faces = boxes.iter().flat_map(|b| b.seen).filter(|&s| s).count();
+                    println!("FACES {} {k} {off_by}: {faces}", kind.name);
                     println!(
                         "{} {k} {off_by}: {n} boxes, {}% off",
                         kind.name,
@@ -1467,6 +1512,7 @@ mod tests {
                     }
                     let top = boxes.last().expect("boxes");
                     assert!(2 * wide(top) <= widest, "{at}: {} of {widest}", wide(top));
+                    assert_eq!(wide(top), kind.species().width, "{at}: a blunt tip");
                     assert!(top.hi[1] > crown.rows().1, "{at}: no tip");
                 }
             }
