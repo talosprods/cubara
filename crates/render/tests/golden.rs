@@ -6513,6 +6513,11 @@ fn wood_20km_over(which: &str, gen: &cubara_world::WorldGen, eye: glam::DVec3, k
             "{which}, {name}: the trees move the colour by {shift:.2}: this scene cannot tell a tint"
         );
         assert!(
+            (shift * (share - 1.0)).abs() <= FAR_WOOD_OFF,
+            "{which}, {name}: the tinted wood is {:.2} of 255 off the whole trees'",
+            (shift * (share - 1.0)).abs()
+        );
+        assert!(
             (lo..=hi).contains(&share),
             "{which}, {name}: the tint shows {:.0}% of the trees' colour",
             share * 100.0
@@ -6530,10 +6535,17 @@ fn wood_20km_over(which: &str, gen: &cubara_world::WorldGen, eye: glam::DVec3, k
 }
 
 /// The share of the trees' colour [`a_fading_wood_keeps_its_colour_out_to_20_km`]
-/// lets the tint show. **Chosen, not derived**: round what the build
-/// measures (M3; 94%, 98% and 115% at 2.2, 5 and 20 km), and over what the
-/// area a stand-in shows reaches (63%, 65% and 78%).
-const FAR_WOOD_SHARE: (f64, f64) = (0.85, 1.3);
+/// lets the tint show. **Chosen, not derived**: the lower bound lies under what
+/// the build measures with the lands' grass and light (old land 79, 78 and 103%
+/// at 2.2, 5 and 20 km; the maps' land 86% and 56%) and over what the area a
+/// stand-in shows reaches there (36% at 5 km on the maps' land). All trees
+/// together move that colour by only 1 to 2 of 255, so the share alone says
+/// little to an eye: [`FAR_WOOD_OFF`] is the bound that does.
+const FAR_WOOD_SHARE: (f64, f64) = (0.5, 1.3);
+/// How far the tinted mean may be from that of the whole trees, of 255, in the
+/// channel the trees move most. **Chosen, not derived**: the worst measured is
+/// 0.83, which nobody sees.
+const FAR_WOOD_OFF: f64 = 1.0;
 
 /// MEASUREMENT (issue #476): [`a_fading_wood_keeps_its_colour_out_to_20_km`]
 /// from every eye of [`FADING_EYES`], with the game's fade and both area
