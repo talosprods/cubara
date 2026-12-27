@@ -4336,11 +4336,10 @@ mod tests {
         let (old, all_round) = drawn(false, false);
         let (seen, in_view) = drawn(true, false);
         assert!(in_view < all_round, "{in_view} of {all_round} handed over");
-        assert!(seen == old, "a tree in view is missing");
+        assert_same_faces(&seen, &old, "only the squares in view");
         let (shared, _) = drawn(true, true);
-        let far = |(a, b): (&u8, &u8)| a.abs_diff(*b);
-        let most = shared.iter().zip(&old).map(far).max();
-        assert!(most <= Some(2), "off by {most:?} of 255");
+        let (_, most) = apart(&shared, &old);
+        assert!(most <= 2, "off by {most} of 255");
     }
 
     /// **However its near trees are drawn, a frame is the same picture** (#365,
@@ -4420,26 +4419,15 @@ mod tests {
                 10 * handed <= 6 * all && handed > 0,
                 "{model:?}: {handed} of {all} triangles handed over"
             );
-            let off = |a: &[u8], b: &[u8]| {
-                let far = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b));
-                (far.clone().filter(|&d| d > 0).count(), far.max())
-            };
-            assert_eq!(
-                off(&game, &whole),
-                (0, Some(0)),
-                "{model:?}: a face is missing"
-            );
+            let what = format!("{model:?}, only the faces on the eye's side");
+            assert_same_faces(&game, &whole, &what);
             let (by_pixel, _) = drawn(of(true, false));
-            let (changed, most) = off(&game, &by_pixel);
-            println!(
-                "{model:?}: {shown} pixels of trees, haze off by {most:?} in {changed} numbers"
-            );
-            assert!(
-                most <= Some(1),
-                "{model:?}: the haze is off by {most:?} of 255"
-            );
+            let (changed, most) = apart(&game, &by_pixel);
+            println!("{model:?}: {shown} pixels of trees, haze off by {most} in {changed} numbers");
+            assert!(most <= 1, "{model:?}: the haze is off by {most} of 255");
             let (old, _) = drawn(of(false, false));
-            assert_eq!(off(&old, &by_pixel), (0, Some(0)), "{model:?}: by pixel");
+            let what = format!("{model:?}, the same with the haze of every pixel");
+            assert_same_faces(&old, &by_pixel, &what);
             // An oak is the same from all four sides: one that is turned looks as it did, and is
             // lit as it was. (In flat colours: the leaves' texture does turn with it.)
             if model == TreeModel::Silhouette {
@@ -7251,6 +7239,28 @@ mod tests {
             );
         }
         assert_eq!(view_depth(0.0), f32::INFINITY);
+    }
+
+    /// How many numbers of two frames are apart, and by how much of 255 at most.
+    fn apart(a: &[u8], b: &[u8]) -> (usize, u8) {
+        assert_eq!(a.len(), b.len(), "two frames of one size");
+        let far = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b));
+        far.filter(|&d| d > 0)
+            .fold((0, 0), |(n, most), d| (n + 1, most.max(d)))
+    }
+
+    /// **Two frames show the same faces**, handed over in two ways. A face or a tree that is
+    /// missing is off by much and over many pixels; a number that a graphics card rounds the
+    /// other way because its face came from another list is not. One Mac at GitHub did so (one
+    /// number of 2,073,600, by 1 of 255) where another drew the same commit without a
+    /// difference. At most 16 such numbers: chosen, not derived.
+    fn assert_same_faces(a: &[u8], b: &[u8], what: &str) {
+        let (changed, most) = apart(a, b);
+        println!("{what}: {changed} numbers apart, by {most} of 255 at most");
+        assert!(
+            most <= 1 && changed <= 16,
+            "{what}: {changed} numbers apart, by {most} of 255 at most"
+        );
     }
 
     /// One frame of `r` from `pose`, nothing else on it.
