@@ -4509,13 +4509,15 @@ mod block_tests {
         use crate::worldgen::places;
         let mut out = Vec::new();
         // The canyon of the game's world, and the steepest of the land's own
-        // slopes with biomes (the place `ground_tests::STEEPEST` found by
+        // slopes (the place `ground_tests::STEEPEST` found by
         // search): without a canyon or such a slope the walls are turf.
-        let game = crate::worldgen::tests::worlds().remove(0).1;
         let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let registry = cubara_voxel::BlockRegistry::load(&assets.join("blocks")).unwrap();
         let surfaces = crate::worldgen::biome::Surfaces::load(&assets, &registry).unwrap();
-        let steep = WorldGen::new(1_234).with_biomes(std::sync::Arc::new(surfaces));
+        let surfaces = std::sync::Arc::new(surfaces);
+        let game = crate::worldgen::tests::worlds().remove(0).1;
+        let game = game.with_biomes(surfaces.clone());
+        let steep = WorldGen::new(1_234).with_biomes(surfaces);
         let [x, z] = rim(&game, places::canyon(&game).expect("a canyon"));
         for level in [3, 4] {
             for (name, gen, x, z) in [("canyon", &game, x, z), ("cliff", &steep, 19_808, -23_008)] {
@@ -4581,12 +4583,17 @@ mod block_tests {
     }
 
     /// **A whole mountain's walls, level by level, against level 0**: the share
-    /// of stone by area in every far wall over a square of 2,048 blocks round
-    /// the highest summit, at quads of 8 to 128, by the higher quad alone and
-    /// by both -- and in all of level 0's risers over the same square. By both
-    /// it must be nearer to level 0 at every level, and nowhere more than 0.05
-    /// (chosen, not derived) too rocky: a mountain that is stone from afar and
-    /// grass close by is the fault this must not bring back.
+    /// of stone by area in every far wall over a square of 2,048 blocks, at
+    /// quads of 8 to 128, and in all of level 0's risers over the same square.
+    /// Nowhere more than 0.01 too rocky or 0.03 short of rock (both chosen,
+    /// not derived): a mountain that is stone from afar and grass close by is
+    /// the fault this must not bring back. And **a cliff keeps its rock**: at
+    /// quads of 32 and 64 the walls of a canyon's rim and of a cliff show at
+    /// least 0.7 (chosen) of level 0's stone.
+    ///
+    /// By hand, millions of columns are too many for the suite:
+    /// `cargo test -p cubara-world --release --lib -- --ignored --nocapture
+    /// a_whole_mountains_walls_from_afar`
     #[test]
     #[ignore = "a measurement over millions of columns; run with --release"]
     fn a_whole_mountains_walls_from_afar() {
@@ -4596,86 +4603,96 @@ mod block_tests {
         let registry = cubara_voxel::BlockRegistry::load(&assets.join("blocks")).unwrap();
         let surfaces = std::sync::Arc::new(Surfaces::load(&assets, &registry).unwrap());
         let mut failures = Vec::new();
+        // Each world's highest summit; and in the game's, young ranges, old
+        // ones and a plain.
+        let mut squares = Vec::new();
         for (world, plain) in worlds() {
-            for biomes in [false, true] {
-                let gen = match biomes {
-                    true => plain.clone().with_biomes(surfaces.clone()),
-                    false => plain.clone(),
-                };
-                let (px, pz) = places::peaks(&gen, 1)[0];
-                let [x0, z0] = [px, pz].map(|v| (v - WIDE / 2).div_euclid(128) * 128);
-                let (mut stone, mut all) = (0.0, 0.0);
-                for k in 0..(WIDE / 256) * (WIDE / 256) {
-                    let [x, z] = [x0 + k % (WIDE / 256) * 256, z0 + k / (WIDE / 256) * 256];
-                    let tile = gen.tiled([x - 2, z - 2], [x + 257, z + 257]).remembering();
-                    for side in tile.ground_faces(x, z, 256, 256).sides {
-                        stone += f64::from(side[2]);
-                        all += side.iter().map(|&a| f64::from(a)).sum::<f64>();
-                    }
+            let gen = plain.with_biomes(surfaces.clone());
+            squares.push((world, "summit", gen.clone(), places::peaks(&gen, 1)[0]));
+            if world == "game" {
+                for (name, at) in [
+                    ("young", (-1_536, 1_536)),
+                    ("old", (20_992, -20_992)),
+                    ("plain", (-17_408, -33_792)),
+                ] {
+                    squares.push((world, name, gen.clone(), at));
                 }
-                let truth = stone / all;
-                for level in 3..=7u32 {
-                    let q = 1i32 << level;
-                    let size = i64::from(32 * q);
-                    let inside =
-                        |v: i64, from: i32| (i64::from(from)..i64::from(from + WIDE)).contains(&v);
-                    let (mut drawn, mut alone, mut area) = (0.0, 0.0, 0.0);
-                    let across = |from: i32| {
-                        i64::from(from).div_euclid(size)
-                            ..=i64::from(from + WIDE - 1).div_euclid(size)
-                    };
-                    for pz in across(z0) {
-                        for px in across(x0) {
-                            let key = PatchKey::new(level, px as i32, pz as i32);
-                            let patch = generate(&gen, key);
-                            let gen = &patch_gen(&gen, key);
-                            let [ox, oz] = key.origin();
-                            for f in patch.faces.iter().filter(|f| !f.water && f.rise > 0) {
-                                let quads: Vec<(u8, u8)> = match f.dir {
-                                    FaceDir::Top => continue,
-                                    FaceDir::NegX => (f.j0..f.j1).map(|j| (f.i0, j)).collect(),
-                                    FaceDir::PosX => (f.j0..f.j1).map(|j| (f.i0 - 1, j)).collect(),
-                                    FaceDir::NegZ => (f.i0..f.i1).map(|i| (i, f.j0)).collect(),
-                                    FaceDir::PosZ => (f.i0..f.i1).map(|i| (i, f.j0 - 1)).collect(),
-                                };
-                                let d = f.dir as usize - 1;
-                                for (i, j) in quads {
-                                    let (i, j) = (i32::from(i), i32::from(j));
-                                    if !inside(ox + i64::from(i * q), x0)
-                                        || !inside(oz + i64::from(j * q), z0)
-                                    {
-                                        continue;
-                                    }
-                                    let at = (j + 1) as usize * TOPS_SIDE + (i + 1) as usize;
-                                    let beside = GROUND_DIRECTIONS.map(|[dx, dz]| {
-                                        let step = dz * TOPS_SIDE as i32 + dx;
-                                        patch.tops[at.wrapping_add_signed(step as isize)]
-                                    });
-                                    let top = patch.tops[at];
-                                    let own = QuadGround::of(gen, key, [i, j], top, beside, None);
-                                    let stone = |m: [u8; 2]| {
-                                        1.0 - (f64::from(m[0]) + f64::from(m[1])) / 255.0
-                                    };
-                                    let rise = f64::from(f.rise);
-                                    drawn += stone(f.mix) * rise;
-                                    alone += stone(own.sides[d]) * rise;
-                                    area += rise;
+            }
+        }
+        for (world, name, gen, (px, pz)) in squares {
+            let [x0, z0] = [px, pz].map(|v| (v - WIDE / 2).div_euclid(128) * 128);
+            let (mut stone, mut all) = (0.0, 0.0);
+            for k in 0..(WIDE / 256) * (WIDE / 256) {
+                let [x, z] = [x0 + k % (WIDE / 256) * 256, z0 + k / (WIDE / 256) * 256];
+                let tile = gen.tiled([x - 2, z - 2], [x + 257, z + 257]).remembering();
+                for side in tile.ground_faces(x, z, 256, 256).sides {
+                    stone += f64::from(side[2]);
+                    all += side.iter().map(|&a| f64::from(a)).sum::<f64>();
+                }
+            }
+            let truth = stone / all;
+            for level in 3..=7u32 {
+                let q = 1i32 << level;
+                let size = i64::from(32 * q);
+                let inside =
+                    |v: i64, from: i32| (i64::from(from)..i64::from(from + WIDE)).contains(&v);
+                let (mut drawn, mut area) = (0.0, 0.0);
+                let across = |from: i32| {
+                    i64::from(from).div_euclid(size)..=i64::from(from + WIDE - 1).div_euclid(size)
+                };
+                for pz in across(z0) {
+                    for px in across(x0) {
+                        let key = PatchKey::new(level, px as i32, pz as i32);
+                        let patch = generate(&gen, key);
+                        let [ox, oz] = key.origin();
+                        for f in patch.faces.iter().filter(|f| !f.water && f.rise > 0) {
+                            let quads: Vec<(u8, u8)> = match f.dir {
+                                FaceDir::Top => continue,
+                                FaceDir::NegX => (f.j0..f.j1).map(|j| (f.i0, j)).collect(),
+                                FaceDir::PosX => (f.j0..f.j1).map(|j| (f.i0 - 1, j)).collect(),
+                                FaceDir::NegZ => (f.i0..f.i1).map(|i| (i, f.j0)).collect(),
+                                FaceDir::PosZ => (f.i0..f.i1).map(|i| (i, f.j0 - 1)).collect(),
+                            };
+                            for (i, j) in quads {
+                                if !inside(ox + i64::from(i32::from(i) * q), x0)
+                                    || !inside(oz + i64::from(i32::from(j) * q), z0)
+                                {
+                                    continue;
                                 }
+                                let rock =
+                                    1.0 - (f64::from(f.mix[0]) + f64::from(f.mix[1])) / 255.0;
+                                drawn += rock * f64::from(f.rise);
+                                area += f64::from(f.rise);
                             }
                         }
                     }
-                    let [drawn, alone] = [drawn / area, alone / area];
-                    let line = format!(
-                        "MOUNTAIN {world}, biomes {biomes}, at ({px}, {pz}), quads of {q}: \
-                         stone {alone:.3} by the higher quad alone, {drawn:.3} by both, \
-                         {truth:.3} level 0"
-                    );
-                    println!("{line}");
-                    if (drawn - truth).abs() > (alone - truth).abs() + 0.001 || drawn - truth > 0.05
-                    {
-                        failures.push(line);
-                    }
                 }
+                let drawn = drawn / area;
+                let line = format!(
+                    "MOUNTAIN {world} {name}, at ({px}, {pz}), quads of {q}: \
+                     stone {drawn:.3} drawn, {truth:.3} level 0"
+                );
+                println!("{line}");
+                if !(-0.03..=0.01).contains(&(drawn - truth)) {
+                    failures.push(line);
+                }
+            }
+        }
+        for (name, gen, key) in cliffs() {
+            // (The same places, at the wider quads.)
+            let [x, z] = key.origin();
+            let q = key.quad();
+            let level = key.level + 2;
+            let key = PatchKey::containing(level, x + i64::from(16 * q), z + i64::from(16 * q));
+            let ([drawn, _, level0], count) = stone_of(far_walls(&gen, key).iter());
+            let line = format!(
+                "CLIFF {name} at quads of {}: {count} walls, stone {drawn:.3} drawn, {level0:.3} \
+                 level 0",
+                key.quad()
+            );
+            println!("{line}");
+            if count == 0 || drawn < 0.7 * level0 {
+                failures.push(line);
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
