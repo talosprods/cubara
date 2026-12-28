@@ -4683,7 +4683,7 @@ mod block_tests {
             let [x, z] = key.origin();
             let q = key.quad();
             let level = key.level + 2;
-            let key = PatchKey::containing(level, x + i64::from(16 * q), z + i64::from(16 * q));
+            let key = PatchKey::containing(level, x + 16 * q, z + 16 * q);
             let ([drawn, _, level0], count) = stone_of(far_walls(&gen, key).iter());
             let line = format!(
                 "CLIFF {name} at quads of {}: {count} walls, stone {drawn:.3} drawn, {level0:.3} \
