@@ -1,0 +1,13 @@
+diff --git a/crates/server/src/lib.rs b/crates/server/src/lib.rs
+index 0e78e253..eefbfe63 100644
+--- a/crates/server/src/lib.rs
++++ b/crates/server/src/lib.rs
+@@ -1515,7 +1515,7 @@ impl Server {
+     /// An unedited world of `seed` with the biomes and the woods this server's world has.
+     fn unedited(&self, seed: u64) -> World {
+         let (mut world, land) = (World::with_seed(seed), self.world.worldgen());
+-        if let Some(surfaces) = land.surfaces() {
++        if let Some(surfaces) = land.surfaces().filter(|_| false) {
+             world = world.with_biomes(surfaces.clone());
+         }
+         if let Some(wood) = land.wood() {

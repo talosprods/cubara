@@ -1,0 +1,13 @@
+diff --git a/crates/sim/src/save.rs b/crates/sim/src/save.rs
+index ba943cbc..2351a66d 100644
+--- a/crates/sim/src/save.rs
++++ b/crates/sim/src/save.rs
+@@ -874,7 +874,7 @@ pub fn load_world_into(
+     if header.format_version > FORMAT_VERSION || header.format_version < OLDEST_READABLE {
+         return Err(LoadError::UnsupportedFormatVersion(header.format_version));
+     }
+-    if header.worldgen_version != WORLDGEN_VERSION {
++    if header.worldgen_version > WORLDGEN_VERSION {
+         return Err(LoadError::WorldgenVersionMismatch {
+             expected: WORLDGEN_VERSION,
+             found: header.worldgen_version,

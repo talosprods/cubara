@@ -1,0 +1,13 @@
+diff --git a/crates/world/src/worldgen/mod.rs b/crates/world/src/worldgen/mod.rs
+index 12245fd0..d9c9b5f3 100644
+--- a/crates/world/src/worldgen/mod.rs
++++ b/crates/world/src/worldgen/mod.rs
+@@ -1290,8 +1290,6 @@ impl PartialEq for WorldGen {
+         }
+         self.seed == other.seed
+             && self.maps.land().rules() == other.maps.land().rules()
+-            && self.surfaces.is_some() == other.surfaces.is_some()
+-            && self.wood == other.wood
+     }
+ }
+ 

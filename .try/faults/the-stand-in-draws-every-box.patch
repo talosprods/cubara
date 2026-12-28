@@ -1,0 +1,13 @@
+diff --git a/crates/app/src/far_streaming.rs b/crates/app/src/far_streaming.rs
+index 0b50382c..48ec21de 100644
+--- a/crates/app/src/far_streaming.rs
++++ b/crates/app/src/far_streaming.rs
+@@ -733,7 +733,7 @@ pub fn patch_trees(gen: &WorldGen, key: PatchKey, blocks: TerrainBlocks) -> Vec<
+                 morph: 0,
+                 rise: 0,
+                 drop: 0,
+-                boxes: gen.as_fewer_boxes(STANDIN_NODE_LEVEL),
++                boxes: false,
+             }));
+         }
+     }
