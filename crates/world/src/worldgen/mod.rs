@@ -1176,7 +1176,9 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// **19** (issue #365, `docs/BIOMES.md`): the ten lands. The climate has half the scale
 /// and a steeper fall with height, so the rivers, the lakes and the canyons' floors that
 /// it draws lie elsewhere; the ground wears what its land wears, and every land grows
-/// trees of its own. Iron lies at every height. Every column may change.
+/// trees of its own. Iron lies at every height. And a canyon's floor that narrows down to
+/// its river goes by the arm of it whose bank is the nearest (issue #643). Every column may
+/// change.
 pub const WORLDGEN_VERSION: u32 = 19;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers

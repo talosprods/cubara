@@ -507,7 +507,7 @@ fn trunk(courses: &[Course], down: &[Option<(usize, usize)>], step: f64) -> Trun
         segs: Vec::new(),
     };
     let mut taken: Vec<Option<Taken>> = vec![None; courses.len()];
-    for (_, way) in ways {
+    for (arm, (_, way)) in (0..).zip(ways) {
         let mut pts: Vec<Pt> = Vec::new();
         let mut arc = vec![];
         let mut push = |i: usize, k: usize| {
@@ -560,6 +560,7 @@ fn trunk(courses: &[Course], down: &[Option<(usize, usize)>], step: f64) -> Trun
                 reach: 1.2 * floor + short.map_or(0.0, |_| all),
                 line: line as u32,
                 main: short.is_none(),
+                arm,
                 ..Seg::new(w[0].at, w[1].at)
             });
         }
@@ -733,6 +734,8 @@ struct Seg {
     reach: f64,
     /// Of a line itself, and not of a short way into it.
     main: bool,
+    /// Which arm of the river it is of: every line is one, and every short way into a line.
+    arm: u32,
 }
 
 /// What a segment gives at a place.
@@ -745,6 +748,9 @@ struct Place {
     level: f64,
     floor: f64,
     channel: f64,
+    /// How wide that channel would be with its bank as near as the nearest there is, whichever
+    /// arm's that is ([`on_the_trunk`]).
+    bank: f64,
     arc: f64,
     line: u32,
     reach: f64,
@@ -788,6 +794,7 @@ impl Seg {
             line: 0,
             reach: 0.0,
             main: false,
+            arm: 0,
         }
     }
 
@@ -802,13 +809,14 @@ impl Seg {
     fn place(&self, c: [f64; 2], d2: f64, t: f64) -> Place {
         let at = |v: [f64; 2]| v[0] + (v[1] - v[0]) * t;
         let cross = self.d[0] * (c[1] - self.a[1]) - self.d[1] * (c[0] - self.a[0]);
-        let d = d2.sqrt();
+        let (d, channel) = (d2.sqrt(), at(self.channel));
         Place {
             d,
             aside: if cross < 0.0 { -d } else { d },
             level: at(self.level),
             floor: at(self.floor),
-            channel: at(self.channel),
+            channel,
+            bank: channel,
             arc: at(self.arc),
             line: self.line,
             reach: self.reach,
@@ -828,6 +836,31 @@ fn nearest(all: &[Seg], segs: &[u32], c: [f64; 2]) -> Option<Place> {
         }
     }
     best.map(|(d2, t, i)| all[i as usize].place(c, d2, t))
+}
+
+/// What the trunk gives at `c` by those of its segments that can be the nearest there, `segs`
+/// ([`close`]).
+///
+/// The nearest arm of the river says where on the floor that is. How far the river itself
+/// reaches there says the arm whose bank is the nearest, and round an islet that may be the
+/// other one: by the nearest arm alone the floor's edge jumped, where a floor narrows down to
+/// its river, by up to nine blocks at the seam between an arm of twenty blocks and one of a
+/// single block.
+fn on_the_trunk(all: &[Seg], segs: &[u32], c: [f64; 2]) -> Option<Place> {
+    let mut out: Option<Place> = None;
+    let mut near = f64::MAX;
+    for arm in segs.chunk_by(|a, b| all[*a as usize].arm == all[*b as usize].arm) {
+        let there = nearest(all, arm, c)?;
+        near = near.min(there.d - there.channel);
+        if out.is_none_or(|out| there.d < out.d) {
+            out = Some(there);
+        }
+    }
+    let mut out = out?;
+    if near < out.d - out.channel {
+        out.bank = out.d - near;
+    }
+    Some(out)
 }
 
 /// The segments of each line that can be the nearest of that line to a place within `r` of
@@ -857,12 +890,14 @@ fn lines_near(all: &[Seg], c: [f64; 2], r: f64) -> Vec<(u32, Vec<u32>)> {
     lines.into_iter().map(near).collect()
 }
 
-/// The segments of `all` that can be the nearest to a place within `r` of `c`.
+/// The segments of `all` that can be the nearest to a place within `r` of `c`, by their line
+/// or by the bank of their channel.
 fn close(all: &[Seg], c: [f64; 2], r: f64) -> Vec<u32> {
     let gaps: Vec<f64> = all.iter().map(|s| s.gap2(c).0.sqrt()).collect();
     let least = gaps.iter().copied().fold(f64::MAX, f64::min);
+    let wide = |s: &Seg| s.channel[0].max(s.channel[1]);
     (0..all.len() as u32)
-        .filter(|&i| gaps[i as usize] <= least + 2.0 * r)
+        .filter(|&i| gaps[i as usize] <= least + 2.0 * r + wide(&all[i as usize]))
         .collect()
 }
 
@@ -1114,7 +1149,7 @@ fn lattice(canyon: &Canyon, shape: &Shape, trunk: &[Seg]) -> Option<Lattice> {
         let segs = close(trunk, middle, half);
         for k in 0..per * per {
             let [x, z] = out.block(out.at(c * per * per + k));
-            let place = nearest(trunk, &segs, [f64::from(x), f64::from(z)]);
+            let place = on_the_trunk(trunk, &segs, [f64::from(x), f64::from(z)]);
             out.place.push(place.expect("a trunk"));
         }
     }
@@ -1554,7 +1589,7 @@ fn node(
         out.along = steps.min(f64::from(u16::MAX)) as u16;
     }
     // The river that runs in and out of the canyon.
-    let own = p.channel + 2.0;
+    let own = p.bank + 2.0;
     // Where a side river comes in the water reaches out to it, or the floor's own ground
     // would cut it off short of the water.
     let inlet = spot
@@ -1602,8 +1637,9 @@ fn node(
             let share = beside.min(clamp01(4.0 * open)).min(within);
             out.cut = percent(share);
             // Nothing of the valley's own river, whose bed it was, runs on over a bar, and no
-            // brook on its way to that over an island.
-            let off = (p.d - own) / f64::from(2 * shape.step);
+            // brook on its way to that over an island. (By the arm that is nearest: by the
+            // nearest bank a brook beside another arm would end on the sand.)
+            let off = (p.d - (p.channel + 2.0)) / f64::from(2 * shape.step);
             out.own = if on_an_island {
                 0
             } else {
@@ -1635,7 +1671,7 @@ fn node(
             // The bed the river left: at both ends of the canyon it comes up to a bar of
             // sand. Its height here is over the sea.
             let wave = noise(salts::FLOOR_SHORE, 0.4 * shape.shore);
-            let half = shape.wash.max(p.channel + 3.0) * (1.0 + 0.4 * wave);
+            let half = shape.wash.max(p.bank + 3.0) * (1.0 + 0.4 * wave);
             let pan = p.within(seed + salts::FLOOR_PAN, &shape.pans);
             let tongue = p.within(seed + salts::FLOOR_GRAVEL, &shape.tongues);
             let e = (half - p.d).max(pan * shape.pans.wide);
@@ -1676,6 +1712,37 @@ fn node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How far a place lies from the river's own bank goes by a block a block, over the seam
+    /// between two arms round an islet too: that is what the floor's edge is laid by where a
+    /// canyon narrows down to its river. By the arm whose middle is the nearest it went eight
+    /// blocks at once between an arm of twenty blocks and one of a single block.
+    #[test]
+    fn the_rivers_bank_does_not_jump_between_two_arms() {
+        let arm = |z: f64, half: f64, arm: u32| {
+            let seg = move |k: f64| Seg {
+                channel: [half; 2],
+                arm,
+                ..Seg::new([100.0 * k, z], [100.0 * (k + 1.0), z])
+            };
+            [0.0, 1.0, 2.0].map(seg)
+        };
+        let all = [arm(0.0, 10.0, 0), arm(160.0, 0.5, 1)].concat();
+        let at = |z: i32| {
+            let c = [150.0, f64::from(z)];
+            // (No more of them than a place here needs.)
+            on_the_trunk(&all, &close(&all, c, 0.5), c).expect("a trunk")
+        };
+        let bank = |z: i32| at(z).d - at(z).bank;
+        for z in -20..180 {
+            let step = (bank(z + 1) - bank(z)).abs();
+            assert!(step < 1.0 + 1e-9, "{step} blocks at once at {z}");
+        }
+        // Beside each arm that is its own bank, and the nearer arm says all the rest.
+        assert_eq!([at(60), at(120)].map(|p| p.bank), [10.0, 0.5]);
+        assert_eq!([at(79), at(81)].map(|p| p.d), [79.0, 79.0]);
+        assert_eq!([at(79), at(81)].map(|p| p.channel), [10.0, 0.5]);
+    }
 
     /// No lip lies near the count where a branch gets one of its own: neither one of a river
     /// that rises, whose next pool waits, nor the only one of a river that never falls.

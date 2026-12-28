@@ -1881,16 +1881,21 @@ fn no_water_hangs_where_it_once_did() {
 
 /// Where a floor came down by more than three blocks from a column to the next beyond what
 /// the valley's own ground does: on a hill between two arms of its river that stands 60
-/// blocks over it, and on a dry one, where the land's river is left behind.
+/// blocks over it; on a dry one, where the land's river is left behind; and at a canyon's
+/// end, 75 blocks over the pool, at the seam between an arm of twenty blocks and one of a
+/// single block (#643).
 #[test]
 fn a_floor_comes_down_little_by_little() {
-    const PLACES: [Places; 2] = [
-        (2, (-2, 0), 0, &[[-101_960, 42_936]]),
-        (DEFAULT_SEED, (1, 0), 1, &[[95_223, 33_589]]),
+    // Whether it was found in the climate of the ten lands or in the one before them, and
+    // where.
+    const PLACES: [(bool, Places); 3] = [
+        (false, (2, (-2, 0), 0, &[[-101_960, 42_936]])),
+        (false, (DEFAULT_SEED, (1, 0), 1, &[[95_223, 33_589]])),
+        (true, (DEFAULT_SEED, (2, 0), 0, &[[183_632, 29_457]])),
     ];
-    for_each(&PLACES, |&(seed, cell, k, places)| {
-        // (In the climate they were found in, as above.)
-        let maps = Maps::for_the_game(maps_seed(seed)).before_the_lands();
+    for_each(&PLACES, |&(lands, (seed, cell, k, places))| {
+        let maps = Maps::for_the_game(maps_seed(seed));
+        let maps = if lands { maps } else { maps.before_the_lands() };
         let c = as_it_is(&maps, seed, cell, k);
         let mut seen = Waters::default();
         for at in places {
@@ -2231,10 +2236,13 @@ fn a_canyons_floor_is_pinned_at_1000_places() {
 /// last 0xc7f2_acd7_9843_5047: the valleys that these two canyons follow are others now.
 /// Before the ten lands (#365, 19) they were 0x602e_5379_9d14_b92d and 0x34e5_adb1_1e19_0eb9:
 /// their climate draws which floor a canyon has.
+/// Before the river's width went by the nearest bank (#643, 19 too) the first three were
+/// 0xac19_8956_6996_c293, 0xf842_1568_3294_1e92 and 0x3ed7_5e24_d4fd_c4f0: the narrow canyon's
+/// river has a second arm here and there.
 const PINNED: [u64; 6] = [
-    0xac19_8956_6996_c293,
-    0xf842_1568_3294_1e92,
-    0x3ed7_5e24_d4fd_c4f0,
+    0x1979_dc76_6321_4234,
+    0x1043_89ba_8c84_6bf4,
+    0xd321_a7b1_30a6_533d,
     0xade1_7d3b_e5af_eb3e,
     0xc338_116d_d24e_8465,
     0x6529_06ea_7e2a_c529,
