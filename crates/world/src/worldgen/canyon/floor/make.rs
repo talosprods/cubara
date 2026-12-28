@@ -747,6 +747,8 @@ struct Place {
     aside: f64,
     level: f64,
     floor: f64,
+    /// How far from its line the river's own channel reaches there: on the trunk to the
+    /// nearest bank, whichever arm's that is ([`on_the_trunk`]).
     channel: f64,
     arc: f64,
     line: u32,

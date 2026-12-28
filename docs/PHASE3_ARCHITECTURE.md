@@ -10377,9 +10377,9 @@ many small ones and never says how many.
 
 At the canyon's two ends the floor narrows down to the channel of the river that runs in and out.
 Where that has two arms round an islet, the arm whose *bank* is the nearest says how far the
-channel reaches (`on_the_trunk`). It was the arm whose middle is the nearest, and at the seam
-between an arm of twenty blocks and one of a single block the floor's edge jumped by six: where the
-valley stood 75 blocks over the pool the ground came down three blocks a column there
+channel reaches (`on_the_trunk`), and not the one whose middle is: by that the floor's edge jumped
+six blocks at the seam between an arm of twenty blocks and one of a single block, and with the
+valley 75 blocks over the pool the ground came down three blocks a column there
 (`the_rivers_bank_does_not_jump_between_two_arms`, `a_floor_comes_down_little_by_little`).
 
 **The water stands in pools,** each a block under the next one up. The rivers of 12.20 flow, and
@@ -10477,11 +10477,12 @@ their own and nowhere else (`the_bounds_hold`).
 **The tests** (`canyon::tests_floor`) make each test canyon once with each floor, which takes four
 seconds, and ask all of the above of it: the names in this section are those checks. The places of
 the game's own land where a rule went wrong once are looked at every time (`PLACES`), and an ignored
-test looks at every column of 80 canyons in four worlds, in some ten minutes
-(`no_water_hangs_in_the_canyons_of_four_worlds`). On the land of this version it found 299 million
-columns of water and none that hangs, 3,481 fords, each a block deep on both sides, and 62 stones
-alone in a river. **That holds for the land it was run on:** a rule that makes the land steeper runs
-it again.
+test looks at every column of 82 canyons in four worlds, in some eleven minutes
+(`no_water_hangs_in_the_canyons_of_four_worlds`). On the land of `WORLDGEN_VERSION` 19 it found 257
+million columns of water and none that hangs, 3,467 fords, each a block deep on both sides, 39 stones
+alone in a river, and nowhere a floor that comes down by more than 2.8 blocks a column. **That holds
+for the land it was run on:** a rule that makes the land steeper, or a climate that gives a canyon
+another floor, runs it again.
 
 ### 12.22 What the owner decided from 21 to 24 December 2026
 
