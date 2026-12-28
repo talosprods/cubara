@@ -99,9 +99,10 @@ fn without_the_switch_not_one_block_changes_on_every_system() {
         // What moved the coarse cells alone: a cliff's edge keeps its rock from afar
         // (#348, #365), 4,162 of the 409,600 cells here, each in a wall under its top:
         // grass before (31 of them soil or rock), now the rock or soil that shows there.
-        // What moved with the ten lands (`WORLDGEN_VERSION` 19, #365): the lands' climate,
-        // which draws the canyons' floors and the land round them; iron at every height;
-        // and a river's bank that falls away where it stood as a wall.
+        // What moved both sums with the ten lands (`WORLDGEN_VERSION` 19, #365) is iron
+        // alone: it lies at every height, no coarse cell is ore, and a canyon's coloured
+        // rock holds none. With those three taken back the sums before it come out, to
+        // the bit (run so, 2026-12).
         [
             [0x20dd_529e_5246_cc91, 0x17b8_e633_38df_b5b5],
             [0x901a_adf3_12e3_ac30, 0x46ce_dae1_53c2_90d2],
