@@ -10380,9 +10380,11 @@ Where that has two arms round an islet, the arm whose *bank* is the nearest says
 channel reaches (`on_the_trunk`), and not the one whose middle is: by that the floor's edge jumped
 six blocks at the seam between an arm of twenty blocks and one of a single block, and with the
 valley 75 blocks over the pool the ground came down three blocks a column there
-(`the_rivers_bank_does_not_jump_between_two_arms`, `a_floor_comes_down_little_by_little`). Where no
-brook of the land runs on over the sand still goes by the arm whose middle is the nearest, or one
-that comes in beside a wide arm would end on the sand (`a_brook_runs_out_into_its_river`).
+(`the_rivers_bank_does_not_jump_between_two_arms`, `a_floor_comes_down_little_by_little`). The
+river of a green floor and the bed of a dry one are laid by that width too, and had a notch in their
+bank at such a seam. Where no brook of the land runs on over the sand still goes by the arm whose
+middle is the nearest, or one that comes in beside a wide arm would end on the sand
+(`a_brook_runs_out_into_its_river`).
 
 **The water stands in pools,** each a block under the next one up. The rivers of 12.20 flow, and
 a flowing surface as wide as a canyon would need a slope in every block; a pool is level, as a
@@ -10481,7 +10483,7 @@ seconds, and ask all of the above of it: the names in this section are those che
 the game's own land where a rule went wrong once are looked at every time (`PLACES`), and an ignored
 test looks at every column of 82 canyons in four worlds, in some eleven minutes
 (`no_water_hangs_in_the_canyons_of_four_worlds`). On the land of `WORLDGEN_VERSION` 19 it found 257
-million columns of water and none that hangs, 3,467 fords, each a block deep on both sides, 39 stones
+million columns of water and none that hangs, 3,467 fords, each a block deep on both sides, 40 stones
 alone in a river, and nowhere a floor that comes down by more than 2.8 blocks a column. **That holds
 for the land it was run on:** a rule that makes the land steeper, or a climate that gives a canyon
 another floor, runs it again.
