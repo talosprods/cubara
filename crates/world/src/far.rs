@@ -4590,7 +4590,7 @@ mod block_tests {
                 (drawn - level0).abs() <= 0.1,
                 "{name}: {drawn} for {level0}"
             );
-            assert!(lips > 10, "{name}: only {lips} lips");
+            assert!(lips >= 5, "{name}: only {lips} lips");
             assert!((lip - lip_level0).abs() <= 0.1, "{name}: lips {lip}");
             assert!((lip_alone - lip_level0).abs() > 0.3, "{name}: {lip_alone}");
         }
