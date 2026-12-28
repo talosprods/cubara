@@ -110,7 +110,6 @@ impl Blocks {
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 4,
-                leaf_reach: 6,
             }),
             ..TerrainBlocks::from_registry(&registry)
         };

@@ -598,6 +598,13 @@ impl Player {
         self.pitch
     }
 
+    /// Set which way this player looks, for one who is new in a world: who is
+    /// already there turns by their own input only. The pitch is held to its limit.
+    pub fn look_toward(&mut self, yaw: Angle, pitch: Angle) {
+        self.yaw = yaw;
+        self.pitch = pitch.clamp(PITCH_LIMIT);
+    }
+
     pub fn look_dir(&self) -> [Fixed; 3] {
         cubara_voxel::angle::look_dir(self.yaw, self.pitch)
     }

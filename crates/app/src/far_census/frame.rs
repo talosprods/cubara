@@ -22,7 +22,6 @@ use cubara_world::{far_wood, light::FactsCache, TerrainBlocks};
 use glam::Mat4;
 
 use super::*;
-use crate::biomes::Biomes;
 use crate::far_streaming::FAR_QUAD_SCALE;
 use crate::ring_schedule::Rings;
 
@@ -77,7 +76,7 @@ struct Near {
 
 /// The nodes the bench draws from `eye`, meshed and searched for sight as it does.
 fn near_of(
-    world: &World,
+    world: &cubara_world::World,
     registry: &cubara_voxel::BlockRegistry,
     layer_of: &dyn Fn(&str) -> u32,
     structures: &StructureRegistry,
@@ -144,12 +143,12 @@ fn on_tree(p: [f32; 3], foot: Vec3, turn: u8) -> Vec3 {
 }
 
 /// Everything a frame of `gate_eye` is made of, on average over the path.
-fn frame_of(gate_eye: &GateEye, biomes: Biomes) -> Counts {
+fn frame_of(gate_eye: &GateEye, woods: bool) -> Counts {
     let eye = Vec3::from(gate_eye.eye);
-    let world = crate::biomes::world_of_the_bench(biomes);
-    let structures = crate::biomes::structures(biomes.has_woods());
+    let world = crate::lands::world_of_the_bench(woods);
+    let structures = crate::lands::structures(woods);
     let mut registry = cubara_render::load_registry();
-    if biomes.has_woods() {
+    if woods {
         registry = registry.with_the_leaves_of(&structures);
     }
     let layers = cubara_render::materials::TextureLayers::from_registry(&registry);
@@ -353,7 +352,7 @@ fn frame_of(gate_eye: &GateEye, biomes: Biomes) -> Counts {
 }
 
 /// The two lands' counts of one eye beside each other: a line a part, and its total.
-fn print(eye: &GateEye, lands: &[(Biomes, Counts)]) {
+fn print(eye: &GateEye, lands: &[(bool, Counts)]) {
     println!(
         "\n{} at Low, a frame: handed over (away / off screen / under 2 px)",
         eye.name
@@ -384,7 +383,7 @@ fn print(eye: &GateEye, lands: &[(Biomes, Counts)]) {
             .collect();
         println!("| **{part}** | {} |", sums.join(" | "));
         for key in keys.iter().filter(|k| k.0 == part && !k.1.is_empty()) {
-            let of = |(_, counts): &(Biomes, Counts)| {
+            let of = |(_, counts): &(bool, Counts)| {
                 counts.get(*key).map_or("-".to_string(), |k| cell(k.0))
             };
             let row: Vec<String> = lands.iter().map(of).collect();
@@ -398,20 +397,24 @@ fn print(eye: &GateEye, lands: &[(Biomes, Counts)]) {
 #[ignore]
 fn frame_census() {
     let var = |name: &str, all: &str| std::env::var(name).unwrap_or(all.to_string());
-    let lands: Vec<Biomes> = var("FRAME_CENSUS", "off,on")
+    let lands: Vec<bool> = var("FRAME_CENSUS", "off,on")
         .split(',')
-        .map(|word| crate::biomes::asked_for(&["--biomes".into(), word.into()]).expect("a land"))
+        .map(|word| match word {
+            "off" => false,
+            "on" => true,
+            _ => panic!("FRAME_CENSUS: the woods off or on, not {word}"),
+        })
         .collect();
     let named = var("FRAME_CENSUS_EYES", "valley,pass,peak,flight");
     let eyes = crate::bench::eyes_named(&crate::bench::landscape_eyes().0, Some(&named));
     let eyes = eyes.expect("the gate's eyes");
     let of_the_lands: Vec<Vec<Counts>> = lands
         .iter()
-        .map(|&biomes| {
+        .map(|&woods| {
             std::thread::scope(|scope| {
                 let each = eyes
                     .iter()
-                    .map(|eye| scope.spawn(move || frame_of(eye, biomes)));
+                    .map(|eye| scope.spawn(move || frame_of(eye, woods)));
                 let each: Vec<_> = each.collect();
                 each.into_iter()
                     .map(|t| t.join().expect("counted"))

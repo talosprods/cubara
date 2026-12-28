@@ -19,8 +19,9 @@ use cubara_render::{
 #[cfg(test)]
 use cubara_voxel::ChunkCoord;
 use cubara_world::far::{self, FarView, Hole, PatchHeights, PatchKey, WithTrees};
+use cubara_world::mesh::NodeTree;
 use cubara_world::node::{self, NodeKey};
-use cubara_world::{TerrainBlocks, TreeSite, WorldGen};
+use cubara_world::{TerrainBlocks, WorldGen};
 
 use crate::frame_work::{Count, Laps, Phase};
 use crate::threads::ThreadBudget;
@@ -713,10 +714,10 @@ pub const STANDIN_NODE_LEVEL: u32 = far::FINEST_LEVEL;
 /// ground is the patch's -- the generator's own placement, one tree per
 /// chunk column at most, standing on its node's cell. What a node of the
 /// level meshes (`cubara_world::mesh::node_trees`) with no morph to read:
-/// the level does not morph (`morph::MORPH_LEVELS`). Empty for a patch of
-/// any other level: no stand-in draws one. In node order, then the
-/// generator's.
-pub fn patch_trees(gen: &WorldGen, key: PatchKey, blocks: TerrainBlocks) -> Vec<TreeSite> {
+/// the level does not morph (`morph::MORPH_LEVELS`), and in a world of woods
+/// each is drawn by the same few boxes. Empty for a patch of any other level:
+/// no stand-in draws one. In node order, then the generator's.
+pub fn patch_trees(gen: &WorldGen, key: PatchKey, blocks: TerrainBlocks) -> Vec<NodeTree> {
     if key.level != far::FINEST_LEVEL {
         return Vec::new();
     }
@@ -727,14 +728,20 @@ pub fn patch_trees(gen: &WorldGen, key: PatchKey, blocks: TerrainBlocks) -> Vec<
     for z in oz..oz + across {
         for x in ox..ox + across {
             let at = NodeKey::new(STANDIN_NODE_LEVEL, [x as i32, 0, z as i32]);
-            out.extend(gen.node_trees(at, blocks));
+            out.extend(gen.node_trees(at, blocks).into_iter().map(|site| NodeTree {
+                site,
+                morph: 0,
+                rise: 0,
+                drop: 0,
+                boxes: gen.as_fewer_boxes(STANDIN_NODE_LEVEL),
+            }));
         }
     }
     out
 }
 
 /// **The trees the stand-in draws for the strip of `voxels`** (#459): of
-/// `sites` -- the trees of its patches ([`patch_trees`]) -- each whose trunk
+/// `trees` -- those of its patches ([`patch_trees`]) -- each whose trunk
 /// stands in the strip, as the node that draws it will hand it to the
 /// renderer (`streaming::tree_placements`: no morph at this level). A
 /// tree's node is the one whose ground holds its trunk, and the boxes' sides
@@ -742,21 +749,15 @@ pub fn patch_trees(gen: &WorldGen, key: PatchKey, blocks: TerrainBlocks) -> Vec<
 /// as a face's first quad does ([`standin_faces`]). In the order given.
 pub fn standin_trees<'a>(
     voxels: VoxelBox,
-    sites: impl IntoIterator<Item = &'a TreeSite>,
+    trees: impl IntoIterator<Item = &'a NodeTree>,
 ) -> Vec<cubara_render::TreePlacement> {
-    let trees: Vec<cubara_world::mesh::NodeTree> = sites
+    let trees: Vec<NodeTree> = trees
         .into_iter()
         .filter(|t| {
-            let at = [t.x as f64, t.z as f64];
+            let at = [t.site.x as f64, t.site.z as f64];
             within(voxels.wanted, at, 1.0) && !within(voxels.drawn, at, 1.0)
         })
-        .map(|&site| cubara_world::mesh::NodeTree {
-            site,
-            morph: 0,
-            rise: 0,
-            drop: 0,
-            boxes: false,
-        })
+        .copied()
         .collect();
     crate::streaming::tree_placements(&trees)
 }
@@ -1012,11 +1013,11 @@ impl Queues {
 /// was asked for in, so a result from before a reset (a new world) is dropped.
 struct Pool {
     queues: Arc<(Mutex<Queues>, Condvar)>,
-    done: Receiver<(u64, PatchHeights, PreparedPatch, Vec<TreeSite>)>,
+    done: Receiver<(u64, PatchHeights, PreparedPatch, Vec<NodeTree>)>,
     /// The envelopes worked out ([`Work::Envelope`]): generation, patch,
     /// [`far::envelope_of`].
     enveloped: Receiver<(u64, PatchKey, Vec<i32>)>,
-    done_tx: std::sync::mpsc::Sender<(u64, PatchHeights, PreparedPatch, Vec<TreeSite>)>,
+    done_tx: std::sync::mpsc::Sender<(u64, PatchHeights, PreparedPatch, Vec<NodeTree>)>,
     enveloped_tx: std::sync::mpsc::Sender<(u64, PatchKey, Vec<i32>)>,
     _workers: Vec<std::thread::JoinHandle<()>>,
     /// What the mesh workers help with ([`Pool::with_helpers`]).
@@ -1200,7 +1201,7 @@ impl Drop for Pool {
 fn run_work(
     work: Work,
     slow: u32,
-    done: &std::sync::mpsc::Sender<(u64, PatchHeights, PreparedPatch, Vec<TreeSite>)>,
+    done: &std::sync::mpsc::Sender<(u64, PatchHeights, PreparedPatch, Vec<NodeTree>)>,
     enveloped: &std::sync::mpsc::Sender<(u64, PatchKey, Vec<i32>)>,
 ) -> bool {
     let (generation, gen, key, blocks, far_trees) = match work {
@@ -1960,7 +1961,7 @@ pub struct FarStreaming {
     blocks: Option<TerrainBlocks>,
     /// Each finest patch's trees ([`patch_trees`]), from the worker that
     /// generated it, for as long as the plan holds the patch.
-    trees: HashMap<PatchKey, Vec<TreeSite>>,
+    trees: HashMap<PatchKey, Vec<NodeTree>>,
     materials: Materials,
     /// Said once when the renderer runs out of slots, not every frame.
     warned_full: bool,
@@ -2052,7 +2053,7 @@ impl FarStreaming {
     fn show(&mut self, world: &WorldGen) {
         self.gen = world.fresh();
         self.plan.gen = Some(world.fresh());
-        self.materials = crate::biomes::far_materials(world, &Default::default());
+        self.materials = crate::lands::far_materials(world, &Default::default());
         self.seed = world.seed();
     }
 
@@ -2690,7 +2691,7 @@ mod tests {
     fn the_far_pool_hands_over_each_patch_with_its_upload_made_ready() {
         let pool = Pool::new(1, 1);
         let gen = WorldGen::new(7);
-        let world = WorldGen::new(cubara_world::World::new().seed());
+        let world = crate::lands::the_games_world().worldgen().fresh();
         let registry = cubara_render::load_registry();
         let blocks = TerrainBlocks::from_registry(&registry)
             .with_oak(&crate::game::load_structure_registry(), &registry);
@@ -2897,20 +2898,22 @@ mod tests {
     /// in its colours.
     #[test]
     fn the_far_terrain_wears_the_worlds_ground() {
-        use crate::biomes::Biomes;
-        for biomes in [Biomes::Off, Biomes::Wood, Biomes::On] {
-            let world = crate::biomes::world(cubara_world::World::new(), biomes);
+        let worlds = [
+            (cubara_world::World::new(), [false, false]),
+            (crate::lands::world_of_the_bench(false), [true, false]),
+            (crate::lands::the_games_world(), [true, true]),
+        ];
+        for (world, asked) in worlds {
             let far = FarStreaming::new(
                 world.worldgen(),
                 FarQuality::High,
                 ThreadBudget::for_cores(4),
             );
             let has = |gen: &WorldGen| [gen.surfaces().is_some(), gen.wood().is_some()];
-            let asked = [biomes == Biomes::On, biomes.has_woods()];
             assert_eq!(has(&far.gen), asked, "its workers'");
             assert_eq!(far.plan.gen.as_ref().map(has), Some(asked), "its plan's");
             let own = far.materials != far_materials();
-            assert_eq!(own, biomes != Biomes::Off, "its colours");
+            assert_eq!(own, asked[0], "its colours");
         }
     }
 
@@ -3377,7 +3380,7 @@ mod tests {
     /// `wanted` (or the whole [`far::ground_range`]) calls it impossible.
     #[test]
     fn a_strip_over_low_ground_stands_in_with_a_mountain_elsewhere_under_the_box() {
-        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let voxels = strip_place(&gen, |(lo, hi), rest| {
             let taller = rest.iter().any(|b| b.1 > hi + 100.0);
             taller.then_some((lo - 1.0, hi, lo - 1.0, hi))
@@ -3397,7 +3400,7 @@ mod tests {
     /// will not draw that ground's top.
     #[test]
     fn a_strip_whose_ground_sticks_out_of_the_box_has_no_stand_in() {
-        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let voxels = strip_place(&gen, |(lo, hi), _| {
             (hi > lo + 2.0).then_some((lo - 1.0, hi, lo - 1.0, hi))
         });
@@ -3440,7 +3443,7 @@ mod tests {
     /// box's floor. With that ground inside, it stands in.
     #[test]
     fn boxes_that_differ_in_height_judge_the_ground_away_from_the_strip() {
-        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let voxels = strip_place(&gen, |(lo, hi), rest| {
             let lowest = rest.iter().map(|b| b.0).fold(f64::MAX, f64::min);
             (lowest < lo - 20.0).then_some((lowest - 1.0, hi, lo - 1.0, hi))
@@ -3474,7 +3477,7 @@ mod tests {
     /// ([`far_stand`] falls back), and the maps hold the regions they held.
     #[test]
     fn a_strip_over_regions_not_made_has_no_stand_in_and_makes_none() {
-        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let voxels = low_flight_move();
         let before = gen.maps().census();
         let bound = far::maps_bound(&gen);
@@ -3500,7 +3503,7 @@ mod tests {
     #[test]
     fn the_stand_in_is_the_finest_patches_over_the_strip() {
         let voxels = low_flight_move();
-        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         assert_eq!(
             (voxels.wanted.max[0], voxels.drawn.max[0]),
             (1280.0, 1152.0),
@@ -3527,7 +3530,7 @@ mod tests {
     #[test]
     fn a_box_whose_floor_cuts_the_ground_has_no_stand_in() {
         let voxels = low_flight_move();
-        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let (lo, hi) = strip_ground(&gen, voxels);
         let with_floor = |b: Hole, y: f64| Hole {
             min: [b.min[0], y, b.min[2]],
@@ -3586,7 +3589,7 @@ mod tests {
     #[test]
     fn the_far_terrain_is_the_finished_frames_once_the_stand_in_is_generated() {
         let voxels = low_flight_move();
-        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let keys = standin_keys(voxels, made_bound(&gen)).unwrap();
         assert_eq!(
             far_stand(voxels, made_bound(&gen), |_| true),
@@ -3613,7 +3616,7 @@ mod tests {
     #[test]
     fn the_ring_holds_every_strip_a_move_can_gain() {
         let voxels = low_flight_move();
-        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let ring: HashSet<PatchKey> = standin_ring(voxels.wanted).into_iter().collect();
         let node = coarsest_node_blocks();
         let mut needed = 0;
@@ -3682,7 +3685,7 @@ mod tests {
     /// sliver looked through.
     #[test]
     fn the_stand_in_draws_each_face_the_strips_nodes_will_draw() {
-        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         // The first place (a move of the low flight's box by whole patches
         // of 256 blocks, `dx`, `dz`) where the strip's patch has walls of its
         // own on both its sides, the drawn voxels never standing higher than
@@ -3830,8 +3833,8 @@ mod tests {
         let registry = cubara_render::load_registry();
         let blocks = TerrainBlocks::from_registry(&registry)
             .with_oak(&crate::game::load_structure_registry(), &registry);
-        let world = cubara_world::World::new();
-        let gen = WorldGen::new(world.seed());
+        let world = crate::lands::the_games_world();
+        let gen = world.worldgen().fresh();
         let snapshot = world.snapshot();
         let node_blocks = 16i64 << STANDIN_NODE_LEVEL;
         let key = |t: &cubara_render::TreePlacement| (t.base, t.height, t.morph);
@@ -3842,14 +3845,13 @@ mod tests {
             let voxels = box_move(from, to);
             let keys =
                 standin_keys(voxels, made_bound(&gen)).expect("the low flight's box stands in");
-            let sites: Vec<TreeSite> = keys
+            let sites: Vec<NodeTree> = keys
                 .iter()
                 .flat_map(|&k| patch_trees(&gen, k, blocks))
                 .collect();
             let mut standin = standin_trees(voxels, &sites);
             // Every coarsest node over the strip, as its mesh job grows
-            // its trees -- one per column of nodes: a node's trees are its
-            // ground's, whatever its height.
+            // its trees: each is drawn by the node its ground is in.
             let (w, d) = (voxels.wanted, voxels.drawn);
             let span = |a: usize| {
                 (w.min[a] as i64).div_euclid(node_blocks)..(w.max[a] as i64).div_euclid(node_blocks)
@@ -3863,10 +3865,13 @@ mod tests {
                         continue;
                     }
                     columns.push([x, z]);
-                    let node = NodeKey::new(STANDIN_NODE_LEVEL, [x as i32, 0, z as i32]);
-                    nodes.extend(crate::streaming::tree_placements(
-                        &cubara_world::mesh::node_trees(&snapshot, node, blocks, None, None),
-                    ));
+                    for y in span(1) {
+                        let node = [x, y, z].map(|v| v as i32);
+                        let node = NodeKey::new(STANDIN_NODE_LEVEL, node);
+                        nodes.extend(crate::streaming::tree_placements(
+                            &cubara_world::mesh::node_trees(&snapshot, node, blocks, None, None),
+                        ));
+                    }
                 }
             }
             standin.sort_by_key(key);
@@ -3921,7 +3926,7 @@ mod tests {
         let registry = cubara_render::load_registry();
         let bare = TerrainBlocks::from_registry(&registry);
         let blocks = bare.with_oak(&crate::game::load_structure_registry(), &registry);
-        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let finest = PatchKey::new(far::FINEST_LEVEL, 4, -1);
         assert!(!patch_trees(&gen, finest, blocks).is_empty());
         assert!(patch_trees(&gen, finest, bare).is_empty());
@@ -4217,7 +4222,7 @@ mod tests {
         pool: PoolModel,
         cap: usize,
     ) -> JumpRun {
-        let gen = WorldGen::new(cubara_world::World::new().seed());
+        let gen = crate::lands::the_games_world().worldgen().fresh();
         let (home, off) = jump_eyes(&gen, away);
         let mut sim = Sim::at_scale(radius, voxel_hole(off.map(|v| v as f32)), pool, scale);
         sim.settle(off);
@@ -6269,8 +6274,8 @@ mod tests {
     fn the_far_terrain_closes_the_seam_to_the_voxels_on_every_side() {
         use cubara_render::far::{hidden_height, lowest_over, patch_box, place, QUAD_INDICES};
         use glam::Vec3;
-        let world = cubara_world::World::new();
-        let gen = WorldGen::new(world.seed());
+        let world = crate::lands::the_games_world();
+        let gen = world.worldgen().fresh();
         // (x, z) of the stand, the eye a player's standing one: the twelve
         // places of the 2026-11-27 player-view tour (spawn, the highest peak
         // and the foot of its steepest face, the largest cliff, the densest

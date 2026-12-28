@@ -60,10 +60,10 @@ pub const MAX_ORES: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OreGen {
     pub block: BlockId,
-    /// Only this material becomes ore. Deep material only, so ore can never
-    /// surface and never hollows out a trunk.
+    /// Only this material becomes ore. Rock only, so ore shows where rock does, in a
+    /// cliff or a cave, and never hollows out a trunk.
     pub replaces: BlockId,
-    /// The highest `y` this ore appears at.
+    /// The highest `y` this ore appears at: `i32::MAX` where the data names none.
     pub max_y: i32,
     /// Noise above this becomes ore, in **thousandths**, exactly as the data
     /// file stores it.
@@ -139,7 +139,7 @@ impl TerrainBlocks {
             self.ores.push(OreGen {
                 block,
                 replaces,
-                max_y: def.max_y,
+                max_y: def.max_y.unwrap_or(i32::MAX),
                 threshold_milli: def.threshold,
                 freq_milli: def.freq,
                 seed_mix: ore_seed_mix(&def.name),

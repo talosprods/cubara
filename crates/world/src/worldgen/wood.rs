@@ -774,7 +774,7 @@ impl WorldGen {
 
     /// Whether a node of `level` draws a tree as the fewer boxes of its two models: from
     /// [`FEWER_BOXES_FROM`] on, in a world of woods.
-    pub(crate) fn as_fewer_boxes(&self, level: u32) -> bool {
+    pub fn as_fewer_boxes(&self, level: u32) -> bool {
         level >= FEWER_BOXES_FROM && self.wood.is_some()
     }
 
@@ -923,9 +923,37 @@ impl WorldGen {
     }
 
     /// **The tree of one square**, if it holds one.
-    #[cfg(test)]
     pub(crate) fn tree_in_square(&self, square: [i32; 2]) -> Option<PlacedTree> {
         self.stood(self.drawn_in(square)?)
+    }
+
+    /// How far, in blocks along the longer axis, the nearest trunk of the wood stands from
+    /// `(x, z)`, looking no further than `reach`: square after square in growing rings,
+    /// and no more of them than it takes.
+    pub fn trunk_within(&self, x: i32, z: i32, reach: i32) -> Option<i32> {
+        self.wood.as_ref()?;
+        let [i, j] = [x, z].map(|v| v.div_euclid(SQUARE));
+        let mut best: Option<i32> = None;
+        for ring in 0..=reach / SQUARE + 1 {
+            // A trunk in this ring is at least this far off.
+            if best.is_some_and(|best| best <= (ring - 1) * SQUARE) {
+                break;
+            }
+            for dj in -ring..=ring {
+                for di in -ring..=ring {
+                    if di.abs().max(dj.abs()) != ring {
+                        continue;
+                    }
+                    if let Some(tree) = self.tree_in_square([i + di, j + dj]) {
+                        let off = (tree.x - x).abs().max((tree.z - z).abs());
+                        if off <= reach && best.is_none_or(|b| off < b) {
+                            best = Some(off);
+                        }
+                    }
+                }
+            }
+        }
+        best
     }
 
     /// [`carries_a_tree`](Self::carries_a_tree) of every column under a trunk so wide, none

@@ -11,7 +11,7 @@ use std::cell::{OnceCell, RefCell};
 use cubara_voxel::{BlockId, Chunk};
 
 use super::layers::{Bed, Corners, Layers};
-use super::{TerrainBlocks, WorldGen};
+use super::{OreSet, TerrainBlocks, WorldGen};
 
 /// The rock for one job.
 pub(super) struct Rocks<'a> {
@@ -84,13 +84,16 @@ impl<'a> Rocks<'a> {
         })
     }
 
-    /// For the coarse node over the blocks `lo` to `hi`, both included.
+    /// For the coarse node over the blocks `lo` to `hi`, both included. Never an ore: a
+    /// speck of it would be a patch 2, 4 or 8 blocks wide (`docs/ROCK_LAYERS.md` §3).
     pub(super) fn cells(
         gen: &'a WorldGen,
         blocks: TerrainBlocks,
         lo: [i32; 3],
         hi: [i32; 3],
     ) -> Self {
+        let ores = OreSet::EMPTY;
+        let blocks = TerrainBlocks { ores, ..blocks };
         let corners = RefCell::new(None);
         Self::new(gen, blocks, |layers| {
             Reads::Cells(layers, Cells { lo, hi, corners })

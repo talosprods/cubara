@@ -62,7 +62,7 @@ use cubara_sim::REACH;
 const HALF_DIAGONAL: f32 = 0.866_025_4;
 use cubara_voxel::{BlockId, DropRule, Face, FixedVec3, Interact, ItemId, ItemStack, ItemState};
 use cubara_world::{
-    placed_edits, BlockEntity, ChestStack, ChunkEdits, ChunkState, Furnace, SmeltCtx,
+    placed_edits, start, BlockEntity, ChestStack, ChunkEdits, ChunkState, Furnace, SmeltCtx,
     TerrainBlocks, TimedProcess, World, SEA_LEVEL,
 };
 
@@ -147,34 +147,6 @@ const SPAWN_COAST_STEP: usize = 500;
 /// How far above the sea a column must stand for spawn to count it land.
 const SPAWN_LAND_ABOVE_SEA: i32 = 2;
 
-/// **The search goes over the coarse ground first** (#350): asking a column's
-/// ground makes its level-3 region (2,048 blocks), and with the origin at sea
-/// the rings go out to the coast -- 140 regions at the median distance, 1,040
-/// at 33 km, 3,900 at 84 km. A column whose ground on map level 1 (a quad of
-/// `SPAWN_COARSE_QUAD` blocks, one region of it 131 km) is more than
-/// `SPAWN_COARSE_MARGIN` blocks under the land bar is not asked about on the
-/// fine ground. **Measured, not derived**: over 12 seeds and 25,921 columns of
-/// 256 apart each (311,000 in all, out to 20 km), no column with fine ground at the bar or
-/// above had coarse ground under the bar at all (the largest shortfall was 0);
-/// 16 blocks is room to spare on that.
-const SPAWN_COARSE_QUAD: i32 = 2048;
-const SPAWN_COARSE_MARGIN: i32 = 16;
-
-/// **The climate is asked before the fine ground too** (#361 decision 5): a
-/// land point is a candidate only where it is temperate at the ground it
-/// stands on, and the walk across a desert or an ice field to the nearest
-/// temperate land must not make a level-3 region for every land point on the
-/// way. So a point is asked about on the fine ground only if it could be
-/// temperate at a height within `SPAWN_TEMPERATE_MARGIN` blocks of its coarse
-/// ground (`Climate::is_temperate_between`, exact for that range); the fine
-/// ground then decides. **Measured, not derived**: over 17 seeds and 206,000
-/// land points 256 apart out to 16 km, the fine ground stood between 200
-/// blocks under and 305 over the coarse one (p99.9: 205 over); 512 is room to
-/// spare. A margin too small would only pass over a temperate point the fine
-/// ground would have taken, never let a cold or hot one in: the fine ground
-/// is asked before anything is chosen.
-const SPAWN_TEMPERATE_MARGIN: i32 = 512;
-
 /// How far out the search for temperate land walks its rings, in blocks: twice
 /// as far as land alone (`SPAWN_LAND_REACH`), because a cold or dry zone can be
 /// wider than that. **Measured, not derived**: over 1,000 seeds the nearest
@@ -189,10 +161,6 @@ const SPAWN_TEMPERATE_REACH: i32 = 131_072;
 // climate is the point's own and not a mix of four: the first question asked
 // of them relies on it.
 const _: () = assert!(SPAWN_LAND_STEP % cubara_world::climate::LATTICE == 0);
-
-/// Blocks above the surface that must be free of solids for spawn to count it
-/// open: the tallest tree and then some.
-const SPAWN_CLEARANCE: i32 = 32;
 
 pub struct Server {
     /// The world being simulated. Behind an [`Arc`] so meshing jobs can carry
@@ -225,6 +193,9 @@ pub struct Server {
     /// (`docs/LIGHT.md` step 9): [`tick_furnaces`](Self::tick_furnaces) keeps
     /// a furnace's block to its fire. Empty until the blocks are known.
     lit_twins: Vec<(BlockId, BlockId)>,
+    /// How far from a log the leaves of each kind of tree hold. Empty until the blocks are
+    /// known.
+    pub(crate) leaf_reach: growth::LeafReach,
     pub blocks_registry: Option<Arc<BlockRegistry>>,
     pub terrain: Option<TerrainBlocks>,
     pub items: Option<ItemRegistry>,
@@ -281,6 +252,8 @@ pub struct Server {
     fluids: fluid::Fluids,
     /// Which folders this server's world may be saved in.
     homes: homes::Homes,
+    /// The start of this world with lands, once it has been searched for.
+    started: std::sync::OnceLock<Option<start::Start>>,
 }
 
 /// What a client asks the world to do (`docs/RESEARCH_MULTIPLAYER.md` §8.3).
@@ -592,14 +565,14 @@ impl ClientItems {
 }
 
 impl Server {
-    /// An empty world with no assets — what `Game::new()` builds before a
-    /// window exists, and what a test that does not care about content wants.
+    /// The game's world ([`assets::world`]) with nobody in it and no definitions loaded:
+    /// what `Game::new()` builds before a window exists, and what a test wants.
     ///
     /// The player starts at y = 48 because terrain does not exist yet at this
     /// point; [`set_assets`](Self::set_assets) is what stands them on the
     /// ground once it does.
     pub fn new() -> Self {
-        Self::over(World::new())
+        Self::over(assets::world(cubara_world::DEFAULT_SEED))
     }
 
     /// [`new`](Self::new) over an unedited world made elsewhere. The worlds that come
@@ -623,6 +596,7 @@ impl Server {
             sim_centre: None,
             fluids: fluid::Fluids::default(),
             homes: homes::Homes::default(),
+            started: Default::default(),
             views: BTreeMap::new(),
             mining: BTreeMap::new(),
             assigned: std::collections::BTreeSet::new(),
@@ -637,6 +611,7 @@ impl Server {
             driven: std::collections::BTreeSet::new(),
             creative_wait: std::collections::BTreeMap::new(),
             lit_twins: Vec::new(),
+            leaf_reach: growth::LeafReach::default(),
         };
         // The local client is watching from the start. A `Server` with no view
         // would queue every effect into nothing, which is not a smaller server
@@ -673,15 +648,17 @@ impl Server {
         items: ItemRegistry,
         recipes: RecipeBook,
     ) {
-        let mut structures = assets::load_structure_registry();
-        if self.world.worldgen().wood().is_some() {
-            structures = structures.in_a_wood();
-        }
+        // (A land without woods, as it was before the ten lands, has its own oak.)
+        let structures = match self.world.worldgen().wood() {
+            Some(_) => assets::load_structure_registry(),
+            None => assets::load_structure_files(),
+        };
         self.terrain = Some(
             TerrainBlocks::from_registry(&registry)
                 .with_oak(&structures, &registry)
                 .with_ores(&assets::load_ore_registry(), &registry),
         );
+        self.leaf_reach = growth::LeafReach::new(&structures, &registry);
         self.lit_twins = ["cubara:furnace", "cubara:blast_furnace"]
             .into_iter()
             .filter_map(|plain| {
@@ -692,6 +669,7 @@ impl Server {
             })
             .collect();
         self.blocks_registry = Some(registry);
+        self.started = Default::default();
         self.smelting = Some(assets::load_smelt_book(&items));
         // Terrain is known for the first time here, so this is where the player
         // can be put somewhere that exists.
@@ -729,10 +707,14 @@ impl Server {
         let (true, Some(standing)) = (self.sim.get(who).is_some(), self.world_spawn()) else {
             return;
         };
+        let look = self.world_look();
         let p = self.sim.player_mut(who);
         p.pos = standing;
         p.velocity = FixedVec3::ZERO;
         p.fall_distance = cubara_voxel::Fixed::ZERO;
+        if let Some((yaw, pitch)) = look {
+            p.look_toward(yaw, pitch);
+        }
         // Death returns here, not to wherever `Server::new` happened to start.
         p.spawn = standing;
     }
@@ -772,8 +754,30 @@ impl Server {
         let Some(terrain) = self.terrain else {
             return Some(FixedVec3::from_blocks(0, 48, 0));
         };
+        // In a world with lands, the start that was found for it (`cubara_world::start`),
+        // or the open column beside it where somebody has built since.
+        if let Some(found) = self.found_start() {
+            let [x, z] = found.at;
+            if start::open_surface_at(&self.world, x, z, terrain) == Some(found.surface) {
+                return Some(FixedVec3::new(
+                    cubara_voxel::Fixed::from_f32(x as f32 + 0.5),
+                    cubara_voxel::Fixed::from_blocks(found.surface + 2),
+                    cubara_voxel::Fixed::from_f32(z as f32 + 0.5),
+                ));
+            }
+            if let Some(at) = self.open_surface_near(x, z, terrain, true) {
+                return Some(at);
+            }
+        }
+        self.land_spawn()
+    }
+
+    /// Where somebody stands in a world without lands, and in one with lands where no
+    /// start was found: the gentlest temperate land near the origin.
+    pub fn land_spawn(&self) -> Option<FixedVec3> {
+        let terrain = self.terrain?;
         // The gentlest of the nearest temperate land (see `SPAWN_CANDIDATES`
-        // and `SPAWN_TEMPERATE_MARGIN`), then the search for open surface
+        // and `start::TEMPERATE_MARGIN`), then the search for open surface
         // around it, where the column found must be temperate too; failing
         // that, the nearest land of all, in order (#350's rule, the fallback).
         if let Some((cx, cz)) = self.gentlest_land() {
@@ -821,22 +825,29 @@ impl Server {
         ))
     }
 
-    /// The coarse ground at `(cx, cz)`, in blocks (`SPAWN_COARSE_QUAD`): what
-    /// the search reads before the fine ground, which makes a level-3 region.
-    fn coarse_ground(&self, cx: i32, cz: i32) -> i32 {
-        SEA_LEVEL
-            + self
-                .world
-                .maps()
-                .ground_lod(cx, cz, SPAWN_COARSE_QUAD)
-                .div_euclid(256)
+    /// Which way somebody new in this world looks: toward the best view of the start.
+    /// `None` where a world names none, and a player looks as they come.
+    pub fn world_look(&self) -> Option<(Angle, Angle)> {
+        self.found_start().map(|found| (found.yaw, found.pitch))
+    }
+
+    /// The start of a world with lands, searched once for each world: over the world as
+    /// it was generated, so what has been built does not move it.
+    fn found_start(&self) -> Option<start::Start> {
+        let (terrain, blocks) = (self.terrain?, self.blocks_registry.as_deref()?);
+        self.world.worldgen().surfaces()?;
+        *self.started.get_or_init(|| {
+            let lands = assets::load_biome_registry(blocks);
+            start::find(&self.world.untouched(), &lands, terrain)
+        })
     }
 
     /// Whether the column `(cx, cz)` stands at least `SPAWN_LAND_ABOVE_SEA`
-    /// above the sea: the coarse ground first (`SPAWN_COARSE_QUAD`), the fine
+    /// above the sea: the coarse ground first (the coarse ground), the fine
     /// only where the coarse one is not clearly under it.
     fn is_land(&self, cx: i32, cz: i32) -> bool {
-        self.coarse_ground(cx, cz) >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA - SPAWN_COARSE_MARGIN
+        start::coarse_ground(&self.world, cx, cz)
+            >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA - start::COARSE_MARGIN
             && self.world.surface_height(cx, cz) >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA
     }
 
@@ -848,38 +859,14 @@ impl Server {
     /// The same answer as asking both on the fine ground, in the order that
     /// costs least: the climate's noise alone (no region), the coarse ground,
     /// then the climate (map level 0 and the land field, made once for the
-    /// whole search) at any height within `SPAWN_TEMPERATE_MARGIN` of the
+    /// whole search) at any height within `start::TEMPERATE_MARGIN` of the
     /// coarse ground, and the fine ground only for what is left.
     fn is_temperate_land(&self, cx: i32, cz: i32) -> bool {
-        let Some(climate) = self.may_be_temperate_land(cx, cz) else {
+        let Some(climate) = start::may_be_temperate_land(&self.world, cx, cz) else {
             return false;
         };
         let surface = self.world.surface_height(cx, cz);
         surface >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA && climate.is_temperate(surface)
-    }
-
-    /// The part of [`is_temperate_land`](Self::is_temperate_land) that asks no fine ground:
-    /// the climate of a column that may be temperate land.
-    fn may_be_temperate_land(&self, cx: i32, cz: i32) -> Option<cubara_world::climate::Climate> {
-        let maps = self.world.maps();
-        if !cubara_world::climate::may_be_temperate_above_sea(
-            maps.climate_rules(),
-            maps.seed(),
-            cx,
-            cz,
-        ) {
-            return None;
-        }
-        let coarse = self.coarse_ground(cx, cz);
-        if coarse < SEA_LEVEL + SPAWN_LAND_ABOVE_SEA - SPAWN_COARSE_MARGIN {
-            return None;
-        }
-        let climate = cubara_world::climate::climate(maps, cx, cz);
-        let (low, high) = (
-            coarse - SPAWN_TEMPERATE_MARGIN,
-            coarse + SPAWN_TEMPERATE_MARGIN,
-        );
-        climate.is_temperate_between(low, high).then_some(climate)
     }
 
     /// The pits test: whether a pit opens within `SPAWN_NO_PIT_REACH`.
@@ -930,7 +917,7 @@ impl Server {
                         continue;
                     }
                     let (cx, cz) = (lx * SPAWN_LAND_STEP, lz * SPAWN_LAND_STEP);
-                    let Some(climate) = self.may_be_temperate_land(cx, cz) else {
+                    let Some(climate) = start::may_be_temperate_land(&self.world, cx, cz) else {
                         continue;
                     };
                     let maps = self.world.maps();
@@ -995,7 +982,7 @@ impl Server {
                         continue;
                     }
                     let (x, z) = (cx + dx, cz + dz);
-                    let Some(surface) = self.open_surface_at(x, z, terrain) else {
+                    let Some(surface) = start::open_surface_at(&self.world, x, z, terrain) else {
                         continue;
                     };
                     if climate
@@ -1012,22 +999,6 @@ impl Server {
             }
         }
         None
-    }
-
-    /// The y of the generated surface at column `(x, z)` if it is somewhere to
-    /// stand: the surface block itself is solid (not a cave mouth, whose
-    /// highest solid block is lower down) and nothing solid -- a tree, a hill
-    /// overhang -- is within `SPAWN_CLEARANCE` blocks above it. **And the
-    /// column holds no water** (issue #340 decision 7): water is not solid,
-    /// so a seabed passes every other test here, and nobody spawns on one.
-    fn open_surface_at(&self, x: i32, z: i32, terrain: TerrainBlocks) -> Option<i32> {
-        let column = self.world.column(x, z);
-        let surface = column.surface;
-        let solid = |y| self.world.is_solid_at(x, y, z, terrain);
-        (column.water_top.is_none()
-            && solid(surface)
-            && (surface + 1..=surface + SPAWN_CLEARANCE).all(|y| !solid(y)))
-        .then_some(surface)
     }
 
     /// The local client's player, or a panic explaining why there isn't one.
@@ -1473,6 +1444,7 @@ impl Server {
                 }
                 self.sim = sim;
                 self.world = Arc::new(world);
+                self.started = Default::default();
                 self.fluids = fluid::Fluids::default();
                 // The simulation radius is recomputed from scratch: the saved
                 // world has no chunk lifecycle (§11), by design.
@@ -1561,6 +1533,7 @@ impl Server {
         }
         self.sim = sim;
         self.world = Arc::new(self.unedited(seed));
+        self.started = Default::default();
         self.fluids = fluid::Fluids::default();
         self.sim_centre = None;
         self.mining.clear();
@@ -2235,6 +2208,21 @@ impl Server {
     /// told about, and will then fail for a reason that has nothing to do with
     /// what it was testing.
     pub fn set_block(&mut self, pos: [i32; 3], block: BlockId) -> ChunkCoord {
+        let (cc, old) = self.change_block(pos, block);
+        if let Some(old) = old {
+            self.ask_the_leaves(pos, old, block);
+        }
+        cc
+    }
+
+    /// [`set_block`](Self::set_block), and what stood there, but no leaf is asked whether it
+    /// still holds: for a leaf whose moment has come, on which none hangs that does
+    /// (`docs/SEASONS.md` §8.4).
+    pub(crate) fn change_block(
+        &mut self,
+        pos: [i32; 3],
+        block: BlockId,
+    ) -> (ChunkCoord, Option<BlockId>) {
         let old = self
             .terrain
             .map(|t| self.world.block_at(pos[0], pos[1], pos[2], t));
@@ -2252,7 +2240,7 @@ impl Server {
         if let Some(old) = old {
             self.after_edit(pos, old, block);
         }
-        cc
+        (cc, old)
     }
 
     /// Give the block at `pos` a furnace, and tell the client.
@@ -3266,7 +3254,7 @@ mod tests {
 
     /// **The spawn's candidate test gives the answer of the fine ground**
     /// (#361 decision 5): `is_temperate_land` asks the climate's noise alone,
-    /// then the climate with the coarse ground and `SPAWN_TEMPERATE_MARGIN`,
+    /// then the climate with the coarse ground and `start::TEMPERATE_MARGIN`,
     /// before it asks the fine ground, and must say what asking the fine ground
     /// alone says -- land, and temperate at the surface -- at every point of the
     /// rings it walks. Three worlds round the edge of the band and past it (the
@@ -3297,7 +3285,7 @@ mod tests {
                     );
                     counts[usize::from(fine)] += 1;
                     if surface >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA {
-                        let coarse = server.coarse_ground(x, z);
+                        let coarse = start::coarse_ground(&server.world, x, z);
                         if !cubara_world::climate::may_be_temperate_above_sea(
                             maps.climate_rules(),
                             maps.seed(),
@@ -3306,8 +3294,8 @@ mod tests {
                         ) {
                             counts[2] += 1;
                         } else if !c.is_temperate_between(
-                            coarse - SPAWN_TEMPERATE_MARGIN,
-                            coarse + SPAWN_TEMPERATE_MARGIN,
+                            coarse - start::TEMPERATE_MARGIN,
+                            coarse + start::TEMPERATE_MARGIN,
                         ) {
                             counts[3] += 1;
                         }

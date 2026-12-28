@@ -535,7 +535,7 @@ fn a_sinkholes_walls_are_rock_in_ledges_and_cells() {
 fn every_level_stands_in_a_sinkhole() {
     let (gen, holes) = land();
     let (mut lower, mut farthest) = ([0; 3], 0);
-    for hole in holes.iter().step_by(3) {
+    for hole in holes.iter().step_by(2) {
         let [min, max] = round(hole, 16);
         let whole = gen.tiled(min, max);
         let at = column_of(hole.place(hole.slope_ends() / 2, 0));
@@ -805,5 +805,7 @@ fn the_sinkholes_are_the_same_on_every_system() {
     }
     // (41 of them, 0x49a2_3f2f_ba89_2b4f, before the mountains: #357, `WORLDGEN_VERSION` 18. The
     // caves they open and the land they lie in are others.)
-    assert_eq!((holes.len(), sum), (33, 0x2a70_8f99_6298_41f9), "{sum:#x}");
+    // (33 of them, 0x2a70_8f99_6298_41f9, before the ten lands: #365, `WORLDGEN_VERSION` 19.
+    // Their climate draws the canyons' floors and the land round them.)
+    assert_eq!((holes.len(), sum), (31, 0x2f12_2f9c_6513_fc8d), "{sum:#x}");
 }

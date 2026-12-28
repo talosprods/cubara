@@ -238,13 +238,29 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // **And for the lands' two patch blocks**, `tundra_heath` and `alpine_flowers`: two
 // blocks and two items more, so ids move. Without those four files (and the lines that
 // name them) this test gives the old value (run so, 2026-12).
-const KNOWN_SURVIVAL_HASH: u64 = 0xC08F_CDE0_4029_45C9;
+//
+// **And for the ten lands switched on** (#365, `WORLDGEN_VERSION` 19): the script is played
+// in another land, from the lands' own start, digs the iron that lies at every height, and
+// a new player looks another way at its first step. It was 0xC08F_CDE0_4029_45C9.
+const KNOWN_SURVIVAL_HASH: u64 = 0x44BD_D80E_B0FA_BCEB;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
 /// three was the smallest number that finished the smelt; since oak burns 800,
 /// one would do. Kept at three so the script did not change when the fuel did.
 const LOGS_WANTED: usize = 6;
+
+/// The woods a player may begin beside, the log of each and its planks
+/// (`docs/BIOMES.md` §7.5). The script takes the one that stands nearest: a new
+/// player does not go and look for an oak.
+const WOODS: [[&str; 2]; 6] = [
+    ["cubara:oak_log", "cubara:plank"],
+    ["cubara:birch_log", "cubara:birch_plank"],
+    ["cubara:spruce_log", "cubara:spruce_plank"],
+    ["cubara:acacia_log", "cubara:acacia_plank"],
+    ["cubara:jungle_log", "cubara:jungle_plank"],
+    ["cubara:giant_log", "cubara:giant_plank"],
+];
 
 /// Cobble the script needs: three for the stone pick, eight for the furnace.
 const COBBLE_WANTED: usize = 11;
@@ -307,10 +323,13 @@ impl Fixture {
         *server.sim.player_mut(server.local.expect("a local client")) =
             Player::new(pos, Angle::ZERO, Angle::ZERO);
         server.place_player_on_ground();
+        // (Who is new in a world looks at the view its start was chosen for.)
+        let player = server.sim.player(server.local.expect("a local client"));
+        let (yaw, pitch) = (player.yaw(), player.pitch());
         Self {
             server,
-            yaw: Angle::ZERO,
-            pitch: Angle::ZERO,
+            yaw,
+            pitch,
             raycast_breaks: 0,
             log: Vec::new(),
         }
@@ -485,8 +504,7 @@ impl Fixture {
 
     /// Every block of `name` in the shaft straight down from the player: within
     /// `radius` sideways, from the player's feet to `depth` below, nearest
-    /// first. Where a player who wants ore digs -- and on a mountain that is a
-    /// long way down, which a cube around the player would never reach.
+    /// first. Where a player who wants ore digs.
     fn find_below(&self, name: &str, radius: i32, depth: i32) -> Vec<[i32; 3]> {
         let p = self
             .server
@@ -518,6 +536,16 @@ impl Fixture {
     /// Sorted by `(distance, x, y, z)` — a total order, so *which* log the
     /// script fells is fixed rather than whatever the scan reached first.
     fn find(&self, name: &str, radius: i32) -> Vec<[i32; 3]> {
+        let found = self.find_any(&[name], radius);
+        found.into_iter().map(|(_, b)| b).collect()
+    }
+
+    /// The same of every block of one of `names`, each with which of them it is.
+    fn find_any(&self, names: &[&str], radius: i32) -> Vec<(usize, [i32; 3])> {
+        let registry = self.server.blocks_registry.as_ref();
+        let registry = registry.expect("assets loaded");
+        let ids: Vec<_> = names.iter().map(|name| registry.id_of(name)).collect();
+        let terrain = self.server.terrain();
         let p = self
             .server
             .sim
@@ -530,14 +558,24 @@ impl Fixture {
             for dy in -radius..=radius {
                 for dz in -radius..=radius {
                     let b = [cx + dx, cy + dy, cz + dz];
-                    if self.is(b, name) {
-                        found.push((dx.abs() + dy.abs() + dz.abs(), b));
+                    let block = self.server.world.block_at(b[0], b[1], b[2], terrain);
+                    if let Some(which) = ids.iter().position(|&id| id == Some(block)) {
+                        found.push((dx.abs() + dy.abs() + dz.abs(), b, which));
                     }
                 }
             }
         }
         found.sort();
-        found.into_iter().map(|(_, b)| b).collect()
+        found.into_iter().map(|(_, b, which)| (which, b)).collect()
+    }
+
+    /// The wood that stands nearest: its log and its planks.
+    fn nearest_wood(&self) -> [&'static str; 2] {
+        let logs = WOODS.map(|[log, _]| log);
+        let near = (40..=88)
+            .step_by(16)
+            .find_map(|radius| self.find_any(&logs, radius).first().copied());
+        WOODS[near.expect("a tree within 88 blocks of the start").0]
     }
 
     /// Move one `id` out of the inventory, reporting whether it was there.
@@ -734,7 +772,7 @@ fn run_survival_script() -> Fixture {
     let mut f = Fixture::new();
 
     // --- Chop a tree ------------------------------------------------------
-    // Bare hands: oak needs no tier, which is what makes it the first rung.
+    // Bare hands: a log needs no tier, which is what makes it the first rung.
     // The logs a ray reaches first, nearest first, then the nearest of the
     // rest dug out. (Until the land of world version 9 the nearest six were
     // taken in order; at that land's start only one of the nearest six is in
@@ -745,23 +783,24 @@ fn run_survival_script() -> Fixture {
     // where the player started, so the script walks back.)
     let who = f.server.local.expect("a local client");
     let start = f.server.sim.player(who).pos;
+    let [log, plank] = f.nearest_wood();
     let mut felled = Vec::new();
     let mut logs = Vec::new();
     for radius in (40..=88).step_by(16) {
-        logs = f.find("cubara:oak_log", radius);
-        for log in &logs {
-            if felled.len() < LOGS_WANTED && f.chop(*log) {
-                felled.push(*log);
+        logs = f.find(log, radius);
+        for at in &logs {
+            if felled.len() < LOGS_WANTED && f.chop(*at) {
+                felled.push(*at);
             }
         }
         if felled.len() >= MIN_RAYCAST_BREAKS && felled.len() + logs.len() >= LOGS_WANTED {
             break;
         }
     }
-    for log in &logs {
-        if felled.len() < LOGS_WANTED && !felled.contains(log) && f.is(*log, "cubara:oak_log") {
-            f.dig(*log);
-            felled.push(*log);
+    for at in &logs {
+        if felled.len() < LOGS_WANTED && !felled.contains(at) && f.is(*at, log) {
+            f.dig(*at);
+            felled.push(*at);
         }
     }
     let p = f.server.sim.player_mut(who);
@@ -769,7 +808,7 @@ fn run_survival_script() -> Fixture {
     p.velocity = FixedVec3::ZERO;
     p.fall_distance = Fixed::ZERO;
     assert_eq!(
-        f.carrying("cubara:oak_log"),
+        f.carrying(log),
         LOGS_WANTED as u32,
         "felling {LOGS_WANTED} logs did not yield {LOGS_WANTED} logs"
     );
@@ -782,13 +821,13 @@ fn run_survival_script() -> Fixture {
 
     // --- Craft: planks, a bench, then the bench's own 3x3 -----------------
     // Three logs become twelve planks; the other three are the furnace's fuel.
-    f.craft(&[(cell(0, 0), "cubara:oak_log")], 3, "planks");
+    f.craft(&[(cell(0, 0), log)], 3, "planks");
     f.craft(
         &[
-            (cell(0, 0), "cubara:plank"),
-            (cell(0, 1), "cubara:plank"),
-            (cell(1, 0), "cubara:plank"),
-            (cell(1, 1), "cubara:plank"),
+            (cell(0, 0), plank),
+            (cell(0, 1), plank),
+            (cell(1, 0), plank),
+            (cell(1, 1), plank),
         ],
         1,
         "bench",
@@ -824,16 +863,12 @@ fn run_survival_script() -> Fixture {
     f.log.push("bench opened");
 
     // --- Craft a tool -----------------------------------------------------
-    f.craft(
-        &[(cell(0, 0), "cubara:plank"), (cell(1, 0), "cubara:plank")],
-        1,
-        "sticks",
-    );
+    f.craft(&[(cell(0, 0), plank), (cell(1, 0), plank)], 1, "sticks");
     f.craft(
         &[
-            (cell(0, 0), "cubara:plank"),
-            (cell(0, 1), "cubara:plank"),
-            (cell(0, 2), "cubara:plank"),
+            (cell(0, 0), plank),
+            (cell(0, 1), plank),
+            (cell(0, 2), plank),
             (cell(1, 1), "cubara:stick"),
             (cell(2, 1), "cubara:stick"),
         ],
@@ -887,7 +922,8 @@ fn run_survival_script() -> Fixture {
 
     // --- Mine iron ore, which needs the stone pick ------------------------
     f.equip("cubara:stone_pick");
-    let ore = f.find_below("cubara:iron_ore", 16, 256);
+    // Near their feet, however high the start: iron keeps to no height.
+    let ore = f.find_below("cubara:iron_ore", 16, 16);
     let vein = *ore
         .first()
         .expect("iron ore below spawn; the ladder ends at iron");
@@ -918,8 +954,8 @@ fn run_survival_script() -> Fixture {
         slot: FurnaceSlot::Input,
     });
 
-    let log_id = f.item_id("cubara:oak_log");
-    let fuel = f.carrying("cubara:oak_log") as u8;
+    let log_id = f.item_id(log);
+    let fuel = f.carrying(log) as u8;
     assert!(fuel >= 3, "only {fuel} logs left; a 200-tick smelt needs 3");
     for _ in 0..fuel {
         assert!(f.take_one(log_id), "counted more logs than there were");

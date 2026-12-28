@@ -140,15 +140,13 @@ fn a_world_of_this_session_is_saved_where_it_was() {
 #[test]
 fn a_loaded_world_and_a_new_one_keep_the_biomes() {
     let root = root("biomes");
-    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-    let blocks = cubara_server::assets::load_block_registry();
-    let surfaces = cubara_world::biome::Surfaces::load(&assets, &blocks).expect("surfaces");
-    let surfaces = std::sync::Arc::new(surfaces);
     for has_biomes in [true, false] {
         let made = || {
             let world = World::new();
             let world = if has_biomes {
-                world.with_biomes(surfaces.clone())
+                // The game's own lands, trees and all: over lands without a tree the search
+                // for a start, which wants one near, walks to the end of the world.
+                cubara_server::assets::with_the_lands(world)
             } else {
                 world
             };
