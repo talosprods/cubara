@@ -747,9 +747,10 @@ struct Place {
     aside: f64,
     level: f64,
     floor: f64,
-    /// How far from its line the river's own channel reaches there: on the trunk to the
-    /// nearest bank, whichever arm's that is ([`on_the_trunk`]).
     channel: f64,
+    /// How wide that channel would be with its bank as near as the nearest there is, whichever
+    /// arm's that is ([`on_the_trunk`]).
+    bank: f64,
     arc: f64,
     line: u32,
     reach: f64,
@@ -808,13 +809,14 @@ impl Seg {
     fn place(&self, c: [f64; 2], d2: f64, t: f64) -> Place {
         let at = |v: [f64; 2]| v[0] + (v[1] - v[0]) * t;
         let cross = self.d[0] * (c[1] - self.a[1]) - self.d[1] * (c[0] - self.a[0]);
-        let d = d2.sqrt();
+        let (d, channel) = (d2.sqrt(), at(self.channel));
         Place {
             d,
             aside: if cross < 0.0 { -d } else { d },
             level: at(self.level),
             floor: at(self.floor),
-            channel: at(self.channel),
+            channel,
+            bank: channel,
             arc: at(self.arc),
             line: self.line,
             reach: self.reach,
@@ -839,24 +841,24 @@ fn nearest(all: &[Seg], segs: &[u32], c: [f64; 2]) -> Option<Place> {
 /// What the trunk gives at `c` by those of its segments that can be the nearest there, `segs`
 /// ([`close`]).
 ///
-/// The nearest arm of the river says where on the floor that is. How far the river's own
-/// channel reaches there says the arm whose bank is the nearest, and round an islet that may
-/// be the other one: by the nearest arm alone the floor's edge jumped, where a floor narrows
-/// down to its river, by up to nine blocks at the seam between an arm of twenty blocks and
-/// one of a single block.
+/// The nearest arm of the river says where on the floor that is. How far the river itself
+/// reaches there says the arm whose bank is the nearest, and round an islet that may be the
+/// other one: by the nearest arm alone the floor's edge jumped, where a floor narrows down to
+/// its river, by up to nine blocks at the seam between an arm of twenty blocks and one of a
+/// single block.
 fn on_the_trunk(all: &[Seg], segs: &[u32], c: [f64; 2]) -> Option<Place> {
     let mut out: Option<Place> = None;
-    let mut bank = f64::MAX;
+    let mut near = f64::MAX;
     for arm in segs.chunk_by(|a, b| all[*a as usize].arm == all[*b as usize].arm) {
         let there = nearest(all, arm, c)?;
-        bank = bank.min(there.d - there.channel);
+        near = near.min(there.d - there.channel);
         if out.is_none_or(|out| there.d < out.d) {
             out = Some(there);
         }
     }
     let mut out = out?;
-    if bank < out.d - out.channel {
-        out.channel = out.d - bank;
+    if near < out.d - out.channel {
+        out.bank = out.d - near;
     }
     Some(out)
 }
@@ -1587,7 +1589,7 @@ fn node(
         out.along = steps.min(f64::from(u16::MAX)) as u16;
     }
     // The river that runs in and out of the canyon.
-    let own = p.channel + 2.0;
+    let own = p.bank + 2.0;
     // Where a side river comes in the water reaches out to it, or the floor's own ground
     // would cut it off short of the water.
     let inlet = spot
@@ -1635,8 +1637,9 @@ fn node(
             let share = beside.min(clamp01(4.0 * open)).min(within);
             out.cut = percent(share);
             // Nothing of the valley's own river, whose bed it was, runs on over a bar, and no
-            // brook on its way to that over an island.
-            let off = (p.d - own) / f64::from(2 * shape.step);
+            // brook on its way to that over an island. (By the arm that is nearest: by the
+            // nearest bank a brook beside another arm would end on the sand.)
+            let off = (p.d - (p.channel + 2.0)) / f64::from(2 * shape.step);
             out.own = if on_an_island {
                 0
             } else {
@@ -1668,7 +1671,7 @@ fn node(
             // The bed the river left: at both ends of the canyon it comes up to a bar of
             // sand. Its height here is over the sea.
             let wave = noise(salts::FLOOR_SHORE, 0.4 * shape.shore);
-            let half = shape.wash.max(p.channel + 3.0) * (1.0 + 0.4 * wave);
+            let half = shape.wash.max(p.bank + 3.0) * (1.0 + 0.4 * wave);
             let pan = p.within(seed + salts::FLOOR_PAN, &shape.pans);
             let tongue = p.within(seed + salts::FLOOR_GRAVEL, &shape.tongues);
             let e = (half - p.d).max(pan * shape.pans.wide);
@@ -1730,14 +1733,15 @@ mod tests {
             // (No more of them than a place here needs.)
             on_the_trunk(&all, &close(&all, c, 0.5), c).expect("a trunk")
         };
-        let bank = |z: i32| at(z).d - at(z).channel;
+        let bank = |z: i32| at(z).d - at(z).bank;
         for z in -20..180 {
             let step = (bank(z + 1) - bank(z)).abs();
             assert!(step < 1.0 + 1e-9, "{step} blocks at once at {z}");
         }
-        // Beside each arm that is its own bank, and the nearer arm says where a place lies.
-        assert_eq!([at(60), at(120)].map(|p| p.channel), [10.0, 0.5]);
+        // Beside each arm that is its own bank, and the nearer arm says all the rest.
+        assert_eq!([at(60), at(120)].map(|p| p.bank), [10.0, 0.5]);
         assert_eq!([at(79), at(81)].map(|p| p.d), [79.0, 79.0]);
+        assert_eq!([at(79), at(81)].map(|p| p.channel), [10.0, 0.5]);
     }
 
     /// No lip lies near the count where a branch gets one of its own: neither one of a river

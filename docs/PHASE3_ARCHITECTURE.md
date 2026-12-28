@@ -10380,7 +10380,9 @@ Where that has two arms round an islet, the arm whose *bank* is the nearest says
 channel reaches (`on_the_trunk`), and not the one whose middle is: by that the floor's edge jumped
 six blocks at the seam between an arm of twenty blocks and one of a single block, and with the
 valley 75 blocks over the pool the ground came down three blocks a column there
-(`the_rivers_bank_does_not_jump_between_two_arms`, `a_floor_comes_down_little_by_little`).
+(`the_rivers_bank_does_not_jump_between_two_arms`, `a_floor_comes_down_little_by_little`). Where no
+brook of the land runs on over the sand still goes by the arm whose middle is the nearest, or one
+that comes in beside a wide arm would end on the sand (`a_brook_runs_out_into_its_river`).
 
 **The water stands in pools,** each a block under the next one up. The rivers of 12.20 flow, and
 a flowing surface as wide as a canyon would need a slope in every block; a pool is level, as a
