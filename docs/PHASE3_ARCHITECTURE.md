@@ -10375,6 +10375,13 @@ small bends, so a bar of sand fills the inside of a whole bend and an island lie
 stream. The islands are a list, a few to a canyon, not a noise with a threshold: a noise makes
 many small ones and never says how many.
 
+At the canyon's two ends the floor narrows down to the channel of the river that runs in and out.
+Where that has two arms round an islet, the arm whose *bank* is the nearest says how far the
+channel reaches (`on_the_trunk`). It was the arm whose middle is the nearest, and at the seam
+between an arm of twenty blocks and one of a single block the floor's edge jumped by six: where the
+valley stood 75 blocks over the pool the ground came down three blocks a column there
+(`the_rivers_bank_does_not_jump_between_two_arms`, `a_floor_comes_down_little_by_little`).
+
 **The water stands in pools,** each a block under the next one up. The rivers of 12.20 flow, and
 a flowing surface as wide as a canyon would need a slope in every block; a pool is level, as a
 lake is. Where one runs over into the next the bed rises to a block under the surface from wall

@@ -1881,16 +1881,21 @@ fn no_water_hangs_where_it_once_did() {
 
 /// Where a floor came down by more than three blocks from a column to the next beyond what
 /// the valley's own ground does: on a hill between two arms of its river that stands 60
-/// blocks over it, and on a dry one, where the land's river is left behind.
+/// blocks over it; on a dry one, where the land's river is left behind; and at a canyon's
+/// end, 75 blocks over the pool, at the seam between an arm of twenty blocks and one of a
+/// single block (#643).
 #[test]
 fn a_floor_comes_down_little_by_little() {
-    const PLACES: [Places; 2] = [
-        (2, (-2, 0), 0, &[[-101_960, 42_936]]),
-        (DEFAULT_SEED, (1, 0), 1, &[[95_223, 33_589]]),
+    // Whether it was found in the climate of the ten lands or in the one before them, and
+    // where.
+    const PLACES: [(bool, Places); 3] = [
+        (false, (2, (-2, 0), 0, &[[-101_960, 42_936]])),
+        (false, (DEFAULT_SEED, (1, 0), 1, &[[95_223, 33_589]])),
+        (true, (DEFAULT_SEED, (2, 0), 0, &[[183_632, 29_457]])),
     ];
-    for_each(&PLACES, |&(seed, cell, k, places)| {
-        // (In the climate they were found in, as above.)
-        let maps = Maps::for_the_game(maps_seed(seed)).before_the_lands();
+    for_each(&PLACES, |&(lands, (seed, cell, k, places))| {
+        let maps = Maps::for_the_game(maps_seed(seed));
+        let maps = if lands { maps } else { maps.before_the_lands() };
         let c = as_it_is(&maps, seed, cell, k);
         let mut seen = Waters::default();
         for at in places {
