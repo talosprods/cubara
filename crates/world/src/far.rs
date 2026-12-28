@@ -4326,14 +4326,30 @@ mod block_tests {
         let (mut below, mut differing, mut both, mut at_the_edge) = (0, 0, 0, 0);
         // The mountain of each world (`places::mountain`): the game's slopes,
         // and the rock world's cliffs. The exact comparison holds on both;
-        // the counts that tell the rules apart are of both together.
-        for (_, gen) in crate::worldgen::tests::worlds() {
-            let (mx, mz) = crate::worldgen::places::mountain(&gen);
-            let key = PatchKey::containing(3, mx as i64, mz as i64);
+        // the counts that tell the rules apart are of both together. And the
+        // canyon's rim and the cliff in quads of 32, wide enough for a quad's
+        // fall to bare its top: it must not bare its walls.
+        let mountains = crate::worldgen::tests::worlds()
+            .into_iter()
+            .map(|(_, gen)| {
+                let (mx, mz) = crate::worldgen::places::mountain(&gen);
+                let key = PatchKey::containing(3, mx as i64, mz as i64);
+                (gen, key)
+            });
+        let wide = cliffs().into_iter().filter(|c| c.2.level == 3);
+        let wide = wide.map(|(_, gen, key)| {
+            let [x, z] = key.origin();
+            let q = key.quad();
+            (gen, PatchKey::containing(5, x + 16 * q, z + 16 * q))
+        });
+        for (gen, key) in mountains.chain(wide) {
             let patch = generate(&gen, key);
+            let gen = patch_gen(&gen, key);
             let [ox, oz] = key.origin();
+            let q = key.quad();
             let level0 = |i: i32, j: i32| {
-                gen.ground_faces((ox + i as i64 * 8) as i32, (oz + j as i64 * 8) as i32, 8, 4)
+                let [x, z] = [ox + i as i64 * q, oz + j as i64 * q];
+                gen.ground_faces(x as i32, z as i32, q as i32, face_samples(key))
             };
             let stands = |i: i32, j: i32| {
                 let (top, water) = quad_water(&gen, key, i, j);
@@ -4418,6 +4434,33 @@ mod block_tests {
             both > 200 && at_the_edge > 5,
             "only {both} walls differ from their quad's own, {at_the_edge} at the edge"
         );
+    }
+
+    /// **A neighbour in water lends a wall nothing**: its risers are the
+    /// bed's. The same neighbour dry does, so the test can tell.
+    #[test]
+    fn a_neighbour_in_water_lends_a_wall_no_stone() {
+        const N: usize = PATCH_QUADS;
+        let gen = WorldGen::new(SEED);
+        let key = PatchKey::new(3, 0, 0);
+        let east = GROUND_DIRECTIONS.iter().position(|d| *d == [1, 0]).unwrap();
+        // Quad (0, 0) with a riser of turf, the one east of it with three of
+        // stone.
+        let mut risers = vec![Risers([[0.0; 4]; 4]); N * N];
+        risers[0] = Risers([[1.0, 0.0, 1.0, 0.0]; 4]);
+        risers[1] = Risers([[0.0, 0.0, 3.0, 0.0]; 4]);
+        let tops = [10; TOPS_SIDE * TOPS_SIDE];
+        for (level, turf) in [(100, 255), (DRY, 64)] {
+            let mut water = [DRY; TOPS_SIDE * TOPS_SIDE];
+            water[TOPS_SIDE + 2] = level;
+            let turfed = QuadGround {
+                sides: [[255, 0]; 4],
+                ..QuadGround::WATER
+            };
+            let mut ground = vec![turfed; N * N];
+            stand_walls(&gen, key, &tops, &water, &[], &risers, &mut ground);
+            assert_eq!(ground[0].sides[east], [turf, 0], "water at {level}");
+        }
     }
 
     /// A wall of a far patch, over one quad of its run: its height in blocks
