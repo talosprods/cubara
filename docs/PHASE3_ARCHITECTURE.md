@@ -2634,6 +2634,10 @@ added; what follows from it:
   column's own *surface*: stone under the soil
   (`a_coarse_riser_is_made_of_level_0s_faces`) -- under the cell's own
   risers, that is: the slope's come first (below, "Measured after").
+  One row is not asked of the cell itself: deeper than its own steps account
+  for, half its width of the tallest, it is the edge of a cliff whose drop is
+  in the cells beside, and wears a face level 0 shows there at those rows
+  (#365).
   `ground_faces` counts the same faces per direction, so a far wall beside
   a sunk quad is mixed from them (`ground_faces_are_level_0s_risers`).
 - **A top wears what §9.6 gave it**: what level 0 shows from above one of
@@ -2818,7 +2822,7 @@ not measured. An accelerator only (§3).
 `a_cells_top_is_its_columns_mean_and_its_summit` (the rule over the columns'
 tops, cells a pit sinks among them); `a_pits_floor_is_the_first_ground_under_the_carved_surface`
 (a column's top is level 0's); `a_coarse_riser_is_made_of_level_0s_faces`
-(slope first, then a pit's wall); `ground_faces_are_level_0s_risers` (pit
+(slope first, a cliff's edge from the cells beside, then a pit's wall); `ground_faces_are_level_0s_risers` (pit
 walls and floor risers among them); `a_coarse_cell_is_cave_only_where_all_its_ground_is`;
 `a_quads_top_is_the_voxel_cells_top` (sunk quads among them);
 `a_morphed_pit_is_closed_and_stands_on_its_parent` and
@@ -8536,6 +8540,8 @@ findings.
    72%, threshold 55%, about ten seconds); the big one,
    `the_lee_side_is_drier_on_500_crossings`, is `#[ignore]` with its numbers. A look of
    the world: the owner's.
+   *(Both are gone since the ten lands: they measured the noise. The rule itself is
+   asked, `a_range_dries_the_land_behind_it`, `BIOMES.md` §4.4.)*
 4. **The tables are read from quantiles.** The temperature field (domain-warped fbm of
    three octaves, wavelength 196,608, warp 98,304 x 40,000) and the humidity field (163,840,
    warped by a field of its own) are mapped to centi-degrees and per-mille by a
@@ -8549,6 +8555,8 @@ findings.
    dry** (polar and tropical do not move), a number for the owner's question, each within 1.5 points between seeds. Zones: the median
    distance between two crossings of freezing is **74 km** (1,000 lines of 1,000 km over 8
    seeds, `zones_are_large` asks for 50), between two crossings of 14.5 degrees 100 km.
+   *(With the ten lands every length here is half of it, and the test asks for 30:
+   `BIOMES.md` §13.)*
    `climate_map -- map <seed> <x km> <z km> <km> <dir>` draws the pictures (temperature,
    humidity, the swing, land and sea, and a rough preview of the two together:
    cold under 2 degrees at the ground, desert under 250 per-mille, steppe under 400,
@@ -10180,9 +10188,11 @@ use provisionally, is gone from the table.
   else, and in a world without canyons, rock stays stone and none of the eight is ever placed.
   As built this is the lifted land, not the box's rectangle: the two differ by the rim of the
   box where `P` is 0.
-- **A canyon's rock holds the ores stone holds**: a block of deep ground is asked for its ore as
-  plain stone, and takes the band's colour only where it is none (`WorldGen::stone_or_ore`). 4b
-  asked with the coloured rock, which no ore replaces: no iron lay under a canyon's land.
+- **A canyon's coloured rock holds no ore, for the time being** (`WorldGen::stone_or_ore`): the
+  picture of an ore is grey stone, and it stood as a loose grey block in the clean bands. That is
+  seen since iron lies at every height (2026-12-27); until then it kept under y 40 and a canyon's
+  rock held it as stone does. Under a canyon's land there is no iron until the rock lies in layers
+  and each rock has an ore in its own colour (§12.22.5, #570).
 - **Which layer a block is in**: the stack's at the block's middle height under the column's
   tilt (`WorldGen::rock_colour`), the tilt the walls climb with (`Walls::tilt`, 12.21.4). That
   tilt is kept only where a piece's list reaches the column's cell; in the cells beyond, deep

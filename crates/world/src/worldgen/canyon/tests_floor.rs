@@ -1234,7 +1234,14 @@ fn it_is_red_sand_with_a_thin_old_bed(c: &Floored) {
         let trunk = c.trunk(at, r + 200.0);
         for p in disc(at, r).filter(|p| (p[0] + 3 * p[1]) % 7 == 0) {
             let col = tile.column(p[0], p[1]);
-            assert_eq!(col.water_top, None, "{}: water at {p:?}", c.what);
+            // A dry floor brings no water. Beyond its edge a river of the land runs
+            // as it does, and the disc reaches past the edge where the floor bends.
+            let floor = c.walls.floor().expect("a floor");
+            assert!(
+                col.water_top.is_none() || floor.is_beyond_its_edge(p[0], p[1]),
+                "{}: water on the floor at {p:?}",
+                c.what
+            );
             of[col.cover as usize] += 1;
             if matches!(col.cover, Cover::Gravel | Cover::Mud) {
                 let d = by(&trunk, p).d;
@@ -1853,7 +1860,8 @@ fn for_each<T: Sync>(jobs: &[T], work: impl Fn(&T) + Sync) {
 fn no_water_hangs_where_it_once_did() {
     let brooks = [0, 1].map(|_| AtomicUsize::new(0));
     for_each(&PLACES, |&(seed, cell, k, places)| {
-        let maps = Maps::for_the_game(maps_seed(seed));
+        // (In the climate they were found in: it draws which floor a canyon has.)
+        let maps = Maps::for_the_game(maps_seed(seed)).before_the_lands();
         let c = as_it_is(&maps, seed, cell, k);
         let mut seen = Waters::default();
         for at in places {
@@ -1881,7 +1889,9 @@ fn a_floor_comes_down_little_by_little() {
         (DEFAULT_SEED, (1, 0), 1, &[[95_223, 33_589]]),
     ];
     for_each(&PLACES, |&(seed, cell, k, places)| {
-        let c = as_it_is(&Maps::for_the_game(maps_seed(seed)), seed, cell, k);
+        // (In the climate they were found in, as above.)
+        let maps = Maps::for_the_game(maps_seed(seed)).before_the_lands();
+        let c = as_it_is(&maps, seed, cell, k);
         let mut seen = Waters::default();
         for at in places {
             c.look(at.map(f64::from), 60.0, &mut seen);
@@ -2219,13 +2229,15 @@ fn a_canyons_floor_is_pinned_at_1000_places() {
 
 /// Before the mountains (#357, `WORLDGEN_VERSION` 18) the first was 0x59ec_99f9_403d_0987 and the
 /// last 0xc7f2_acd7_9843_5047: the valleys that these two canyons follow are others now.
+/// Before the ten lands (#365, 19) they were 0x602e_5379_9d14_b92d and 0x34e5_adb1_1e19_0eb9:
+/// their climate draws which floor a canyon has.
 const PINNED: [u64; 6] = [
-    0x602e53799d14b92d,
-    0x5b51d913a6a96709,
-    0xb12ff37910a9d0ac,
-    0x3ae490b8377c2100,
-    0xca7bb0d9e295ca95,
-    0x34e5adb11e190eb9,
+    0xac19_8956_6996_c293,
+    0xf842_1568_3294_1e92,
+    0x3ed7_5e24_d4fd_c4f0,
+    0xade1_7d3b_e5af_eb3e,
+    0xc338_116d_d24e_8465,
+    0x6529_06ea_7e2a_c529,
 ];
 
 #[test]

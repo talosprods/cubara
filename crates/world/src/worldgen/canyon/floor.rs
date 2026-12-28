@@ -670,6 +670,12 @@ impl Floor {
 
     /// **The land under the walls at column `(x, z)`**, whose valley's ground is
     /// `g` (1/256 block): the one place a canyon's floor is decided.
+    /// Whether column `(x, z)` lies beyond the floor's edge, off it.
+    #[cfg(test)]
+    pub(crate) fn is_beyond_its_edge(&self, x: i32, z: i32) -> bool {
+        self.mixed(x, z).is_none_or(|n| n.edge < 0)
+    }
+
     pub(crate) fn under(&self, g: i32, x: i32, z: i32) -> Under {
         let mut out = Under::valley(g);
         let Some(n) = self.mixed(x, z) else {

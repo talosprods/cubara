@@ -40,7 +40,7 @@ use cubara_voxel::{BlockRegistry, ChunkCoord, Mesh, Vertex};
 use cubara_world::mesh::build_node;
 use cubara_world::morph::morph_bands;
 use cubara_world::node::{desired_nodes_3d, NodeKey, RingSchedule, DEFAULT_RING_SCHEDULE};
-use cubara_world::{TerrainBlocks, World, WorldGen, WorldSnapshot};
+use cubara_world::{TerrainBlocks, WorldGen, WorldSnapshot};
 
 use crate::far_streaming::FAR_VIEW_RADIUS;
 use crate::flight::{toward_peak, FLY_SPEED};
@@ -478,7 +478,7 @@ fn run(
     morph: bool,
     focus: [Option<usize>; 3],
 ) -> Run {
-    let gen = WorldGen::new(World::new().seed());
+    let gen = crate::lands::the_games_world().worldgen().fresh();
     let path = approach(&gen);
     let params = if morph {
         morph_params_for(schedule, VERTICAL_LOD_SQUASH)
@@ -753,12 +753,12 @@ fn edge_name(level: u32, schedule: &RingSchedule) -> String {
 
 /// The study's report for one schedule, and its pictures.
 fn study(name: &str, schedule: &RingSchedule) -> String {
-    let world = World::new();
+    let world = crate::lands::the_games_world();
     let camera = CameraPose {
         eye: glam::DVec3::ZERO,
         look_dir: glam::Vec3::X,
     };
-    let Some((mut renderer, assets)) = Renderer::offscreen(
+    let Some((mut renderer, assets)) = Renderer::offscreen_of_the_game(
         SIZE.0,
         SIZE.1,
         camera,
@@ -791,7 +791,7 @@ fn study(name: &str, schedule: &RingSchedule) -> String {
         blocks,
         cache: HashMap::new(),
     };
-    let gen = WorldGen::new(world.seed());
+    let gen = world.worldgen().fresh();
     let path = approach(&gen);
     let mut viewer = Viewer {
         renderer,
@@ -1100,9 +1100,9 @@ mod tests {
             .filter_map(|p| p.trim().parse().ok())
             .collect();
         let (frame, px, py) = (at[0], at[1], at[2]);
-        let world = World::new();
+        let world = crate::lands::the_games_world();
         let snapshot = world.snapshot();
-        let gen = WorldGen::new(world.seed());
+        let gen = world.worldgen().fresh();
         let (start, look) = toward_peak(&gen);
         let t = frame * FLY_SPEED / FPS;
         let eye = glam::Vec3::from(start) + glam::Vec3::from(look) * t;
@@ -1249,9 +1249,9 @@ mod tests {
             .filter_map(|p| p.trim().parse().ok())
             .collect();
         let (frame, px, py) = (at[0], at[1], at[2]);
-        let world = World::new();
+        let world = crate::lands::the_games_world();
         let snapshot = world.snapshot();
-        let gen = WorldGen::new(world.seed());
+        let gen = world.worldgen().fresh();
         let (start, look) = toward_peak(&gen);
         let eye = glam::Vec3::from(start) + glam::Vec3::from(look) * (frame * FLY_SPEED / FPS);
         let aspect = SIZE.0 as f32 / SIZE.1 as f32;

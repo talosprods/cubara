@@ -23,9 +23,14 @@
 //! what a block *is*; they disagree only about whether it can be seen.
 
 use cubara_voxel::{
-    BlockRegistry, ItemRegistry, OreRegistry, RecipeBook, SmeltBook, StructureRegistry,
+    BiomeRegistry, BlockRegistry, ItemRegistry, OreRegistry, RecipeBook, SmeltBook,
+    StructureRegistry,
 };
+use cubara_world::biome::Surfaces;
+use cubara_world::wood::Wood;
+use cubara_world::World;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The repository root, found relative to this crate rather than to the
 /// process's working directory.
@@ -61,10 +66,25 @@ pub fn load_item_registry() -> ItemRegistry {
     ItemRegistry::load(&repo_root().join("assets/items")).expect("assets/items must load")
 }
 
-/// Load `assets/structures/*.ron` — the shapes worldgen grows.
+/// Load `assets/structures/*.ron` — the trees that grow in the game: those of the ten
+/// lands, with the oak of their woods for the oak
+/// ([`StructureRegistry::in_a_wood`]).
 pub fn load_structure_registry() -> StructureRegistry {
+    load_structure_files().in_a_wood()
+}
+
+/// Those files as they are written, with the small oak that stood on the land before
+/// the ten lands.
+pub fn load_structure_files() -> StructureRegistry {
     StructureRegistry::load(&repo_root().join("assets/structures"))
         .expect("assets/structures must load")
+}
+
+/// Load `assets/biomes/*.ron`, the lands and what grows in each.
+pub fn load_biome_registry(blocks: &BlockRegistry) -> BiomeRegistry {
+    let trees = load_structure_registry();
+    BiomeRegistry::load(&repo_root().join("assets/biomes"), blocks, &trees)
+        .expect("assets/biomes must load")
 }
 
 /// Load `assets/ores/*.ron` — which ores exist, and how common they are.
@@ -80,6 +100,37 @@ pub fn load_smelt_book(items: &ItemRegistry) -> SmeltBook {
 /// Load `assets/recipes/*.ron`, resolving ingredient names through `items`.
 pub fn load_recipe_book(items: &ItemRegistry) -> RecipeBook {
     RecipeBook::load(&repo_root().join("assets/recipes"), items).expect("assets/recipes must load")
+}
+
+/// The table of grounds: what each of the ten lands wears
+/// (`assets/biomes`, `assets/worldgen`; `docs/BIOMES.md` §7).
+pub fn load_surfaces() -> Surfaces {
+    Surfaces::load(&repo_root().join("assets"), &load_block_registry())
+        .expect("assets/biomes and assets/worldgen must load")
+}
+
+/// The woods of the ten lands: the trees each names, and how many of each.
+pub fn load_woods() -> Wood {
+    let registry = load_block_registry();
+    let biomes = load_biome_registry(&registry);
+    Wood::of_the_lands(&registry, &biomes, &load_structure_registry())
+        .expect("the trees the biomes name")
+}
+
+/// `world`, that nobody has touched yet, **with the ten lands on it** (`docs/BIOMES.md`):
+/// their climate and the water it makes, what their ground wears, and their trees.
+pub fn with_the_lands(world: World) -> World {
+    world
+        .with_biomes(Arc::new(load_surfaces()))
+        .with_wood(load_woods())
+}
+
+/// **The world of the game**: the land of `seed` as nobody has touched it. Whoever starts
+/// a world asks for it here, a server and a client that joins one alike (Rule 5): made
+/// over the seed alone it is another world, for the seed says neither what the ground
+/// wears nor which trees stand on it.
+pub fn world(seed: u64) -> World {
+    with_the_lands(World::with_seed(seed))
 }
 
 #[cfg(test)]
@@ -104,6 +155,24 @@ mod tests {
         load_smelt_book(&items);
         load_structure_registry();
         load_ore_registry();
+    }
+
+    /// A world without its lands, or without its trees, is **another land** than the game's
+    /// of the same seed, and is not equal to it: what loads or joins without them would pass
+    /// for the world it should be.
+    #[test]
+    fn a_world_without_its_lands_is_another() {
+        let game = world(7);
+        let bare = || World::with_seed(7);
+        let without_trees = bare().with_biomes(Arc::new(load_surfaces()));
+        assert!(game.worldgen() == world(7).worldgen(), "the same twice");
+        assert!(game.worldgen() != world(8).worldgen(), "of another seed");
+        assert!(game.worldgen() != without_trees.worldgen(), "without trees");
+        assert!(game.worldgen() != bare().worldgen(), "without lands");
+        assert!(
+            without_trees.worldgen() != bare().worldgen(),
+            "grounds alone"
+        );
     }
 
     /// `cubara-render`'s loader and this one must not disagree about what a

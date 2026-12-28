@@ -40,6 +40,7 @@ mod rocks;
 mod salts;
 pub mod sinkholes;
 pub mod soak;
+pub mod start;
 #[cfg(feature = "test-land")]
 mod test_caves;
 #[cfg(feature = "test-land")]
@@ -1171,7 +1172,12 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// they have cliffs and ledges; summits stand alone, and hills are suddenly steep in
 /// patches. A canyon's ledges under 8 blocks wide are bare rock. The climb of every map
 /// level changes, so every column does.
-pub const WORLDGEN_VERSION: u32 = 18;
+///
+/// **19** (issue #365, `docs/BIOMES.md`): the ten lands. The climate has half the scale
+/// and a steeper fall with height, so the rivers, the lakes and the canyons' floors that
+/// it draws lie elsewhere; the ground wears what its land wears, and every land grows
+/// trees of its own. Iron lies at every height. Every column may change.
+pub const WORLDGEN_VERSION: u32 = 19;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -1247,11 +1253,11 @@ pub struct WorldGen {
     /// before any of it sank into one ([`sinkholes`]).
     cracks: Option<CrackCaves>,
     /// The table of grounds, and of biomes, in a world that has them
-    /// ([`with_biomes`](Self::with_biomes)). Off in the game.
+    /// ([`with_biomes`](Self::with_biomes)), as the game's does.
     surfaces: Option<std::sync::Arc<biome::Surfaces>>,
     /// What this job's area knows of the climate ([`wears`]).
     skies: wears::Skies,
-    /// The woods on the land ([`with_wood`](Self::with_wood)). Off in the game.
+    /// The woods on the land ([`with_wood`](Self::with_wood)): the game's are the lands'.
     wood: Option<wood::Wood>,
     /// Their trees that the jobs of this world have worked out. Of this land with these
     /// woods: who changes either begins with none.
@@ -1307,9 +1313,19 @@ impl std::fmt::Debug for LodGround {
     }
 }
 
+/// **The same land**: of one seed, by the same rules, wearing the same and with the same
+/// trees. The seed alone says none of the last three since the ten lands: a world loaded
+/// without them was equal to the one that was saved with them.
 impl PartialEq for WorldGen {
     fn eq(&self, other: &Self) -> bool {
+        #[cfg(feature = "test-land")]
+        if self.test_land != other.test_land {
+            return false;
+        }
         self.seed == other.seed
+            && self.maps.land().rules() == other.maps.land().rules()
+            && self.surfaces.is_some() == other.surfaces.is_some()
+            && self.wood == other.wood
     }
 }
 
@@ -1398,16 +1414,16 @@ impl WorldGen {
         gen
     }
 
-    /// **The switch of `docs/BIOMES.md`**, off in the game until its step 8: the
-    /// climate by [`ClimateRules::BIOMES`](climate::ClimateRules::BIOMES), so
-    /// the water on it too, and a biome for every column. Without it not one bit
-    /// differs. Asked where a generator is made, before any job's share of it.
+    /// **The lands of `docs/BIOMES.md`**, as the game has them: the climate by
+    /// [`ClimateRules::BIOMES`](climate::ClimateRules::BIOMES), so the water on
+    /// it too, and a biome for every column. Asked where a generator is made,
+    /// before any job's share of it.
     pub fn with_biomes(self, surfaces: std::sync::Arc<biome::Surfaces>) -> Self {
         self.switched(self.maps.with_biomes(), Some(surfaces))
     }
 
-    /// **This land under woods** (`docs/BIOMES.md` §15, step 1), off in the game too: the
-    /// maps stay as they are, for the trees move no ground.
+    /// **This land under woods** (`docs/BIOMES.md` §8): the maps stay as they are, for
+    /// the trees move no ground.
     pub fn with_wood(mut self, wood: wood::Wood) -> Self {
         self.wood = Some(wood);
         self.grown = Default::default();
@@ -3963,16 +3979,16 @@ impl WorldGen {
         self.material_of([x, y, z], surface, cover, wet, wears, &rocks)
     }
 
-    /// Deep material in a world whose rock does not lie in layers: an ore where one
-    /// replaces plain stone at the block, else the stone of the height `rock_y` ([`stone_at`](Self::stone_at)), the
-    /// block's own for every block of level 0. The ore is asked of **plain
-    /// stone**: a canyon's rock is stone in another colour, so it holds the
-    /// ores stone holds.
+    /// Deep material in a world whose rock does not lie in layers: the stone of the height
+    /// `rock_y` ([`stone_at`](Self::stone_at)), the block's own for every block of level 0,
+    /// or an ore where one replaces **plain** stone. A canyon's coloured rock holds none
+    /// for the time being (§12.21.9): an ore's picture is grey stone, and would stand as a
+    /// loose grey block in the band. The layers give each rock an ore of its own (#570).
     #[inline]
     fn stone_or_ore(&self, [x, y, z]: [i32; 3], rock_y: i32, blocks: TerrainBlocks) -> BlockId {
-        match self.ore_or(x, y, z, blocks.stone, blocks.ores) {
-            stone if stone == blocks.stone => self.stone_at(x, rock_y, z, blocks),
-            ore => ore,
+        match self.stone_at(x, rock_y, z, blocks) {
+            stone if stone == blocks.stone => self.ore_or(x, y, z, stone, blocks.ores),
+            rock => rock,
         }
     }
 
@@ -4966,7 +4982,6 @@ pub(crate) mod tests {
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 4,
-                leaf_reach: 6,
             }),
             ores: OreSet::EMPTY,
             grass: BlockId(1),
@@ -7323,6 +7338,30 @@ pub(crate) mod tests {
         [whole, soil, stone]
     }
 
+    /// The side faces level 0 shows at the rows `y..y + v` of the four cells beside
+    /// the one `step` wide at `(x, z)` that stand lower than those rows, by layer.
+    fn shown_beside(gen: &WorldGen, [x, y, z]: [i32; 3], step: i32, v: i32) -> [u64; 3] {
+        let round = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        let mut shown = [0u64; 3];
+        for (dx, dz) in round {
+            let (x, z) = (x + dx * step, z + dz * step);
+            if gen.cell_top(x, z, step) >= y + v - 1 {
+                continue;
+            }
+            for (x, z) in WorldGen::sample_columns(x, z, step, step) {
+                let c = gen.column(x, z);
+                for (dx, dz) in round {
+                    let below = gen.column(x + dx, z + dz).surface;
+                    for row in y.max(below + 1)..=(y + v - 1).min(c.top) {
+                        let layer = gen.layer_at(c.surface, c.cover, c.water_top.is_some(), row);
+                        shown[layer as usize] += 1;
+                    }
+                }
+            }
+        }
+        shown
+    }
+
     #[test]
     fn a_coarse_riser_is_made_of_level_0s_faces() {
         /// **Chosen, not derived**: a hash picks one face per cell, so the
@@ -7366,7 +7405,7 @@ pub(crate) mod tests {
             // layer the cell that stands for them wears.
             let (mut level0, mut coarse) = ([0u64; 3], [0u64; 3]);
             let (mut bare, mut reach, mut tops, mut walls) = (0u32, 0u32, 0u32, 0u32);
-            let mut seals = 0u32;
+            let (mut seals, mut edge) = (0u32, 0u32);
             let games = lands.iter().take(1).zip(&pit);
             for ((_, gen), &(mx, mz)) in lands.iter().zip(&mountains).chain(games) {
                 let (ox, oz) = (mx.div_euclid(size) * size, mz.div_euclid(size) * size);
@@ -7556,6 +7595,45 @@ pub(crate) mod tests {
                                             seals += 1;
                                             continue;
                                         }
+                                        // Deeper than the cell's own steps account
+                                        // for, half its width of the tallest: the
+                                        // edge of a cliff whose drop is in the cells
+                                        // beside. What stands for these rows is what
+                                        // level 0 shows there of those that stand
+                                        // lower; where it shows nothing, the lowest
+                                        // column's own ground at this depth.
+                                        let steps = columns.iter().flat_map(|(c, around)| {
+                                            around.iter().map(|n| (c.top - n.surface, n.surface))
+                                        });
+                                        let (tallest, lowest) = steps
+                                            .fold((0, i32::MAX), |(tall, low), (drop, n)| {
+                                                (tall.max(drop), low.min(n))
+                                            });
+                                        if row <= lowest - tallest * step / 2 {
+                                            let shown = shown_beside(&gen, [x0, y, z0], step, v);
+                                            if shown.iter().sum::<u64>() > 0 {
+                                                assert!(
+                                                    shown[wears as usize] > 0,
+                                                    "{at}: wears {wears:?}, which no face of the \
+                                                     lower cells beside shows ({shown:?})"
+                                                );
+                                            } else {
+                                                let (_, c) = columns
+                                                    .iter()
+                                                    .map(|c| c.0)
+                                                    .enumerate()
+                                                    .min_by_key(|&(k, c)| (c.top, k))
+                                                    .unwrap();
+                                                let wet = c.water_top.is_some();
+                                                assert_eq!(
+                                                    wears,
+                                                    gen.layer_at(c.surface, c.cover, wet, row),
+                                                    "{at}: no face beside, its own ground there"
+                                                );
+                                            }
+                                            edge += 1;
+                                            continue;
+                                        }
                                         assert!(
                                         all[wears as usize] > 0,
                                         "{at}: wears {wears:?}, which none of the cell's level-0 faces shows ({all:?})"
@@ -7614,7 +7692,7 @@ pub(crate) mod tests {
             let total: u64 = level0.iter().sum();
             let share = |n: u64| n as f64 / total as f64;
             println!(
-                "step {step}: {total} faces, level 0 {:.3?}, the cells {:.3?}; {bare} cells with none, {reach} under their lowest column, {walls} on a pit's wall, {tops} top cells, {seals} sealed",
+                "step {step}: {total} faces, level 0 {:.3?}, the cells {:.3?}; {bare} cells with none, {edge} at a cliff's edge, {reach} under their lowest column, {walls} on a pit's wall, {tops} top cells, {seals} sealed",
                 level0.map(share),
                 coarse.map(share)
             );
@@ -8678,31 +8756,23 @@ pub(crate) mod tests {
         );
     }
 
+    /// **A coarse cell is never ore** (`docs/ROCK_LAYERS.md` §3): a speck of it would be a
+    /// patch 2, 4 or 8 blocks wide on the wall. The land of levels 1 to 3 is, cell for
+    /// cell, that of a world without ore, though its blocks do hold some.
     #[test]
-    fn lod_nodes_do_contain_ore() {
-        // The deliberate opposite of `lod_nodes_contain_no_tree_blocks`. A
-        // structure must not appear at level > 0 (one stray voxel); a material
-        // must, or distant terrain would be a different colour than near
-        // terrain and the LOD boundary would be visible as a seam.
+    fn a_coarse_cell_is_never_ore() {
         let gen = WorldGen::new(0x5EED);
-        let blocks = ore_blocks();
         // The node (a multiple of 128) round dry land found by rule.
         let (x0, z0) = places::dry_land(&gen);
-        let node = gen.generate(
-            [x0.div_euclid(128) * 128, 0, z0.div_euclid(128) * 128],
-            8,
-            blocks,
-        );
-        let mut any = false;
-        for z in 0..Chunk::SIZE {
-            for y in 0..Chunk::SIZE {
-                for x in 0..Chunk::SIZE {
-                    if node.get(x, y, z) == ORE {
-                        any = true;
-                    }
-                }
-            }
+        let origin = [x0, 0, z0].map(|v| v.div_euclid(128) * 128);
+        let near = gen.generate(origin, 1, ore_blocks());
+        let mut blocks = (0..Chunk::VOLUME).map(|i| near.get(i & 15, i >> 4 & 15, i >> 8));
+        assert!(blocks.any(|block| block == ORE), "no ore near by");
+        for level in 1..=3 {
+            let v = crate::node::NodeKey::new(level, [0; 3]).cell_height_blocks();
+            let ours = gen.generate_aniso(origin, 1 << level, v, ore_blocks());
+            let bare = gen.generate_aniso(origin, 1 << level, v, test_blocks());
+            assert!(ours == bare, "ore at level {level}");
         }
-        assert!(any, "no ore in an LOD node -- §6 wants ore at every level");
     }
 }

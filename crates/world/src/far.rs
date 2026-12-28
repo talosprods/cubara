@@ -5951,13 +5951,20 @@ mod join_tests {
             assert_eq!(over.len(), 1, "({x}, {z}): {over:?}");
             if over[0].water {
                 let record = gen.column(x as i32, z as i32).water_top;
-                // A far quad of water over a dry column is shore; over a
-                // wet one it stands at that column's own level.
-                assert!(
-                    record.is_none_or(|w| w == over[0].top),
-                    "({x}, {z}): {:?}",
-                    over[0]
-                );
+                // A far quad of water over a dry column is shore. Over a wet
+                // one it stands at the highest water among its columns
+                // (decision 4), which at a river's mouth is a block over the
+                // sea beside it: never under this column's own, and always the
+                // level of a column of its own.
+                if let Some(own) = record {
+                    let (top, q) = (over[0].top, key.quad());
+                    let [x0, z0] = [ox + i * q, oz + j * q];
+                    let held = (0..q * q).any(|k| {
+                        let column = gen.column((x0 + k % q) as i32, (z0 + k / q) as i32);
+                        column.water_top == Some(top)
+                    });
+                    assert!(own <= top && held, "({x}, {z}) under {own}: {:?}", over[0]);
+                }
             }
             far.push(over[0].water);
             voxel.push(voxel_wet(x, z));

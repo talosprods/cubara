@@ -8,7 +8,7 @@
 //! on, not of the point its search started from.
 
 use cubara_server::Server;
-use cubara_world::climate::{climate, t_sl_at};
+use cubara_world::climate::{climate, ClimateRules};
 
 fn world_with_seed(seed: u64) -> Server {
     let mut s = Server::new();
@@ -74,7 +74,7 @@ fn starts(seeds: &[u64]) -> Vec<(u64, Start)> {
 /// The annual mean at sea level at a seed's origin: the noise alone, no region
 /// made, so the seeds a test is for can be chosen by rule.
 fn origin_t_sl(seed: u64) -> i32 {
-    t_sl_at(cubara_world::maps_seed(seed), 0.0, 0.0)
+    ClimateRules::BIOMES.t_sl(cubara_world::maps_seed(seed), 0.0, 0.0)
 }
 
 /// **Every start is temperate**, on the worlds where that is work: the default
@@ -86,6 +86,8 @@ fn origin_t_sl(seed: u64) -> i32 {
 /// the climate taken out of the search (the default world starts at humidity
 /// 317), with the reach back at 64 km (seed 639), and with the check of the
 /// column found round the candidate turned round.
+/// Those numbers are of #361's climate. The game's has its zones half as far apart
+/// since the ten lands (#365); the seeds chosen by rule are other ones, the rest are kept.
 ///
 /// The 1,000 seeds of the issue's line are
 /// `every_spawn_is_temperate_on_1000_seeds` below, run once for the pull request

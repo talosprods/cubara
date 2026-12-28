@@ -99,6 +99,93 @@ pub fn world_with(floors: Floors) -> World {
     )
 }
 
+/// `--starts 1,2,3`: what a new player of each of these worlds sees first, one picture
+/// each beside `path` (`name-<seed>.png`), and a line about the place in
+/// `name.txt`: the land, the height over the sea, how far the nearest water and tree
+/// are, and how long the world took to open.
+pub fn starts(
+    path: &str,
+    seeds: &[u64],
+    view: View,
+    paths: &crate::paths::SavePaths,
+    hours: &[crate::day::Moment],
+) {
+    let blocks = cubara_server::assets::load_block_registry();
+    let lands = cubara_server::assets::load_biome_registry(&blocks);
+    let beside = std::path::Path::new(path);
+    let stem = beside
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("start");
+    let mut lines = String::new();
+    for &seed in seeds {
+        let began = std::time::Instant::now();
+        let mut server = cubara_server::Server::over(cubara_server::assets::world(seed));
+        server.open(std::path::Path::new("cubara-nonexistent-start-picture"));
+        let took = began.elapsed().as_millis();
+        // The two searches for a start, each over maps of its own: what a new world's
+        // opening waits for, as it was and as it is.
+        let fresh = || std::sync::Arc::new(cubara_server::assets::world(seed));
+        let terrain = server.terrain.expect("assets are loaded");
+        server.world = fresh();
+        let clock = std::time::Instant::now();
+        server.land_spawn();
+        let was = clock.elapsed().as_millis();
+        server.world = fresh();
+        let clock = std::time::Instant::now();
+        let mut spent = cubara_world::start::Spent::default();
+        cubara_world::start::find_spending(&server.world, &lands, terrain, &mut spent);
+        let is = clock.elapsed().as_millis();
+        let (regions, asked) = (spent.regions(), spent.asked);
+        server.world = fresh();
+        let player = server
+            .local
+            .and_then(|who| server.sim.get(who))
+            .expect("a local player");
+        let [x, _, z] = player.pos.floor_block();
+        let look = player.look_dir_f32();
+        let (world, gen) = (&server.world, server.world.worldgen());
+        let land = gen
+            .biome_at(x, z)
+            .map_or("none", |id| lands.all()[usize::from(id.0)].name.as_str());
+        // The nearest column of water, ring after ring, four blocks apart.
+        let water = (0..=512).step_by(4).find(|&r| {
+            (-r..=r).step_by(4).any(|d| {
+                [[d, -r], [d, r], [-r, d], [r, d]]
+                    .iter()
+                    .any(|[dx, dz]| world.column(x + dx, z + dz).water_top.is_some())
+            })
+        });
+        let tree = gen.trunk_within(x, z, 512);
+        let far = |d: Option<i32>| d.map_or("over 512".into(), |d| d.to_string());
+        lines += &format!(
+            "seed {seed} | {land} | height {} | water {} | tree {} | at {x},{z} | yaw {:.0} pitch {:.0} | opened in {took} ms | search was {was} ms, is {is} ms | {regions} regions, {asked} asked\n",
+            gen.surface_height(x, z) - cubara_world::SEA_LEVEL,
+            far(water),
+            far(tree),
+            f32::atan2(look.z, look.x).to_degrees(),
+            look.y.asin().to_degrees(),
+        );
+        log::info!("{}", lines.lines().last().unwrap_or(""));
+        let view = View {
+            eye: standing_eye(gen, x, z),
+            look: look.to_array(),
+            ..view
+        };
+        let name = beside.with_file_name(format!("{stem}-{seed}.png"));
+        let name = name.to_string_lossy().into_owned();
+        // A size under 16 asks for the lines alone: where the starts are, and how long
+        // the searches take.
+        if view.size.0 >= 16 {
+            run(&name, Some(view), None, paths, hours, Some(world));
+        }
+        std::fs::create_dir_all(beside.parent().unwrap_or(std::path::Path::new(".")))
+            .expect("a folder for the lines");
+        // After each, so a run that is cut short keeps what it made.
+        std::fs::write(beside.with_file_name(format!("{stem}.txt")), &lines).expect("write lines");
+    }
+}
+
 /// `--stand X,Z`: a block column, as two whole numbers.
 pub fn parse_column(text: &str) -> Option<(i32, i32)> {
     let (x, z) = text.split_once(',')?;
@@ -146,19 +233,23 @@ pub fn run(
     menu: Option<String>,
     paths: &crate::paths::SavePaths,
     hours: &[crate::day::Moment],
-    biomes: crate::biomes::Biomes,
+    given: Option<&World>,
 ) {
     let floors = view.map_or(Floors::Drawn, |v| v.floors);
-    let world = crate::biomes::world(world_with(floors), biomes);
-    let woods = biomes.has_woods();
-    let mut registry = load_registry();
-    if woods {
-        registry = registry.with_the_leaves_of(&crate::biomes::structures(woods));
-    }
+    let own;
+    let world = match given {
+        Some(world) => world,
+        None => {
+            own = cubara_server::assets::with_the_lands(world_with(floors));
+            &own
+        }
+    };
+    let structures = crate::lands::structures(true);
+    let registry = load_registry().with_the_leaves_of(&structures);
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
     let blocks = cubara_world::TerrainBlocks::from_registry(&registry)
-        .with_oak(&crate::biomes::structures(woods), &registry)
+        .with_oak(&structures, &registry)
         .with_ores(&crate::game::load_ore_registry(), &registry);
     // This PC's quality, as the game would draw it: the far terrain's, and
     // whether the sky has clouds.
@@ -171,14 +262,14 @@ pub fn run(
     let mut far = Vec::new();
     let mut far_params = None;
     let mut far_trees = false;
-    let mut palette = biomes.palette();
+    let mut palette = cubara_render::materials::Palette::GAME;
     let mut water_look = cubara_voxel::WaterLook::GAME;
     let (shot, built) = match view {
         None => {
             let shot = Shot::default();
             let schedule = schedule_for_radius(shot.region_radius);
             let built = mesh_region(
-                &world,
+                world,
                 &registry,
                 &layer_of,
                 ChunkCoord::new(0, 0, 0),
@@ -202,7 +293,7 @@ pub fn run(
                 .light
                 .then(|| cubara_world::light::FactsCache::new(blocks, &registry));
             let built =
-                mesh_nodes_at_rest(&world, &registry, &layer_of, nodes, blocks, land.as_ref());
+                mesh_nodes_at_rest(world, &registry, &layer_of, nodes, blocks, land.as_ref());
             // Nothing morphs, and the shade under a wood is gone by the
             // finest ring's edge: as the game draws it.
             let (drawn, rings_bands) = crate::streaming::lod_bands(
@@ -246,7 +337,7 @@ pub fn run(
             }
             far_params = Some(crate::far_streaming::to_far_params(
                 hole,
-                crate::biomes::far_materials(world.worldgen(), &v.palette),
+                crate::lands::far_materials(world.worldgen(), &v.palette),
             ));
             palette = v.palette;
             water_look = v.water_look;

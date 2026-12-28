@@ -806,9 +806,8 @@ fn iron_ore_is_visible_in_a_cave_wall() {
     // and then for a viewpoint with clear line of sight to it. This vein is at
     // (-31, 17, 5) with 160 of the 343 cells in a 7³ box around it open.
     //
-    // Note the ore is *below* the surface by construction (`max_y: 40`), which
-    // is why none of the other goldens moved when ore was switched on -- they
-    // all frame the surface, and ore never surfaces.
+    // Ore shows where rock does: a cave's wall here, a cliff in the pictures of
+    // high land.
     let world = World::over_test_land(119);
     let eye = glam::vec3(-25.5, 17.5, 5.5);
     let target = glam::vec3(-31.0, 17.5, 5.5);
@@ -6522,11 +6521,10 @@ fn wood_20km_over(which: &str, gen: &cubara_world::WorldGen, eye: glam::DVec3, k
             "{which}, {name}: the tint shows {:.0}% of the trees' colour",
             share * 100.0
         );
-        // That the area alone falls short is held on the old land, 57%. On the land with
-        // mountains (#357) the trees stand on slopes and show more of themselves: 85% by the
-        // area alone and 130% with the faces summed, both inside the share that is let through.
+        // That the area alone falls short is held where it shows: 36% at 5 km on the maps'
+        // land. (On the old land the grass of the lands leaves it at 52, 51 and 70%.)
         assert!(
-            seen < lo || which != "old land",
+            seen < lo || (which, *name) != ("the maps' land", "5 km"),
             "{which}, {name}: the area a stand-in shows reaches {:.0}% of the trees' colour: the \
              calibration is no longer needed (§9.16)",
             seen * 100.0
@@ -6994,7 +6992,7 @@ fn maps_far_picture(
 /// land in 2 to 30 km.
 #[test]
 fn maps_horizon() {
-    let gen = cubara_world::WorldGen::new(old_land().seed());
+    let gen = Wooded::of_the_lands().world.worldgen().fresh();
     let (x, z) = cubara_world::places::dry_land(&gen);
     let eye = glam::DVec3::new(
         f64::from(x),
@@ -7033,7 +7031,7 @@ fn maps_horizon() {
 /// boundary, which drew a straight line down the middle), looking at the summit.
 #[test]
 fn maps_mountains() {
-    let gen = cubara_world::WorldGen::new(old_land().seed());
+    let gen = Wooded::of_the_lands().world.worldgen().fresh();
     let (eye, look) = valley_before_a_summit(&gen);
     maps_far_picture("maps_mountains", &gen, eye, look, 20_000.0);
 }
@@ -7264,16 +7262,13 @@ fn sinkhole_from_the_air() {
 
 /// **`maps_coast`**: at a coast (`places::coast`: ground 0 to 3 over the sea,
 /// open sea 400 blocks off one way and dry land the other), at a player's eye
-/// height over the shore, looking out over the shallows -- the nodes within 480
-/// blocks of the eye, so the shallow seabed (soil, no grass: #350's placeholder)
-/// is in view through the water. **No far terrain behind the nodes** (this
-/// file has no helper that draws nodes with the far terrain round them
-/// somewhere but the origin), so the nodes' edge at 480 blocks shows as a
-/// one-pixel step in the horizon: not the game's whole frame.
+/// height over the shore, looking out over the shallows, on the game's own land
+/// as the game draws it: the lands' grounds and trees, the voxels out to 384
+/// blocks and the far terrain from there.
 #[test]
 fn maps_coast() {
-    let world = World::new();
-    let gen = cubara_world::WorldGen::new(world.seed());
+    let lands = Wooded::of_the_lands();
+    let gen = lands.world.worldgen().fresh();
     let (x, z) = cubara_world::places::coast(&gen, 400);
     let sea = [(1, 0), (-1, 0), (0, 1), (0, -1)]
         .into_iter()
@@ -7296,12 +7291,7 @@ fn maps_coast() {
         camera: Some((eye, look)),
         ..Shot::default()
     };
-    let frame = render_selection_within(
-        &world,
-        shot,
-        cubara_world::node::DEFAULT_RING_SCHEDULE,
-        480.0,
-    );
+    let frame = lands.seen(shot, &[(0, 6), (1, 12), (2, 24)], 6000.0);
     assert_frame_golden("maps_coast", frame);
 }
 
@@ -9813,8 +9803,8 @@ fn a_thing_on_the_floor_is_as_dark_as_where_it_lies() {
 /// A flat bit of grass in the old land.
 const THINGS_AT: (i32, i32) = (8, 9);
 
-/// The old land under the game's giant forest (`--biomes wood`), and what it is drawn
-/// with there.
+/// A world under woods, and what it is drawn with: the old land under one giant forest of
+/// oaks ([`new`](Self::new)), or the game's own ([`of_the_lands`](Self::of_the_lands)).
 struct Wooded {
     world: World,
     registry: BlockRegistry,
@@ -9840,6 +9830,25 @@ impl Wooded {
                 wood: true,
                 ..Default::default()
             },
+        }
+    }
+
+    /// **The game's world**: the ten lands, each on its ground with its own trees.
+    fn of_the_lands() -> Self {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let registry = real_registry();
+        let structures = cubara_render::load_structures();
+        let biomes =
+            cubara_voxel::BiomeRegistry::load(&assets.join("biomes"), &registry, &structures)
+                .expect("assets/biomes");
+        let structures = structures.in_a_wood();
+        let wood = cubara_world::wood::Wood::of_the_lands(&registry, &biomes, &structures);
+        let (world, _) = biome_world();
+        Self {
+            world: world.with_wood(wood.expect("the trees the lands name")),
+            blocks: TerrainBlocks::from_registry(&registry).with_oak(&structures, &registry),
+            registry: registry.with_the_leaves_of(&structures),
+            palette: cubara_render::materials::Palette::GAME,
         }
     }
 
@@ -9895,7 +9904,7 @@ impl Wooded {
         let trees = far_tree_placements(&far);
         let params = cubara_render::far::FarParams {
             hole: Some(hole),
-            materials: far_materials(),
+            materials: materials_of(gen),
         };
         let _gpu = gpu_lifecycle::lock();
         headless::render_with_far_trees_in(
@@ -10045,6 +10054,21 @@ fn materials_of(gen: &cubara_world::WorldGen) -> cubara_render::aggregate::Mater
     let Some(surfaces) = gen.surfaces() else {
         return far_materials();
     };
+    let (mut materials, mut palette) = (far_materials(), Default::default());
+    if let Some(wood) = gen.wood() {
+        palette = cubara_render::materials::Palette::GAME;
+        let depth = cubara_world::SOIL_DEPTH as f32;
+        let ground = cubara_render::far::ground_materials_in(depth, &palette);
+        let lands = (0u8..).zip(wood.lands.iter()).map(|(land, stock)| {
+            let wide = |kind: u8| wood.crowns.bounds_of(kind.into()).1.pow(2) as f32;
+            let of = |&(kind, weight): &(u8, u32)| (kind.into(), weight as f32 * wide(kind));
+            let row = cubara_world::far_wood::row_of(cubara_world::wood::Whose::Land(land), 0);
+            (row, stock.mix.iter().map(of).collect())
+        });
+        let trees = cubara_render::load_structures().in_a_wood();
+        let registry = real_registry();
+        materials = cubara_render::far::with_woods(ground, &trees, &registry, lands, &palette);
+    }
     let own = surfaces.own().map(|(id, ground)| {
         let blocks = cubara_render::far::GroundBlocks {
             top: ground.top,
@@ -10053,7 +10077,7 @@ fn materials_of(gen: &cubara_world::WorldGen) -> cubara_render::aggregate::Mater
         };
         (id.0, blocks)
     });
-    cubara_render::far::with_grounds(far_materials(), own, &real_registry(), &Default::default())
+    cubara_render::far::with_grounds(materials, own, &real_registry(), &palette)
 }
 
 /// **`ten_grounds`** (`docs/BIOMES.md` §7.1): a plot of each land beside the others, by

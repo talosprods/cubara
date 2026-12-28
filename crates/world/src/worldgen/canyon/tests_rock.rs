@@ -201,11 +201,12 @@ fn a_chunk_over_a_wall_holds_the_rock() {
     );
 }
 
-/// **A canyon's rock holds the ores stone holds**: at every block under its
-/// walls an ore of stone is there exactly where it would be if all rock were
-/// stone, and the rest wears its band's colour. The same from a job's chunk.
+/// **A canyon's coloured rock holds no ore, for the time being** (§12.21.9; the
+/// layers give each rock its own, #570): every block of it under the walls wears
+/// its band's colour, also where stone would hold ore. Stone without a colour
+/// holds what stone holds. The same from a job's chunk.
 #[test]
-fn a_canyons_rock_holds_the_ores_of_stone() {
+fn a_canyons_coloured_rock_holds_no_ore() {
     let iron = BlockId(30);
     let mut coloured = blocks();
     coloured.ores.push(OreGen {
@@ -228,7 +229,8 @@ fn a_canyons_rock_holds_the_ores_of_stone() {
     let f = fixture(Kind::Narrow);
     let gen = f.gen();
     let n = Chunk::SIZE as i32;
-    let (mut ores, mut rocks) = (0, 0);
+    // Blocks of coloured rock, and how many of them would be ore if they were stone.
+    let (mut rocks, mut spared) = (0, 0);
     for [px, pz] in f.wall_points(6) {
         let top = gen.surface_height(px, pz);
         let origin = [px, top - 40, pz].map(|v| v.div_euclid(n) * n);
@@ -245,19 +247,18 @@ fn a_canyons_rock_holds_the_ores_of_stone() {
             );
             let alone = gen.block_at(x, y, z, coloured).unwrap_or(BlockId::AIR);
             assert_eq!(have, alone, "({x}, {y}, {z})");
-            if want == coloured.stone {
-                let colour = gen.rock_colour(x, y, z);
-                let rock = colour.map_or(coloured.stone, |c| coloured.rock[c]);
-                assert_eq!(have, rock, "({x}, {y}, {z})");
-                rocks += u32::from(colour.is_some());
-            } else {
-                assert_eq!(have, want, "({x}, {y}, {z})");
-                ores += u32::from(have == iron && gen.rock_colour(x, y, z).is_some());
+            match gen.rock_colour(x, y, z) {
+                Some(colour) if want == coloured.stone || want == iron => {
+                    assert_eq!(have, coloured.rock[colour], "({x}, {y}, {z})");
+                    rocks += 1;
+                    spared += u32::from(want == iron);
+                }
+                _ => assert_eq!(have, want, "({x}, {y}, {z})"),
             }
         }
     }
-    eprintln!("{ores} blocks of ore in {rocks} of rock");
-    assert!(ores > 100 && rocks > 10_000, "{ores} ores, {rocks} rocks");
+    eprintln!("{rocks} blocks of coloured rock, {spared} of them ore if they were stone");
+    assert!(rocks > 10_000 && spared > 100, "{rocks}, {spared}");
 }
 
 /// **A coarse cell of a wall wears the colour of its own height**: under the

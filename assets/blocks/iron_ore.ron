@@ -1,5 +1,5 @@
 // Iron ore. Generated as a threshold in the density pass, not as a structure
-// (PHASE2_ARCHITECTURE.md §6) -- it replaces stone and never surfaces.
+// (PHASE2_ARCHITECTURE.md §6): it replaces stone, and shows where rock is bare.
 //
 // Yields raw iron, not the ore block -- and only to a stone pick or better
 // (§4's tiers: 0 hand, 1 wood, 2 stone, 3 iron). A wooden pick still breaks

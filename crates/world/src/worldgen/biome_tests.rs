@@ -510,11 +510,18 @@ fn a_patch_has_its_share() {
 fn a_biome_is_the_same_from_every_question() {
     let (_, biomes) = games();
     let plain = WorldGen::new(7);
-    assert_eq!(plain.biome_at(0, 0), None, "biomes with the switch off");
+    assert_eq!(plain.biome_at(0, 0), None, "biomes without a table of them");
     let gen = plain.clone().with_biomes(Arc::new(surfaces()));
     assert_eq!(gen.maps().seed(), maps_seed(7));
-    assert_eq!(plain.maps().climate_rules(), ClimateRules::AS_BUILT);
+    // The game's maps have the lands' climate already, and are the same ones; the land as
+    // it was before them has its own.
     assert_eq!(gen.maps().climate_rules(), ClimateRules::BIOMES);
+    assert!(
+        Arc::ptr_eq(plain.maps(), gen.maps()),
+        "the game's maps made twice"
+    );
+    let before = gen.maps().before_the_lands();
+    assert_eq!(before.climate_rules(), ClimateRules::AS_BUILT);
     // A chunk's generator, one column alone and a far patch's, over squares whose edge
     // lies across two kept squares of the climate, the second with a border in it.
     let (border, _) = places::border_of_two_lands(&gen).expect("a border");
@@ -564,8 +571,9 @@ fn biomes_keep_the_caves_and_the_floors() {
     assert!(with.cracks.is_none(), "caves where there were none");
 
     for floors in [Floors::Valley, Floors::Drawn, Floors::All(FloorKind::Dry)] {
-        let maps = Maps::with_canyon_floors(7, floors);
-        assert_eq!(maps.with_biomes().floors(), floors);
+        let before = Maps::with_canyon_floors(7, floors).before_the_lands();
+        assert_eq!(before.floors(), floors);
+        assert_eq!(before.with_biomes().floors(), floors);
     }
 }
 

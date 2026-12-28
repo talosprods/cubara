@@ -32,8 +32,9 @@ pub struct OreDef {
     /// replaced grass would surface, and one that replaced a trunk would
     /// hollow out a tree.
     pub replaces: String,
-    /// The highest `y` this ore can appear at. Above it, never.
-    pub max_y: i32,
+    /// The highest `y` this ore can appear at. Without one it lies at every height.
+    #[serde(default)]
+    pub max_y: Option<i32>,
     /// Noise above this becomes ore, in **thousandths** (620 → 0.620).
     /// Higher is rarer.
     pub threshold: i32,
@@ -228,7 +229,7 @@ mod tests {
             OreDef {
                 name: name.to_string(),
                 replaces: "cubara:stone".to_string(),
-                max_y: 40,
+                max_y: Some(40),
                 threshold,
                 freq,
             },
@@ -239,7 +240,7 @@ mod tests {
     fn an_ore_round_trips_through_the_registry() {
         let reg = OreRegistry::from_defs(vec![def("cubara:iron_ore", 620, 45)]).unwrap();
         let iron = reg.get("cubara:iron_ore").unwrap();
-        assert_eq!(iron.max_y, 40);
+        assert_eq!(iron.max_y, Some(40));
         assert_eq!(iron.replaces, "cubara:stone");
     }
 

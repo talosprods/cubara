@@ -38,16 +38,16 @@ use super::map::maps::Maps;
 use super::SEA_LEVEL;
 use std::sync::{Arc, Mutex};
 
-/// Centi-degrees colder for every 100 blocks above the sea, in a world with
-/// biomes (`docs/BIOMES.md` §4.2). PROVISIONAL.
+/// Centi-degrees colder for every 100 blocks above the sea (`docs/BIOMES.md`
+/// §4.2). PROVISIONAL.
 pub const LAPSE: i32 = 150;
-/// The same in the world the game has, until the biomes go on (BIOMES.md §15,
-/// step 8): the real world's 0.65 °C.
+/// The same before the ten lands: the real world's 0.65 °C.
 pub const LAPSE_AS_BUILT: i32 = 65;
 
-/// The numbers of the climate that differ between the world the game has
-/// ([`AS_BUILT`](Self::AS_BUILT)) and a world with biomes
-/// ([`BIOMES`](Self::BIOMES)). Which of the two a world has is the maps' to say
+/// The numbers of the climate that differ between the game's world
+/// ([`BIOMES`](Self::BIOMES)) and the land before the ten lands
+/// ([`AS_BUILT`](Self::AS_BUILT)), which tests compare with. Which of the two a
+/// world has is the maps' to say
 /// ([`Maps::climate_rules`]); a tool that draws the question for the owner makes
 /// others.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -277,7 +277,7 @@ fn fbm3(salt: u64, mut u: f64, mut v: f64) -> f64 {
 
 /// The temperature field at a place, before the table: domain-warped fbm, about
 /// -1 to 1. Everything that makes `t_sl` is this and [`T_TABLE`]; the lattice
-/// point and a test of the zones' size read it through [`t_sl_at`].
+/// point and a test of the zones' size read it through [`ClimateRules::t_sl`].
 fn t_field(seed: u64, x: f64, z: f64, shrink: f64) -> f64 {
     let s = seed;
     let (warp, amp) = (T_WARP_WAVELENGTH / shrink, T_WARP_AMPLITUDE / shrink);
@@ -314,11 +314,6 @@ const COAST_WET: f64 = 200.0;
 /// to it and the rain shadow takes from it.
 fn wet_of_noise(seed: u64, x: f64, z: f64, shrink: f64) -> i32 {
     round(table(&W_TABLE, w_field(seed, x, z, shrink)))
-}
-
-/// [`ClimateRules::t_sl`] in the world the game has.
-pub fn t_sl_at(seed: u64, x: f64, z: f64) -> i32 {
-    ClimateRules::AS_BUILT.t_sl(seed, x, z)
 }
 
 /// Whether the lattice point at `(x, z)` blocks may be temperate

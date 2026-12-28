@@ -752,7 +752,7 @@ impl Game {
 
         // Terrain is generated here from the seed, never received (§3). Nothing
         // of the old world survives: a different seed is a different world.
-        self.world = Arc::new(World::with_seed(joined.seed));
+        self.world = Arc::new(cubara_server::assets::world(joined.seed));
         self.me = Prediction::new(joined.seed, *self.me.player());
         self.others = OtherPlayers::new();
         self.me_id = joined.you;
@@ -1276,7 +1276,7 @@ impl Game {
             // With the trees and ores, as the server has it: the outline aims
             // through this, and a joined client walks into it.
             terrain: TerrainBlocks::from_registry(&registry)
-                .with_oak(&crate::biomes::structures(in_a_wood), &registry)
+                .with_oak(&crate::lands::structures(in_a_wood), &registry)
                 .with_ores(&load_ore_registry(), &registry),
             blocks: Arc::clone(&registry),
             smelting: cubara_server::assets::load_smelt_book(&items),
@@ -5298,35 +5298,62 @@ mod tests {
         }
     }
 
-    /// **The owner's old world (worldgen version 4, before the maps) is set
-    /// aside untouched** (#350): the header says 4 literally, the game loads
-    /// nothing, and the old files are where `-unloaded-1` keeps them.
-    #[test]
-    fn a_save_of_worldgen_version_4_is_set_aside_untouched() {
-        let dir = std::env::temp_dir().join("cubara-version-4-world");
-        let root = dir.parent().unwrap().to_path_buf();
-        for n in ["", "-unloaded-1"] {
-            let _ = std::fs::remove_dir_all(root.join(format!("cubara-version-4-world{n}")));
+    /// Every file under `dir`, by its path in there.
+    fn files_in(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let (mut files, mut folders) = (std::collections::BTreeMap::new(), vec![dir.to_path_buf()]);
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).expect("a folder that can be read") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let name = path.strip_prefix(dir).expect("inside").to_path_buf();
+                    files.insert(name, std::fs::read(&path).expect("a file that can be read"));
+                }
+            }
         }
-        game_with_assets().server_mut().save_to(&dir);
-        let level = dir.join("level.ron");
-        let text = std::fs::read_to_string(&level).unwrap();
-        let version = format!("worldgen_version: {}", cubara_world::WORLDGEN_VERSION);
-        let old = text.replacen(&version, "worldgen_version: 4", 1);
-        assert_ne!(text, old, "the replace must have found something");
-        std::fs::write(&level, &old).unwrap();
+        files
+    }
 
-        let mut game = game_with_assets();
-        assert!(!game.load_from(&dir), "a version 4 save loaded");
-        assert_eq!(
-            std::fs::read_to_string(root.join("cubara-version-4-world-unloaded-1/level.ron"))
-                .ok()
-                .as_deref(),
-            Some(old.as_str()),
-            "the old save was not kept aside intact"
-        );
-        for n in ["", "-unloaded-1"] {
-            let _ = std::fs::remove_dir_all(root.join(format!("cubara-version-4-world{n}")));
+    /// **A world of an older version is set aside untouched, and a new one starts, on the
+    /// ten lands**: version 4 (#350, before the maps) and version 18, the last one before
+    /// the lands (#365). The header says the number literally. The game loads nothing of it,
+    /// every file is where `-unloaded-1` keeps it, and there it stays when the new world is
+    /// saved in its place and read again.
+    #[test]
+    fn a_save_of_an_older_worldgen_version_is_set_aside_untouched() {
+        for version in [4, 18] {
+            let dir = scratch_dir(&format!("version-{version}-world"));
+            let kept = std::path::PathBuf::from(format!("{}-unloaded-1", dir.display()));
+            game_with_assets().server_mut().save_to(&dir);
+            let level = dir.join("level.ron");
+            let text = std::fs::read_to_string(&level).unwrap();
+            let now = format!("worldgen_version: {}", cubara_world::WORLDGEN_VERSION);
+            let old = text.replacen(&now, &format!("worldgen_version: {version}"), 1);
+            assert_ne!(text, old, "the replace must have found something");
+            std::fs::write(&level, &old).unwrap();
+            let before = files_in(&dir);
+
+            let mut game = game_with_assets();
+            assert!(!game.load_from(&dir), "a version {version} save loaded");
+            assert_eq!(
+                files_in(&kept),
+                before,
+                "version {version} was not kept intact"
+            );
+            let lands = |game: &Game, when: &str| {
+                let gen = game.world().worldgen();
+                assert!(gen.surfaces().is_some() && gen.wood().is_some(), "{when}");
+            };
+            lands(&game, "the world that starts instead");
+            game.server_mut().save_to(&dir);
+            let mut again = game_with_assets();
+            assert!(again.load_from(&dir), "the new world is not read again");
+            lands(&again, "that world, read again");
+            assert_eq!(files_in(&kept), before, "the new world touched the old one");
+            for dir in [dir, kept] {
+                let _ = std::fs::remove_dir_all(dir);
+            }
         }
     }
 
@@ -5998,7 +6025,8 @@ mod tests {
         game.settle();
 
         // Throw the replica away, exactly as a load does, and rejoin.
-        game.world = Arc::new(World::with_seed(game.server().world.seed()));
+        let seed = game.server().world.seed();
+        game.world = Arc::new(cubara_server::assets::world(seed));
         assert!(
             game.world()
                 .is_solid_at(ground[0], ground[1], ground[2], terrain),
@@ -6678,6 +6706,39 @@ mod connect_tests {
             remote.server.sim.get(game.me_id).is_some(),
             "the id the client believes is its own is not a player on the server"
         );
+    }
+
+    /// **Who joins walks on the server's land**: its climate, its grounds and its trees, all
+    /// of which the client makes itself from the seed it is told. A land of the seed alone
+    /// has grass where the server has sand, and no wood where the others stand in one.
+    #[test]
+    fn a_joined_client_has_the_servers_land() {
+        let (mut remote, _cfg) = hosted_elsewhere();
+        remote.server.new_world(4711);
+        let mut game = a_client();
+        game.join_over(remote.attach()).expect("joined");
+        let (theirs, ours) = (remote.server.world.worldgen(), game.world().worldgen());
+        assert_eq!((theirs.seed(), ours.seed()), (4711, 4711));
+        assert!(
+            theirs.surfaces().is_some() && theirs.wood().is_some(),
+            "a dedicated server without the ten lands"
+        );
+        assert!(ours == theirs, "another land");
+        // And block for block, in columns across some 60 km: several lands, many woods.
+        let [at_theirs, at_ours] = [remote.server.terrain(), game.terrain()];
+        let (mut kinds, mut trees) = (std::collections::BTreeSet::new(), 0);
+        for i in 0..400 {
+            let (x, z) = (i * 131 - 26_000, 15_000 - i * 71);
+            let ground = theirs.surface_height(x, z);
+            for y in ground - 1..ground + 12 {
+                let theirs = theirs.block_at(x, y, z, at_theirs);
+                assert_eq!(ours.block_at(x, y, z, at_ours), theirs, "({x}, {y}, {z})");
+                kinds.extend(theirs.filter(|_| y == ground).map(|block| block.0));
+                trees += u32::from(y > ground && theirs.is_some());
+            }
+        }
+        println!("grounds {kinds:?}, {trees} blocks of trees");
+        assert!(kinds.len() > 3 && trees > 100, "{kinds:?}, {trees} blocks");
     }
 
     /// The hour is the server's: a client that joins a world a while old

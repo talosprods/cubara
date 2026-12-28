@@ -1327,6 +1327,18 @@ impl Renderer {
         Self::offscreen_in(width, height, camera, arena_capacity, &palette)
     }
 
+    /// [`offscreen`](Self::offscreen) for the game's own world, in what the window draws
+    /// it in ([`Palette::GAME`](materials::Palette::GAME)).
+    pub fn offscreen_of_the_game(
+        width: u32,
+        height: u32,
+        camera: CameraPose,
+        arena_capacity: ArenaCapacity,
+    ) -> Option<(Self, MeshAssets)> {
+        let palette = materials::Palette::GAME;
+        Self::offscreen_in(width, height, camera, arena_capacity, &palette)
+    }
+
     /// [`offscreen`](Self::offscreen) in a world made of `palette`.
     fn offscreen_in(
         width: u32,

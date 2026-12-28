@@ -122,7 +122,7 @@ mod tests {
             eye: glam::DVec3::from_array(eye.map(f64::from)),
             look_dir: glam::Vec3::new(1.0, -0.25, 0.0),
         };
-        let Some((mut renderer, _assets)) = cubara_render::Renderer::offscreen(
+        let Some((mut renderer, _assets)) = cubara_render::Renderer::offscreen_of_the_game(
             320,
             180,
             camera,
@@ -131,7 +131,7 @@ mod tests {
             cubara_render::headless::skip_or_require_gpu("a_patchs_trees_come_and_go_with_it");
             return;
         };
-        let world = cubara_world::World::new();
+        let world = crate::lands::the_games_world();
         let mut far = FarStreaming::new(
             world.worldgen(),
             FarQuality::Medium,

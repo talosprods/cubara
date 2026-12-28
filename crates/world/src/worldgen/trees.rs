@@ -26,8 +26,6 @@ pub struct Oak {
     /// One in `density` chunk columns carries a tree. An integer so the
     /// decision is bit-identical across platforms (§8.5).
     pub density: u32,
-    /// How many leaves from a trunk a leaf still holds (`SEASONS.md` §8.4).
-    pub leaf_reach: u32,
 }
 
 /// **The blocks a kind of tree grows on.** By value: an [`Oak`] goes into every job.
@@ -230,7 +228,6 @@ impl TerrainBlocks {
             height,
             canopy_radius,
             density: def.density,
-            leaf_reach: def.leaf_reach,
         });
         self
     }

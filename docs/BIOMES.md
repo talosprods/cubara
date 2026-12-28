@@ -449,7 +449,7 @@ the sticks and the wooden pick need no recipe of their own for each tree.
 over, was green drums on posts. So the oak of a wood is **seven forms of crown, each written down as a few balls of leaves**: small ones on trunks of 6 or 7,
 larger ones on 8 to 12, and a giant on 15 to 17, three trees in a hundred and only in the heart of a wood. A trunk is as tall as its crown says. A form
 stands there in **three outlines**, a block more or less here and there and never more than one; a tree is turned by quarters and has one of four greens. The
-blocks and the models are grown from the same data, so another crown is another line in the file. Until step 8 only `--biomes wood` grows it.
+blocks and the models are grown from the same data, so another crown is another line in the file.
 
 ### 7.6 What grows on the ground
 
@@ -775,7 +775,7 @@ fastest of three, two patches a place (the last three: dry land full of rivers, 
 The two large ones are the ground, not the trees: without its trees the same patch goes from 75 to 322 ms in the taiga and from 75 to 275 ms in the swamp. There the
 air is wet enough that a patch of quads of 64 asks for the brooks a swamp is made of. What a far patch's trees cost over its bare ground stayed within 14 ms.
 
-**A frame** in a wood is measured with `--bench wood --biomes on` (at the place of `wood_eye`, in the lands' own wood). Pending (lead).
+**A frame** in a wood is measured with `--bench wood` (at the place of `wood_eye`, in the lands' own wood). Pending (lead).
 
 **The gate's frame, as counted** (#365: `frame_census`, at Low, 1920 x 1080, the mean along the bench's own camera path; its sums are the M3's lines to within
 0.2%). Triangles a frame hands the GPU, lands off / on:
@@ -836,17 +836,41 @@ half, the levers of §8.3 go in, in their order. If all three are used up, the r
 | Caves (`CAVES.md`) | Under the ground nothing asks a biome. Ground is at most 6 blocks thick, a cave's roof is 8 |
 | Volcanoes (`VOLCANOES.md`) | Rule 4 of §7.2 reads `Cover::Bare` from the column record: the cone says where it is bare. Basalt, ash and their colours are that design's |
 | Flowing water (#345) | Changes no ground. A field a player waters stays what it was |
-| Where a world starts (§12.16, item 7) | 8 to 20 °C at its own height and humidity from 350, as now, with one bound more: at midwinter 1 °C or colder (`SEASONS.md` §11.1), so that every start has a winter. It goes in with step 2, which moves every start already. The same search refuses a column within 1.3 R of a volcano's middle, from the day the volcanoes are in the game. The distances of §4.1 were worked out without that bound; step 2 measures them again |
+| Where a world starts (§12.16, item 7) | A world with lands starts at a place that is beautiful at first sight, and the new player looks that way (below, "Where a new player begins"). A world without lands keeps the rule as built. The same search will refuse a column within 1.3 R of a volcano's middle, from the day the volcanoes are in the game |
+
+### Where a new player begins
+
+`worldgen/start.rs`. The rings of places round the origin, 256 apart, as before. Every number is PROVISIONAL.
+
+**Hard, without a block:** temperate (8 to 20 °C, humidity from 350), at midwinter 1 °C or colder, at midsummer 14 to 26 °C; the ground within
+128 blocks rises and falls at most 90; not in the desert or the swamp.
+
+**Each world wants a kind of start**, drawn from its seed, so that worlds do not all open on one land: open grassland (4 of 10), the edge
+of grassland and forest (3), a clearing in the forest (3). Under the climate of a start no other land holds more than a rim of it.
+
+**Scored by the view, off the nodes of the map:** the highest level ground within 128 blocks is where one would stand. From there sixteen ways
+are read to 1,536 blocks (past 512 off the coarser map), only what is not hidden behind nearer ground: how far one sees, water 80 blocks off or more, ground 60 blocks
+higher far off, another land, ground falling away at one's feet; a slope in the face and a horizon that leaves no sky count against.
+
+**Hard, with the blocks, asked of the best of 48 places only:** on grass, dry, open sky, no trunk within 6 blocks, level in eight directions
+(2 at 4 blocks, 4 at 8, 10 at 24), a tree within 240 blocks and water within 260. Of the first four that hold, the best.
+
+A new player looks the best of the sixteen ways whose ground lies no higher than their feet for 20 blocks, with no trunk in the line; water
+looked out over, read off the columns, counts for it. The look is level (3° down, 7° where the ground falls away). Three batches are searched
+for the world's kind before the best of another kind is taken. The search has a budget, counted and never timed: after 40 regions of the fine map or 32 places asked for their blocks it takes the best it
+has (twice that while nothing has water within 260 blocks, when water within 520 will do). Where nothing has water within 520 blocks by then it
+walks on: of seeds 0 to 199 the worst asks 256 regions. One who returns keeps their own look. The search
+reads the world as generated, so what has been built does not move the start; where something now stands on the column, the open one beside it.
+
 
 ## 13. What moves
 
 - **Worlds that exist.** `WORLDGEN_VERSION` goes up twice: with the climate (step 2, because the rivers read it; in one go with #569 if that is still open) and when the
   biomes go on (step 8). The lead gives the numbers. A world of an older version is set aside untouched and a new one starts, as at every change of the land.
   Blocks are saved by name, so the new ones move nothing.
-- **Until step 8 a switch**, off in the game: `--biomes off|wood|on`, for `--screenshot` and `--world <test dir>`. `on` is `WorldGen::with_biomes`, `wood` step 1's
-  forest over the game's own land (`WorldGen::with_wood`), which the benches take too. Off, no pin moves.
-  **Step 2 put the climate's own numbers behind the switch too** (the halved scale, `LAPSE` 150, the one swing, and the lapse the water's evaporation reads), so
-  nothing of it shows in the game and no pin or version moved with it. Where this section and §15 say that step 2 moves the climate, the rivers or the world's version, that happens at step 8.
+- **The ten lands are the game's only land** since step 8 (`WORLDGEN_VERSION` 19); until then they hung on a switch, `--biomes`, and that is gone. The climate's own
+  numbers are in the maps of every world (`LandRules::DECIDED`); its grounds and its trees come from the asset files. `cubara_server::assets::world` puts them
+  together, for the server that starts a world and for a client that joins one. `--bench wood` compares with the same land without its woods.
 - **Golden pictures.** Those on the game's own land change: `maps_coast`, `maps_horizon`, `maps_mountains` in the renderer, `fresh_world_before_the_far_terrain` and
   `fresh_world_with_the_far_terrain` in the app. Each is in the PR with both pictures and the reason. All others stand on the test land, which keeps one ground
   and a frozen copy of today's small oak: the forest pictures read `oak.ron` now, and without that copy they would move for no reason.
@@ -884,7 +908,7 @@ is built. 1 and 8 come from the map tool, the others from a scene made for the q
                                                                          '--> 7 the dark volcano (after #351)
 ```
 
-Step 2 as built moves nothing in the game: its numbers hang on `WorldGen::with_biomes`, off until step 8 (§13). The rivers, the pins and the version move there,
+Step 2 as built moved nothing in the game: the rivers, the pins and the version moved at step 8 (§13),
 and so does the winter bound on a world's start (§12).
 
 **The cost of step 3's grounds** (`examples/climate_map.rs -- cost 7`, one run in release on GitHub's Linux, not a laptop's speed; the grounds' own, with
@@ -978,6 +1002,9 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 6 | `where_water_makes_no_other_land_the_trees_are_those_of_the_air` | the bare land beside a strip asks the water for its trees |
 | 6 | `a_delta_is_open_land` (a fifth of the trees beside it, at most) | `delta_at` is not read |
 | 7 | `a_volcano_is_dark_from_afar` (near and far the same share of basalt, on a cone in a jungle and on one in the cold) | the far cone is grey or green; the tree line decides where a cone is bare |
+| 8 | `a_joined_client_has_the_servers_land`, `a_world_without_its_lands_is_another` | who joins makes the land of the seed alone: grass under them where the others see sand, and no trees |
+| 8 | `a_save_of_an_older_worldgen_version_is_set_aside_untouched` | a world of before the ten lands is opened on them, or changed |
+| 8 | `every_kind_of_tree_holds_its_own_crown`, `a_felled_tree_takes_nothing_from_the_wood_round_it`, `a_row_of_crowns_loses_only_what_hung_by_the_log` (`SEASONS.md` §8.4) | every kind's leaves hang by the oak's reach, and a wood sheds round a tree that is felled |
 
 New golden pictures: `wood_from_inside` and `wood_from_a_hill` (1), `beach` and `two_biomes_reach_the_horizon` (3), `ten_grounds` (4), `six_trees` (5), `desert_river` and `oasis` (6).
 

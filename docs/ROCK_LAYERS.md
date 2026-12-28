@@ -323,7 +323,7 @@ what it was at 5 of 8 everywhere. A candidate under 160 is always kept, so the o
 | Ore in its own rock [M] | 0.11% | 0.24% | 0.35% | 0.71% | 1.25% | 2.22% | 2.15% |
 | Any ore in all rock [M], with the three sizes | 0.06% | 0.12% | 0.19% | 0.37% | 0.67% | 1.20% | 1.13% |
 
-Today's iron is about 1% of all stone below y 40 [R].
+Today's iron is about 1% of all stone [R], at every height (below y 40 until 2026-12-27).
 
 **What a player finds a minute**, with a stone pick (34 ticks a block): a tunnel of 1 x 2 goes 53 blocks a minute, a shaft of 1 x 1 goes 106 and shows about 5 blocks a block. Walking is not counted.
 Following is measured: 418 beds with ore, walked from the surface, always down along the bed, counting only ore of that bed that is seen. The shaft's columns are the shares above, averaged over the stretch.
