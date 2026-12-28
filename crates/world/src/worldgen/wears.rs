@@ -138,12 +138,14 @@ impl QuadSky<'_> {
     }
 }
 
-/// **Over which falls a wide quad's faces turn to rock**: from the first fall, in
+/// **Over which falls a wide quad's top turns to rock**: from the first fall, in
 /// blocks a block, its share of rock grows evenly to the third number, reached at the
 /// second. Drawn through what level 0 bares over the dry steep quads of three worlds
-/// (`what_a_slope_bares`): a top keeps most of its ground, a wall turns to stone.
+/// (`what_a_slope_bares`): a top keeps most of its ground. There is no such line for
+/// the walls: they show the risers of the columns sampled in the quads on both sides
+/// (`far::stand_walls`), cliffs and all. A line for them drew smooth mountains, which
+/// have no rock close by, up to a sixth stone from afar.
 const BARE_TOPS: [f32; 3] = [0.65, 1.65, 0.1];
-const BARE_WALLS: [f32; 3] = [0.45, 1.75, 0.9];
 
 impl From<&Ground> for Place {
     fn from(own: &Ground) -> Self {
@@ -617,19 +619,18 @@ impl WorldGen {
         })
     }
 
-    /// **How much of a wide quad's top and of its walls is bare rock** for its slope, 0
+    /// **How much of a wide quad's top is bare rock** for its slope, 0
     /// to 1: by its fall, half that between the tops of the quads on both sides of it
     /// (`beside`, in the order of [`GROUND_DIRECTIONS`]), the steeper of the two ways. No
     /// column of a quad `q` wide is asked for its neighbours. Nothing in a world without
     /// biomes, and nothing for a quad of up to [`PICKED_GROUND`] blocks.
-    pub fn bare_rock(&self, q: i32, [east, west, south, north]: [i32; 4]) -> [f32; 2] {
+    pub fn bare_rock(&self, q: i32, [east, west, south, north]: [i32; 4]) -> f32 {
         if self.surfaces.is_none() || q <= PICKED_GROUND {
-            return [0.0; 2];
+            return 0.0;
         }
         let fall = (east - west).abs().max((south - north).abs()) as f32 / (2 * q) as f32;
-        let share =
-            |[from, to, most]: [f32; 3]| most * ((fall - from) / (to - from)).clamp(0.0, 1.0);
-        [share(BARE_TOPS), share(BARE_WALLS)]
+        let [from, to, most] = BARE_TOPS;
+        most * ((fall - from) / (to - from)).clamp(0.0, 1.0)
     }
 
     /// **A chunk asks once** (§6.3): the one biome of every column of the square of

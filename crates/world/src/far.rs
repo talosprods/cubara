@@ -33,7 +33,7 @@ use crate::far_wood::Wooded;
 use crate::worldgen::biome::SurfaceId;
 use crate::worldgen::map::maps::lod_level;
 use crate::worldgen::wood::{Stand, SQUARE};
-use crate::worldgen::{GROUND_DIRECTIONS, PICKED_GROUND};
+use crate::worldgen::GROUND_DIRECTIONS;
 use crate::{TerrainBlocks, WorldGen};
 
 /// Quads along one side of a patch.
@@ -772,7 +772,7 @@ impl QuadGround {
     /// same columns, in the same pass ([`WorldGen::top_cover`]), for a
     /// world with trees (`blocks`).
     ///
-    /// **How much of a wide quad is bare rock** its own fall says, to the tops of
+    /// **How much of a wide quad's top is bare rock** its own fall says, to the tops of
     /// the four quads `beside` it ([`WorldGen::bare_rock`], `docs/BIOMES.md` §10).
     pub fn of(
         gen: &WorldGen,
@@ -808,11 +808,9 @@ impl QuadGround {
             blocks,
         );
         let unit = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        // A wide quad's bare rock is a share of its faces: what a canyon bares, and
+        // A wide quad's bare rock is a share of its top: what a canyon bares, and
         // what the quad's fall does of the land's own.
-        let [bare_top, bare_wall] = gen
-            .bare_rock(q as i32, beside)
-            .map(|bare| bare * cover.sloping);
+        let bare_top = gen.bare_rock(q as i32, beside) * cover.sloping;
         let loose = unit(1.0 - cover.bare - bare_top);
         let wears = match cover.layer {
             GroundLayer::Surface => [loose, 0],
@@ -822,8 +820,7 @@ impl QuadGround {
         let faces = gen.ground_faces(x0 as i32, z0 as i32, q as i32, face_samples(key));
         let all: [f32; 3] = [0, 1, 2].map(|l| faces.sides.iter().map(|s| s[l]).sum());
         let total: f32 = all.iter().sum();
-        let not_bare = 1.0 - bare_wall;
-        let mix = |surface: f32, soil: f32| [unit(surface * not_bare), unit(soil * not_bare)];
+        let mix = |surface: f32, soil: f32| [unit(surface), unit(soil)];
         let fallback = if total > 0.0 {
             mix(all[0] / total, all[1] / total)
         } else {
@@ -846,60 +843,34 @@ impl QuadGround {
             trees: unit(cover.trees * (1.0 - bare_top)),
             surface: cover.surface.0,
         };
-        (ground, Risers::new(&faces, bare_wall))
+        (ground, Risers::new(&faces))
     }
 }
 
 /// Level 0's risers over one quad's columns, per direction: how much of them
 /// is the surface block's side, how much is soil, how much there is of them
-/// (in block faces, as sampled), and their openness summed over that. What a
-/// wide quad's fall bares ([`WorldGen::bare_rock`]) is taken out of the
-/// first two, so that the rest of the area is stone.
+/// (in block faces, as sampled), and their openness summed over that. The
+/// rest of the area is stone.
 #[derive(Clone, Copy, Debug)]
 struct Risers([[f32; 4]; 4]);
 
 impl Risers {
-    fn new(faces: &crate::worldgen::GroundFaces, bare_wall: f32) -> Self {
-        let not_bare = 1.0 - bare_wall;
+    fn new(faces: &crate::worldgen::GroundFaces) -> Self {
         Self([0, 1, 2, 3].map(|d| {
             let [surface, soil, stone] = faces.sides[d];
             let all = surface + soil + stone;
-            [
-                surface * not_bare,
-                soil * not_bare,
-                all,
-                faces.side_open[d] * all,
-            ]
+            [surface, soil, all, faces.side_open[d] * all]
         }))
     }
 
     /// Those of the quad `(i, j)` in the ring round the patch `key`, whose
-    /// ground is another patch's: worked out as that patch works them out, so
-    /// that the two agree on the wall between them. `top` is a quad's top
-    /// face, for any quad this one's fall is judged on.
-    fn beyond(
-        gen: &WorldGen,
-        key: PatchKey,
-        [i, j]: [i32; 2],
-        top: impl Fn(i32, i32) -> i32,
-    ) -> Self {
+    /// ground is another patch's: sampled as that patch samples them, so
+    /// that the two agree on the wall between them.
+    fn beyond(gen: &WorldGen, key: PatchKey, [i, j]: [i32; 2]) -> Self {
         let q = key.quad();
         let [ox, oz] = key.origin();
         let (x0, z0) = ((ox + i as i64 * q) as i32, (oz + j as i64 * q) as i32);
-        let faces = gen.ground_faces(x0, z0, q as i32, face_samples(key));
-        // (Only a wide quad's fall bares anything: its neighbours' tops and
-        // its own columns are asked for no narrower one.)
-        let mut bare_wall = 0.0;
-        if q > i64::from(PICKED_GROUND) {
-            let beside = GROUND_DIRECTIONS.map(|[dx, dz]| top(i + dx, j + dz));
-            let [_, wall] = gen.bare_rock(q as i32, beside);
-            if wall > 0.0 {
-                let n = top_samples(key);
-                let cover = gen.top_wears(x0, z0, q as i32, n, top(i, j) - 1, None);
-                bare_wall = wall * cover.sloping;
-            }
-        }
-        Self::new(&faces, bare_wall)
+        Self::new(&gen.ground_faces(x0, z0, q as i32, face_samples(key)))
     }
 
     /// **The one place a wall between two quads is decided**: on its side
@@ -981,10 +952,7 @@ fn patch_area(key: PatchKey) -> ([i32; 2], [i32; 2]) {
     // The top of a quad of the ring reads the ring round *it* (a cell's top
     // asks whether the cells beside it hold a higher column): two quads out.
     let m = (q / 2 + PATCH_READ_MARGIN).max(q);
-    // A wide quad of the ring has its fall judged on the quads beside it, one
-    // further out ([`Risers::beyond`]).
-    let out = if q > i64::from(PICKED_GROUND) { q } else { 0 };
-    let (lo, hi) = (-q - m - out, (PATCH_QUADS as i64 + 2) * q + m + out);
+    let (lo, hi) = (-q - m, (PATCH_QUADS as i64 + 2) * q + m);
     (
         [(ox + lo) as i32, (oz + lo) as i32],
         [(ox + hi) as i32, (oz + hi) as i32],
@@ -1151,11 +1119,6 @@ fn stand_walls(
         let top = wooded.map_or(tops[at(i, j)], |w| w.stand.top + 1);
         standing(top, water[at(i, j)]).0
     };
-    // A quad's top, also two quads out, where `tops` holds none.
-    let top = |i: i32, j: i32| match (-1..=N).contains(&i) && (-1..=N).contains(&j) {
-        true => tops[at(i, j)],
-        false => quad_drawn(gen, key, i, j).0,
-    };
     for j in 0..N {
         for i in 0..N {
             let k = (j * N + i) as usize;
@@ -1167,7 +1130,7 @@ fn stand_walls(
                 let beyond = if inside(a, b) {
                     risers[(b * N + a) as usize]
                 } else if !wet(i, j) && height(i, j) > height(a, b) {
-                    Risers::beyond(gen, key, [a, b], top)
+                    Risers::beyond(gen, key, [a, b])
                 } else {
                     continue;
                 };

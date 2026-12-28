@@ -868,30 +868,26 @@ fn every_ground_has_a_number_under_32() {
     }
 }
 
-/// **A wide quad turns to rock with its fall** (§10), by the steeper of its two ways,
-/// its walls far more than its top, and a quad whose columns are asked one by one
-/// not at all.
+/// **A wide quad's top turns to rock with its fall** (§10), by the steeper of its two
+/// ways, and a quad whose columns are asked one by one not at all.
 #[test]
 fn a_wide_quad_turns_to_rock_with_its_fall() {
     let gen = WorldGen::new(7).with_biomes(Arc::new(surfaces()));
     // Tops to the east, west, south and north of a quad of 64: a fall of `f` blocks a
     // block stands `128 f` between two of them.
     let of = |drop: i32| gen.bare_rock(64, [drop, 0, 7, 7]);
-    let near = |drop: i32, [top, wall]: [f32; 2]| {
-        let [t, w] = of(drop);
-        assert!(
-            (t - top).abs() < 1e-3 && (w - wall).abs() < 1e-3,
-            "{drop}: {t} {w}"
-        );
+    let near = |drop: i32, top: f32| {
+        let t = of(drop);
+        assert!((t - top).abs() < 1e-3, "{drop}: {t}");
     };
-    near(0, [0.0, 0.0]);
-    near(32, [0.0, 0.0]);
-    near(128, [0.035, 0.3808]);
-    near(256, [0.1, 0.9]);
-    near(999, [0.1, 0.9]);
+    near(0, 0.0);
+    near(32, 0.0);
+    near(128, 0.035);
+    near(256, 0.1);
+    near(999, 0.1);
     assert_eq!(gen.bare_rock(64, [7, 7, 0, 128]), of(128));
-    assert_eq!(gen.bare_rock(PICKED_GROUND, [999, 0, 0, 0]), [0.0, 0.0]);
-    assert_eq!(WorldGen::new(7).bare_rock(64, [999, 0, 0, 0]), [0.0, 0.0]);
+    assert_eq!(gen.bare_rock(PICKED_GROUND, [999, 0, 0, 0]), 0.0);
+    assert_eq!(WorldGen::new(7).bare_rock(64, [999, 0, 0, 0]), 0.0);
 }
 
 /// Where the steepest dry wide quads of three worlds lie, by seed, as a search through
@@ -990,8 +986,8 @@ fn steep_quads(
 }
 
 /// **A steep wide quad bares what the land under it does** (§10): it asks no column
-/// for its neighbours, so its rock comes from its fall, and is held against what the
-/// voxels bare under the same ground: the tops under the same quads and, far more,
+/// for its neighbours, so its top's rock comes from its fall, its walls' from the columns
+/// sampled on both sides, and both are held against what the voxels bare under the same ground: the tops under the same quads and, far more,
 /// the walls between the middles of the quads each stands between.
 /// (Measured on these quads' walls when the far walls came to show both quads'
 /// risers: 0.899 drawn, 0.798 in level 0 between the middles; 0.406 by the
@@ -1017,7 +1013,7 @@ fn a_steep_quad_bares_what_the_land_under_it_does() {
 }
 
 /// **How much bare rock a steep slope of level 0 shows, by the fall of the wide quad
-/// over it**: what the far quads' line is drawn through ([`WorldGen::bare_rock`]),
+/// over it**: what the far tops' line is drawn through ([`WorldGen::bare_rock`]),
 /// at the places of [`STEEPEST`].
 #[test]
 #[ignore = "a measurement; prints its table"]
