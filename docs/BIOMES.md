@@ -700,9 +700,9 @@ for #569's plain.
   share (`Surface::mixed`): the tundra goes over into its own far colour, and no quad flickers between grass and gravel.
 - **A quad wider than 16 asks once.** Its climate and its biome are those of its middle; no border is narrower than such a quad. Its columns are asked only
   what they are, not what lies beside them: how much of the quad is bare rock its own fall says, the difference between the tops of the quads on both sides
-  of it (`WorldGen::bare_rock`). Two lines, drawn through what the voxels bare under the steepest dry quads of three worlds (`what_a_slope_bares` prints
-  it): a wall turns to stone from a fall of 0.45 blocks a block to nine tenths at 1.75, a top from 0.65 to one tenth at 1.65. PROVISIONAL: such falls are
-  rare in today's land, and new land draws the lines again.
+  of it (`WorldGen::bare_rock`). That is for its top: a line drawn through what the voxels bare under the steepest dry quads of three worlds (`what_a_slope_bares` prints
+  it), from a fall of 0.65 blocks a block to one tenth at 1.65. PROVISIONAL: such falls are rare in today's land, and new land draws the line again. Its walls get
+  no share for the fall: they show the risers of the columns sampled in the quads on both sides of the wall, cliffs and all (`PHASE3_ARCHITECTURE.md` §9).
 - **Room for the id.** A face stays three words. In the second word `top` goes from 18 to 14 bits (-8,192 to 8,191; the world spans -6,500 to
   4,096) and `rise` from 14 to 13 (8,191; a taller wall is two faces). That frees **5 bits: 32 surfaces**. Spoken for: 25, namely the seven every world has (§7.3; sand and gravel for beds
   and beaches are among them), ten biomes, mud, the heath and the flowers, four lands with their patches mixed in, and bare rock. Of the seven that

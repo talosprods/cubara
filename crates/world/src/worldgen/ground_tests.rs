@@ -868,30 +868,26 @@ fn every_ground_has_a_number_under_32() {
     }
 }
 
-/// **A wide quad turns to rock with its fall** (§10), by the steeper of its two ways,
-/// its walls far more than its top, and a quad whose columns are asked one by one
-/// not at all.
+/// **A wide quad's top turns to rock with its fall** (§10), by the steeper of its two
+/// ways, and a quad whose columns are asked one by one not at all.
 #[test]
 fn a_wide_quad_turns_to_rock_with_its_fall() {
     let gen = WorldGen::new(7).with_biomes(Arc::new(surfaces()));
     // Tops to the east, west, south and north of a quad of 64: a fall of `f` blocks a
     // block stands `128 f` between two of them.
     let of = |drop: i32| gen.bare_rock(64, [drop, 0, 7, 7]);
-    let near = |drop: i32, [top, wall]: [f32; 2]| {
-        let [t, w] = of(drop);
-        assert!(
-            (t - top).abs() < 1e-3 && (w - wall).abs() < 1e-3,
-            "{drop}: {t} {w}"
-        );
+    let near = |drop: i32, top: f32| {
+        let t = of(drop);
+        assert!((t - top).abs() < 1e-3, "{drop}: {t}");
     };
-    near(0, [0.0, 0.0]);
-    near(32, [0.0, 0.0]);
-    near(128, [0.035, 0.3808]);
-    near(256, [0.1, 0.9]);
-    near(999, [0.1, 0.9]);
+    near(0, 0.0);
+    near(32, 0.0);
+    near(128, 0.035);
+    near(256, 0.1);
+    near(999, 0.1);
     assert_eq!(gen.bare_rock(64, [7, 7, 0, 128]), of(128));
-    assert_eq!(gen.bare_rock(PICKED_GROUND, [999, 0, 0, 0]), [0.0, 0.0]);
-    assert_eq!(WorldGen::new(7).bare_rock(64, [999, 0, 0, 0]), [0.0, 0.0]);
+    assert_eq!(gen.bare_rock(PICKED_GROUND, [999, 0, 0, 0]), 0.0);
+    assert_eq!(WorldGen::new(7).bare_rock(64, [999, 0, 0, 0]), 0.0);
 }
 
 /// Where the steepest dry wide quads of three worlds lie, by seed, as a search through
@@ -925,15 +921,18 @@ fn as_the_voxels_bare(gen: &WorldGen, [x0, z0]: [i32; 2], q: i32) -> (f64, f64) 
 }
 
 /// The dry steep quads of the patches of `level` round a place, the land's own: of each
-/// its fall by the far tops, its lowest column, and what the far quad says is stone of
-/// its top and of its walls.
+/// its fall by the far tops, its lowest column, what the far quad says is stone of
+/// its top and of its walls, and what the voxels have under those walls: a wall
+/// stands for the ground from the middle of its quad to the middle of the one below,
+/// so the share of stone in level 0's risers facing its way there, each wall by
+/// its height as in the far quad's.
 fn steep_quads(
     gen: &WorldGen,
     level: u32,
     [x, z]: [i32; 2],
     ring: i32,
     from: f64,
-) -> Vec<(f64, [i32; 2], f64, f64)> {
+) -> Vec<(f64, [i32; 2], f64, f64, f64)> {
     let q = 1i32 << level;
     let mut out = Vec::new();
     let side = 2 * ring + 1;
@@ -968,23 +967,39 @@ fn steep_quads(
             let shown: f64 = down.iter().sum();
             let walls = down.iter().zip(own.sides);
             let wall: f64 = walls.map(|(d, side)| d * stone_of(side)).sum();
-            out.push((fall, [x0, z0], stone_of(own.top), wall / shown.max(1.0)));
+            let between: f64 = (0..4)
+                .filter(|&d| down[d] > 0.0)
+                .map(|d| {
+                    let [dx, dz] = crate::worldgen::GROUND_DIRECTIONS[d];
+                    let [x, z] = [x0 + dx * q / 2, z0 + dz * q / 2];
+                    let tile = gen.tiled([x - 2, z - 2], [x + q + 1, z + q + 1]);
+                    let [surface, soil, stone] =
+                        tile.remembering().ground_faces(x, z, q, q).sides[d];
+                    down[d] * f64::from(stone / (surface + soil + stone).max(1.0))
+                })
+                .sum();
+            let [wall, between] = [wall, between].map(|v| v / shown.max(1.0));
+            out.push((fall, [x0, z0], stone_of(own.top), wall, between));
         }
     }
     out
 }
 
 /// **A steep wide quad bares what the land under it does** (§10): it asks no column
-/// for its neighbours, so its rock comes from its fall, and is held against what the
-/// voxels bare under the same quads: the tops and, far more, the walls.
+/// for its neighbours, so its top's rock comes from its fall, its walls' from the columns
+/// sampled on both sides, and both are held against what the voxels bare under the same ground: the tops under the same quads and, far more,
+/// the walls between the middles of the quads each stands between.
+/// (Measured on these quads' walls when the far walls came to show both quads'
+/// risers: 0.899 drawn, 0.798 in level 0 between the middles; 0.406 by the
+/// quad's own risers alone, 0.505 in level 0 in the quad's own square.)
 #[test]
 fn a_steep_quad_bares_what_the_land_under_it_does() {
     let grounds = Arc::new(surfaces());
     let mut sum = [0.0f64; 5];
     for (seed, at) in STEEPEST {
         let gen = WorldGen::new(seed).with_biomes(Arc::clone(&grounds));
-        for (_, from, top, wall) in steep_quads(&gen, 5, at, 0, 0.75).into_iter().take(8) {
-            let (bare, stone) = as_the_voxels_bare(&gen, from, 32);
+        for (_, from, top, wall, stone) in steep_quads(&gen, 5, at, 0, 0.75).into_iter().take(8) {
+            let (bare, _) = as_the_voxels_bare(&gen, from, 32);
             let add = [1.0, bare, stone, top, wall];
             sum.iter_mut().zip(add).for_each(|(sum, v)| *sum += v);
         }
@@ -998,7 +1013,7 @@ fn a_steep_quad_bares_what_the_land_under_it_does() {
 }
 
 /// **How much bare rock a steep slope of level 0 shows, by the fall of the wide quad
-/// over it**: what the far quads' line is drawn through ([`WorldGen::bare_rock`]),
+/// over it**: what the far tops' line is drawn through ([`WorldGen::bare_rock`]),
 /// at the places of [`STEEPEST`].
 #[test]
 #[ignore = "a measurement; prints its table"]
@@ -1010,7 +1025,7 @@ fn what_a_slope_bares() {
         let mut bins = std::collections::BTreeMap::<i32, [f64; 5]>::new();
         for (seed, at) in STEEPEST {
             let gen = WorldGen::new(seed).with_biomes(Arc::clone(&grounds));
-            for (fall, from, top, wall) in steep_quads(&gen, level, at, 1, 0.75) {
+            for (fall, from, top, wall, _) in steep_quads(&gen, level, at, 1, 0.75) {
                 let (bare, stone) = as_the_voxels_bare(&gen, from, q);
                 let bin = bins.entry((fall * 4.0).floor() as i32).or_default();
                 let add = [1.0, bare, stone, top, wall];

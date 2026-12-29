@@ -677,6 +677,15 @@ quad's height or a far face's colour):
 - wall colour facing direction `d` = the `Materials` mixed by
   `ground_faces(x0, z0, q, n).sides[d]`, times the openness. Not
   `riser_colour` of the wall's own height, which is divergence 2 again.
+  `d` is the way the wall faces, and the wall stands for the ground from the
+  middle of the higher quad to the middle of the lower: it shows level 0's
+  risers facing `d` of **both** quads' footprints, each by how much of them
+  there is (`Risers::stand_wall` in `far.rs`, the one place). By the higher
+  quad alone, the lip of a cliff, a meadow with steps of one block, dressed
+  the whole drop in turf. A wall gets no rock for its quad's fall besides:
+  the sampled risers hold the cliffs, and that line drew smooth mountains up to
+  a sixth stone from afar. A neighbour in water does not count. The quads in the ring round a patch are sampled as their own patch
+  samples them, and only where the wall beside them has a height.
 - top colour = what a voxel cell's top wears over the same columns
   (`top_layer(x0, z0, q, n, top)`, the far terrain's form of `top_block`;
   §9.6, §9.8): `Materials.top`, or the soil or stone of a pit's floor,
