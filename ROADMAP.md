@@ -477,7 +477,7 @@ the same day:
 
 | # | Block | Why here |
 |---|---|---|
-| **3.0** | **The engine first** (the owner: *"we zijn toch nog bezig met de engine … de bergdetails en lagen die renderen … en de random stotteringen … er moet nog wat engine werk en getest gedaan worden"*). (a) **Detail swaps while flying, the worst of it** (the owner: *"het wisselen van detailniveaus terwijl je vliegt … het is een laag detail niveau, dan is het weg en heel kort daarna laadt het in op een hoger niveau"*). Three goals: **never a hole**, meaning a coarse node leaves only when *all* of its replacements are resident (an atomic swap per group), pinned by zero sky-where-terrain-belongs frames in `--bench flight`; **mesh ahead along the flight direction**, so the finer level is ready before the ring edge reaches you; and the frame-time tail measured (p99.9, max, frames over the refresh budget), with whatever it names fixed. (b) **Detail layers:** the LOD transitions (`docs/PROPOSAL_LOD_TRANSITIONS.md`): the harness, R1 block-height coarse cells with the ring-3 decision and R3a, R2 trees beyond 160 m, then the swap cross-fade. (c) **Carry-over:** F5 haze (#299/#306), the play modes (#305), tests that can fail, and camera-relative rendering. | Nothing in the world blocks is worth building on visible rings and hitches. 3.1 starts when 3.0's criterion in the exit gate is green. |
+| **3.0** | **The engine first** (the owner: *"we zijn toch nog bezig met de engine … de bergdetails en lagen die renderen … en de random stotteringen … er moet nog wat engine werk en getest gedaan worden"*). (a) **Detail swaps while flying, the worst of it** (the owner: *"het wisselen van detailniveaus terwijl je vliegt … het is een laag detail niveau, dan is het weg en heel kort daarna laadt het in op een hoger niveau"*). Three goals: **never a hole**, meaning a coarse node leaves only when *all* of its replacements are resident (an atomic swap per group), pinned by zero sky-where-terrain-belongs frames in `--bench flight`; **mesh ahead along the flight direction**, so the finer level is ready before the ring edge reaches you; and the frame-time tail measured (p99.9, max, frames over the refresh budget), with whatever it names fixed. (b) **Detail layers:** the LOD transitions (`docs/PROPOSAL_LOD_TRANSITIONS.md`): the harness, R1 block-height coarse cells with the ring-3 decision and R3a, R2 trees beyond 160 m, then the swap cross-fade. (c) **Carry-over:** F5 haze (#299/#306), the play modes (#305), tests that can fail, and camera-relative rendering. (d) to (g) **The round after the review of 2026-12-29, one rule per problem:** the tools tell the truth, delete, the LOD engine, the world generator's doubles (`docs/PHASE3_ARCHITECTURE.md` §13; recorded below, 2026-12-30). | Nothing in the world blocks is worth building on visible rings and hitches. 3.1 starts when 3.0's criterion in the exit gate is green. |
 | **3.1** | **Water I:** water blocks (non-solid, transparent pass); sea level; the far terrain draws water surfaces | Everything else rests on it. |
 | **3.2** | **Water II:** flowing water, classic voxel-game style (sources and flow levels), deterministic, tick-driven and bounded; settles, so dormancy catch-up is bounded | The owner's answer: water flows. |
 | **3.3** | **Continents and seas:** continentalness, coasts, islands, ranges, plateaus, volcanoes *(2026-12-16: the height follows from the rivers, `PHASE3` §12; with the rock, #519.)* | The large-scale shape. Seas are a journey. |
@@ -804,6 +804,42 @@ gebruiken om dat lekker door te werken."*
 | Structures and villages | Designed only. When they are built, and what they contain, is his | a document of its own |
 
 The exit gate does not change.
+
+### Recorded, 2026-12-30 — the review, and block 3.0 reopened: one rule per problem
+
+On 2026-12-29 the owner asked for a critical look at the code and the goal behind it, the engine
+first. The review (`docs/PHASE3_ARCHITECTURE.md` §13.1) found good foundations and a code base that
+grows only by addition: about 150,000 lines of Rust on 2026-12-15, 300,907 on 2026-12-29. The
+owner, 2026-12-30: *"ik had al het vermoeden dat de code base alleen aan het groeien was. zeker het
+lod engine verhaal is vgm echt omslachtig geworden en kan denk logischer en makkelijker"*. He asked
+for a plan and agreed to it: *"ja zet het in het ontwerp zodat volgende sessies en agents er
+automatisch mee aan de slag kunnen"*.
+
+**What that changes.** Block 3.0, closed out on 2026-12-15 with its imperfection accepted, gets
+four more parts. Their issues carry the block number in the title, so `./scripts/next-block.sh`
+offers them before every open world block and a session told to go ahead starts here; the owner's
+word changes that order as it changes any other. The design is `docs/PHASE3_ARCHITECTURE.md` §13,
+and §13.2 lists the rules every block of the round holds.
+
+| Part | What | Blocks |
+|---|---|---|
+| **3.0d** | The tools tell the truth: the defects the review found, one frame function for the game, the benches and the golden images, measuring that measures, and the size of each crate recorded | 3.0d1 #646, 3.0d2 #647, 3.0d3 #648, 3.0d4 #649 |
+| **3.0e** | Delete, with no change in behaviour: what nothing calls, what exists only to measure, studies, old worlds and the second region builder, comments that describe what is gone | 3.0e1 #650, 3.0e2 #651, 3.0e3 #652, 3.0e4 #653, 3.0e5 #654 |
+| **3.0f** | The LOD engine, one rule per problem: one transition, one node table a side with one swap rule, one hand-over between voxels and far terrain, one rule for seams, one reading of the world for every level | 3.0f0 #655, 3.0f1 #656, 3.0f2 #657, 3.0f3 #658, 3.0f4 #659, 3.0f5 #660, 3.0f6 #661, 3.0f7 #662, 3.0f8 #394 |
+| **3.0g** | The world generator's doubles: the halo on many seeds, one rule for the height of water, the canyon's river, `maps.rs` by job, a block query that works its column out once | 3.0g1 #663, 3.0g2 #664, 3.0g3 #665, 3.0g4 #666, 3.0g5 #572 |
+
+**The earlier issues are not dropped.** The open issues of 3.0a and 3.0b, and two without a
+block, are moved under the block that does them, as its acceptance test: #388 under 3.0d2; #380
+under 3.0f1; #318 under 3.0f3; #465 and #478 under 3.0f4; #423 and #632 under 3.0f6; #392 under
+3.0f7; #394 is 3.0f8 and #572 is 3.0g5. The two that are blocked stay as they are (#479, #386).
+PR #468 (for #394), last updated on 2026-12-16, conflicts with `main`; 3.0f8 redoes it on the
+simplified engine and closes it.
+
+**What is the owner's in it.** The cross-fade is the only transition: his yes to the plan that
+named it. A block that changes what he approved brings pictures first (3.0f5's cover pass, 3.0g2,
+3.0g3, and 3.0f1 if the morphs show under the cross-fade); while it waits for his word it is
+labelled `blocked`, so nothing stops for it. Rock layers (#570) are untouched. When the round is
+done is filled in by us in §13.8, and his word replaces it. The phase's exit gate does not move.
 
 ### Recorded, 2026-09-18 — the owner's starting shape for the pause menu
 
