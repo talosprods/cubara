@@ -351,6 +351,10 @@ cross-platform fixture hashes are unchanged.
 
 ## §9 Render consistency: one ground for every level (block 3.0b, [#423](../../issues/423))
 
+> **Since 2026-12-30:** §13 replaces parts of this section, block by block (3.0f1 and 3.0f3 to
+> 3.0f6). The PR of such a block marks here what it replaced; until then this section describes
+> the code.
+
 The owner's play-test of 2026-11-14: approaching a mountain, it changes --
 *"from afar it is mostly stone; right in front of it, much more grass"*, and
 *"the shape of the mountain is really different"*. Three renderers draw the
@@ -11266,3 +11270,736 @@ Three things more than one design touches, each with one owner.
   rock's out of them. Moving them in, and the rule, are a pull request of their own: it touches every stream of the land and nothing of the rock.
 - **`cubara:water_open`**, the hole a player hacks in the ice, is `SEASONS.md`'s block (its §7). What the flow rule makes of it is one line in `WATER_FLOW.md` §4.1: the code of
   the water it stands for. Nothing else knows the block by name: what asks "is this water" asks the block's class.
+
+## §13 One rule per problem: the round after the review of 2026-12-29 (blocks 3.0d to 3.0g)
+
+### 13.1 Where this comes from
+
+On 2026-12-29 the owner asked for a critical look at the code and the goal behind it, the
+engine first: what is good, what could be better, what is programmed in vague ways, and what
+could be much simpler. Twelve reviewers read `main` at `9014f731`, one area each, and the
+strongest findings were checked in the code. Nothing was compiled or run for it. Every defect
+named below is therefore read from the code, and the block that fixes it confirms it with a
+test seen to fail first. Line numbers are those of `9014f731`.
+
+**What is good.** The arena and its culling, the mesher's core, the fixed-point simulation and
+the seam between client and server, node selection, the visibility search, and the idea the
+land is grown from.
+
+**What is not.** The code grows by addition only: about 150,000 lines of Rust on 2026-12-15
+and 300,907 on 2026-12-29 (production code from about 43,000 to 82,395). Three patterns:
+
+- a repair on a repair where one rule should be;
+- the same thing written two or three times;
+- old things kept beside their successors.
+
+The owner, 2026-12-30: *"ik had al het vermoeden dat de code base alleen aan het groeien was.
+zeker het lod engine verhaal is vgm echt omslachtig geworden en kan denk logischer en
+makkelijker"*. And of the plan in this section: *"ja zet het in het ontwerp zodat volgende
+sessies en agents er automatisch mee aan de slag kunnen"*.
+
+This is `ROADMAP.md`'s admission rule, what does it replace or remove, turned on what is
+already there. Six of the issues still open from 3.0a and 3.0b (#465, #318, #478, #380, #423,
+#392) are about the LOD engine's stack of mechanisms, and so far a fix added one to it: the
+veil for #465, the cover pass for #423. Track 3.0f does them by replacing the stack. The other
+two (#388, #394) are done on what that leaves.
+
+Block 3.0 was closed out on 2026-12-15 with its imperfection accepted (the owner's decision of
+2026-12-14). This round reopens it.
+
+### 13.2 The rules every block of this round holds
+
+1. **It removes more production lines than it adds, or its PR says why not**, with the lines
+   per crate before and after.
+2. **Behaviour is pinned before it is rewritten** (Rule 6). From 3.0d2 on, a golden image and
+   a bench go through the game's own frame.
+3. **A benchmark row with the delta** (Rule 7). The phase's exit gate does not move.
+4. **A change a player sees comes with pictures from the ground and a second opinion**, and
+   with the owner's word where it changes something he approved.
+5. **This section holds over an earlier one from the block that implements it.** Where §13 and
+   §9, §10, `docs/PROPOSAL_LOD_TRANSITIONS.md` or the phase 1 document disagree, that block's
+   PR marks the replaced paragraphs there. Until then the earlier text describes the code.
+6. **No track starts before the one before it is done**, or waits on the owner (rule 9). A
+   change to the LOD path that is not a block of this round says in its PR which mechanism it
+   adds to, and why it cannot wait for 3.0f4.
+7. **A mechanism is removed by showing what goes red without it**, not by argument (3.0f0).
+8. **The review read; it did not run.** A block first confirms what it is about to fix. A
+   reading that turns out wrong is corrected in this section by that block's PR, and the block
+   shrinks to what is true.
+9. **Nobody waits on a block.** A block that waits for the owner's word on its pictures gets
+   the `blocked` label while it waits, so that `./scripts/next-block.sh` offers the next one.
+
+**How the blocks are numbered.** The number at the start of an issue's title is its place in
+the order. A block whose number ends in `.0` has issues beside it (`.1`, `.2`): earlier issues
+that it closes, kept as its acceptance tests.
+
+**What stays as it is.** Node selection (`crates/world/src/node.rs`), the cave-visibility
+search, the mesh pool, the arena and its culling, `FarPlan::step`, the far height field, and
+the tests in the two streaming files, which say what "no hole" means.
+
+### 13.3 Track 3.0d: the tools tell the truth
+
+Every later block leans on the benches, the golden images and the checks, so these come first:
+what is measured and what is tested must be what is played.
+
+#### 3.0d1: the defects the review found ([#646](../../issues/646))
+
+**Today.** Six defects, read from the code and not run:
+
+- **A move input too small to normalise.** `sanitized()` (`crates/sim/src/input.rs:96`) clamps
+  finite values to +-1, so `1e-30` passes. `wish.normalize()`
+  (`crates/sim/src/physics.rs:316`) of a vector whose squared length underflows is not finite,
+  and the cast to `i64` saturates. `move_axis` (`physics.rs:522`) then walks layer by layer
+  with no bound. One packet can stall the server or throw the sender away. By the review's
+  reading the spectator path (`crates/sim/src/player.rs:174`) has the same shape.
+- **Pause, then E, then Esc.** `toggle_inventory` (`crates/app/src/game.rs:1717`) opens over
+  the pause menu, `escape_action` (`crates/app/src/main.rs:346`) asks the pause menu first, and
+  `toggle_pause` (`game.rs:2073`) refuses while the inventory is open. Esc does nothing until E
+  is pressed again.
+- **An unknown or misspelled command-line flag is ignored.**
+- **`swap_lags` grows for the whole session** (`crates/app/src/streaming.rs:2682`, `3502`).
+- **A far patch over `PATCH_MAX_FACES` is meshed again without its rock**, and says nothing
+  (`crates/world/src/far.rs:1556`).
+- **`SelectSlot` and `ClickSlot` write the same wire tag** (`crates/server/src/wire.rs:652`,
+  `669`). Only tests build `SelectSlot`.
+
+**Decisions.**
+
+1. `normalize_or_zero()` and a bound on the sweep per tick. The hostile-input test gets values
+   too small to normalise. The world hash must not move for a legitimate input; if it does, the
+   PR says so.
+2. One `enum Screen` with one key router, so that one screen at a time holds by construction.
+3. An unknown flag is refused, with the list of flags. The argument table itself is not this
+   block.
+4. `swap_lags` is bounded here. It leaves the game's build in 3.0e2.
+5. The patch that lost its rock is counted and shown in the bench line. Its fix is 3.0f6's.
+6. `SelectSlot` goes.
+
+**Done when.** Each of the six has a test that was seen to fail, listed in the PR's table.
+
+#### 3.0d2.0: one frame function for the game, the benches and the golden images ([#647](../../issues/647))
+
+**Today.** A frame is put together in three places in the app (the window at
+`crates/app/src/main.rs:1194`, the flights at `crates/app/src/flight.rs:1834` and `2069`), and
+the pass is driven in three (`render.rs` for the window, `headless.rs` for golden images,
+`crates/app/src/bench.rs`). They have drifted. `set_props`, `set_floor` and `set_held` are
+called only at `main.rs:1287`, so `--bench walk` does not pay for plants, floor items or the
+hand. `set_moving_fog`, `prepare_veiled`, `flush_covers`, `flush_lifts` and `set_late_bands`
+run only in the window's driver, so a golden image never passes through upload pacing, the
+veil, the fades or the flushes. The six-call protocol between the two streamers (`update`,
+`voxel_box`, `far.update`, `hand_over`, `set_far_shown`, `fog_reach`) is written out by each
+caller, and its order is load-bearing.
+
+**Target.** One function owns a frame. What is measured and what is tested is what is played.
+
+**Decisions.**
+
+1. One `frame()` in the app owns the protocol and what a frame is given. The window, the
+   flight and walk benches and the studies call it.
+2. `headless.rs` and `bench.rs` drive the pass through `Renderer::offscreen`. A test that
+   needs everything uploaded asks for a drain; it does not get its own driver.
+3. `scripts/check-single-render-path.sh` fails on a second caller, with its fixture.
+4. Golden images that move are re-recorded in this PR, each explained.
+5. Benchmark rows carry a note: from here the walk pays for plants, floor items and the hand.
+
+**Done when.** Outside tests `SceneFrame` is built in one place, and the check that says so is
+in CI. #388 (the stutters in the owner's window) is measured on this frame.
+
+#### 3.0d3: the measuring tools measure what they say ([#648](../../issues/648))
+
+**Today.** The GPU timer keeps 1024 slots while the bench measures 2000 frames
+(`crates/app/src/bench.rs:768`, `1009`), so the GPU time is that of the first 1024. 134 of
+3,094 tests are `#[ignore]`, and no workflow or script runs `--ignored`. `ARCHITECTURE.md`
+says a source check bans unordered iteration; `scripts/check-architecture.sh` has none. Its
+trigonometry rule matches only calls with empty parentheses. By the review's reading its
+dependency rules miss the `[dependencies.wgpu]` form, and a sim or server crate that depends
+on the renderer.
+
+**Decisions.**
+
+1. GPU time over every measured frame. Rows taken before get a note.
+2. Every ignored test either runs (a named script listed in `CONTRIBUTING.md`, and a CI job
+   where its cost allows) or is deleted. None stays ignored without a word.
+3. The check gets the rules its document names, each with a fixture under
+   `scripts/selftest/`. Where the code breaks a new rule today, the PR fixes it or records the
+   reasoned exception.
+
+**Done when.** The selftest proves each new rule, and the PR lists what became of each ignored
+test.
+
+#### 3.0d4: the size of each crate is recorded ([#649](../../issues/649))
+
+**Today.** Nothing fails when the code only grows.
+
+**Target.** Growth is seen, and argued in the PR that causes it.
+
+**Decisions.**
+
+1. `scripts/check-size.sh` counts the production lines of each crate (not tests, not comments)
+   in under a second and compares them with a file recorded in the repo.
+2. A PR that raises a crate's number changes the recorded number in the same PR, with one line
+   of why and of what it removed. That is the roadmap's admission rule, part (c), made a check.
+3. A PR that lowers a number may record the lower one. This round's blocks do.
+4. A ratchet, not a cap: no number is a limit.
+5. It runs in `architecture rules` with its fixture, and `CLAUDE.md` names it with the other
+   three.
+
+**Done when.** The fixture trips it, and the recorded file holds the numbers of the day.
+
+### 13.4 Track 3.0e: delete, with no change in behaviour
+
+Nothing in this track changes what the game does. The determinism fixtures, the world hash
+and every golden image stay identical. Each deletion is its own commit, so it can be taken
+back alone. A deletion that turns out to change behaviour is not this track's: it is left,
+and the PR names it. The lines of each crate before and after go in the PR.
+
+#### 3.0e1: what nothing calls goes ([#650](../../issues/650))
+
+**Today.** Code stays after its last caller has left. By the review's reading, which the
+block checks caller by caller:
+
+- `crates/world/src/streaming.rs` is a second streaming policy that only tests call, among
+  them the radius-64 smoke test.
+- In the voxel crate: `build_mesh_lod`, `downsample` and `build_mesh_bounded_occluded_node`.
+- In the world crate: `plan_node_updates`, `plan_node_updates_3d`, `mesh_node_faces` and
+  `mesh_node_with`; and `merge_groups` with the far top-merge loops, which merge nothing at
+  a level the game draws.
+- `ChunkState::Unloaded` is a state nothing can enter. `advance_one_by_one` is public and
+  only tests call it.
+
+**Target.** What the game's build holds is what the game calls.
+
+**Decisions.**
+
+1. Every caller of an item is checked before the item goes. The list is read from the code,
+   not proven.
+2. `crates/world/src/streaming.rs` goes. Its radius-64 smoke test moves to the node path,
+   the policy the game uses.
+3. The listed functions of the voxel and the world crate go, with the tests and pinned
+   hashes that exist only for them. If removing the far top-merge moves a golden image, it
+   is not this track's.
+4. `ChunkState::Unloaded` goes. `advance_one_by_one` becomes test-only.
+5. Sharding (`crates/server/src/shard.rs`, `coordinator.rs`) stays, though only tests call
+   it: it is block 2.16 of the roadmap, the check of Rule 8. `ARCHITECTURE.md` says so beside
+   the rule, so that it is not taken for dead code again.
+6. `residency()` in the app's streaming stays: block 3.0f3 uses it.
+
+**Done when.** Every item above is gone, or the PR says why it stayed; the fixtures, the
+hash and the golden images are identical; the lines per crate before and after are in the
+PR.
+
+#### 3.0e2: what exists only to measure or to slow down leaves the game's build ([#651](../../issues/651))
+
+**Today.** Switches and probes made for one measurement stayed in the production path. By
+the review's reading:
+
+- The `Watertight` cargo features (`crates/world/Cargo.toml`,
+  `crates/world/src/mesh.rs:718`) choose between four variants of one pass. Its own comment
+  calls it a measurement switch, not a setting.
+- `MeshPool::new(workers, slow)` and `ThreadBudget.slow` put a loop in every production
+  worker that repeats a job, to imitate a slow machine.
+- `NodeGeometry.scale` is always 1.0 (`mesh.rs:811`). `drawn_row_blocks()` always returns 1
+  (`crates/world/src/node.rs:172`).
+- `swap_pending`, `swap_lags` and `late_nodes.rs` are kept up for a line of a bench.
+- Counters are bumped on every read (`crates/world/src/worldgen/map/maps.rs:795`,
+  `crates/world/src/worldgen/mod.rs:2026`).
+- In the renderer: `set_hold_bias`, `trees_tried`, `TintView::FromAbove`, the clear-colour
+  branch that skips the sky (`crates/render/src/scene.rs:1771`), and the `Instant::now()`
+  calls in the tree upload.
+
+**Target.** Nothing in the game's build exists only to be measured or to be slowed down.
+
+**Decisions.**
+
+1. What a bench or a test still needs lives behind one cargo feature, `probes`, off in the
+   game's build, or under `cfg(test)`. One feature, not one for each probe.
+2. Of the `Watertight` variants the one the game builds stays, as plain code. The others
+   go.
+3. A value that never varies is not a parameter: `NodeGeometry.scale` and
+   `drawn_row_blocks()` go.
+4. `swap_lags`, bounded in 3.0d1, leaves the game's build here with `swap_pending` and
+   `late_nodes.rs`.
+5. The block checks each item first. One that turns out to change what the game does is
+   left, and the PR names it.
+
+**Done when.** The game's build holds none of the items above, or the PR says why one
+stayed; a benchmark row is in the PR, and no change is expected.
+
+#### 3.0e3: studies leave the suite ([#652](../../issues/652))
+
+**Today.** `crates/app/src` holds study modules under `cfg(test)`, about 11,000 lines by the
+review's count: `far_census.rs`, `far_census_horizon.rs`, `far_trees_census.rs`,
+`transition_study.rs`, `fog_edge.rs` with both its tests ignored, and the rest. Each is
+patched by hand whenever `Flight` gets a field.
+
+**Target.** The suite holds tests. A study is run on purpose, or it is gone.
+
+**Decisions.**
+
+1. A module that asserts something and runs is a test, and is named as one.
+2. A study is deleted, or moves to one `probes` crate outside the suite.
+3. The PR's table says which, per file.
+4. `Flight` gets a `Default`, so a new field no longer edits every caller.
+
+**Done when.** No study is left under `cfg(test)` in `crates/app/src`, and the table is in
+the PR.
+
+#### 3.0e4: one world and one way to build a region ([#653](../../issues/653))
+
+**Today.** `crates/world/src/worldgen/map/maps.rs` has 21 constructors, by the review's
+count, and a ladder of private builders that ends in three booleans (lakes, canyons, layers).
+The game uses one of them, `Maps::for_the_game` (`maps.rs:235`). `RegionBuilder`
+(`map/region.rs:109`) builds a region a second way, beside `Maps::compute` (`maps.rs:578`).
+Only tests, examples and `check.rs` use it, so the halo tests run a path the game does not
+take.
+
+**Target.** One world that must stay identical, and one way to build a region of it.
+
+**Decisions.**
+
+1. One `MapsConfig`, with a constant for the game, in place of the constructors and the
+   ladder.
+2. Tests are pinned again on the game's world or on the frozen test land. A variant that no
+   test of a living rule needs goes, with its twin constants.
+3. `RegionBuilder` goes. Tests, examples and `check.rs` build through `Maps::compute`, with
+   the margin as a parameter.
+4. If the two rain-shadow sources (`ground_of_nodes`, `ground_lod`) turn out to differ, that
+   is a finding, and the PR says so.
+5. No byte of the game's world changes: the regions' `fingerprint` and the determinism
+   fixtures hold, and `WORLDGEN_VERSION` stays.
+6. Rock layers (#570) are untouched: a block in progress, switched off until it is done.
+
+**Done when.** The game and the halo tests build a region through the same function; the
+fingerprints and the fixtures are identical; the PR lists each variant that went and each
+test that was pinned again.
+
+#### 3.0e5: a comment says what is ([#654](../../issues/654))
+
+**Today.** There are about 42 comment lines to every 100 lines of production code and, by the
+review's count, about 1,200 references to issues in them. Several documents describe what is
+gone:
+
+- "Called by nothing in the game yet", above the maps the game runs on
+  (`crates/world/src/worldgen/map/mod.rs:42`).
+- A noise height field (`crates/world/src/worldgen/mod.rs:3`).
+- "A study prototype" (`crates/world/src/morph.rs:3`).
+- "does not yet drive the live renderer" (`crates/world/src/node.rs:13`).
+- "Deliberately a no-op", above a call that does something
+  (`crates/app/src/game.rs:1559`).
+
+By the review's reading four doc comments sit on the wrong item
+(`crates/render/src/render.rs:2359`, `3159`; `crates/render/src/scene.rs:519`, `791`).
+
+**Target.** A comment can be trusted, because it says what the code does now.
+
+**Decisions.**
+
+1. A comment states the rule and its reason. How the rule was found (bench times, pixel
+   coordinates, run counts) belongs to the PR and the issue.
+2. This block fixes the documents the review listed. Every later block cleans the files it
+   touches. It is not a rewrite of all comments.
+3. `scripts/check-stale-docs.sh`, with a fixture, trips on the phrases that went stale ("not
+   yet called", "nothing calls this yet", "called by nothing", "does not yet drive") in
+   production code.
+
+**Done when.** The listed documents say what is; the check runs in `architecture rules`, and
+`scripts/check-architecture-selftest.sh` shows that its fixture trips it.
+
+### 13.5 Track 3.0f: the LOD engine, one rule per problem
+
+The LOD engine has three kinds of trouble: a seam between two levels that meet, a pop when a
+level changes, and pieces that arrive late. Today each has a stack of mechanisms, and several of
+them repair another. The target is one rule for each.
+
+| Problem | Today | Target | Block |
+|---|---|---|---|
+| A change of level must not pop | the cross-fade, and beside it the old slide and morphs | the cross-fade alone | 3.0f1 |
+| What is resident and what is drawn | about eleven containers in the app, eight tables in the renderer, three hidden states | one table a side and one swap rule | 3.0f3 |
+| Voxels hand over to the far terrain | a box-shaped hole and six kinds of exception | a mask on the level-3 grid | 3.0f4 |
+| Two levels meet without a crack | five layers, one repairing another | one closing rule | 3.0f5 |
+| Every level shows the same ground | the world read three times | one column record, read at a level | 3.0f6 |
+
+The blocks are done in order, 3.0f0 to 3.0f8.
+
+#### 3.0f0: measure what each mechanism still does ([#655](../../issues/655))
+
+**Today.** The review counted about twelve mechanisms for transitions in the renderer:
+dissolve, slide, distance morph with squash, lifted depth, late cover, the unseen hold, the
+veil, the stand-in, the hole join and skirts, the water cover rule, tree fade and tint, and the
+crack seal. It counted about eight more that keep the surface closed in the world crate.
+Several were added to repair another. Since the cross-fade became the game's, nobody has
+measured which are still needed.
+
+**Decisions.**
+
+1. No production change. Where a switch does not exist, the mechanism is switched off on a
+   branch that is not merged.
+2. The benches that exist are the measure: `--bench flight` with its hole and flicker frames,
+   `--bench reload` with its outside-in frames, and the ten times slowed machine (after 3.0e2
+   behind the `probes` feature). Each mechanism is switched off in turn, and what goes red is
+   recorded.
+3. The seam test walks all three axes. Today `crates/world/src/mesh.rs:2411` walks two.
+4. The table goes into this section as §13.5.1: the mechanism, what it costs in lines and in
+   CPU a frame, and what breaks without it, with the commands that made it. It decides 3.0f5
+   and the cover pass.
+5. A mechanism nothing needs is deleted by the block that owns it, not here.
+
+**Done when.** The table is in this document, with the commands that made it.
+
+#### 3.0f1.0: the cross-fade is the only transition ([#656](../../issues/656))
+
+**Today.** The game cross-fades a swap: the dither of `crates/render/src/dissolve.rs`, the
+game's since 2026-12-24. The system before it is kept behind `--transition morph` and is wired
+through every layer: the 250 ms slide, the distance morph with its squash, the colour morph
+read from the parent's mesh, lifted depth, latent risers, the parent cache and, by the
+review's reading, 12 morph bits in a vertex. Every later feature is built twice
+(`crates/render/src/late.rs:169`, `crates/render/src/scene.rs:1619` against `1745`) and tested
+twice (`swap_slide.rs`, `swap_dissolve.rs`, `morph_parity.rs`). `crates/render/src/fade.rs:217`
+still starts on the old one, though the type's default is the cross-fade.
+
+**Decisions.**
+
+1. The cross-fade stays and is the only transition. The owner agreed to it with the plan on
+   2026-12-30.
+2. R6's requirement stands: never a one-frame pop (#380). Its slide does not.
+3. These go: `--transition`, `Slide`, `lift`, `MAX_LIFT`, `HOLD_BIAS`, the `drawn` half of
+   `LateBands`, most of `morph.wgsl`, `swap_slide.rs` and `morph_parity.rs`. In the mesher:
+   `key_morph`, the latent risers and the morph bits. `crates/world/src/morph.rs` goes with
+   the parent cache (489 lines and 2,041 of tests, the review's count), and
+   `crates/voxel/src/parent.rs` goes if nothing else reads it.
+4. Whether a mesh still carries the distance and colour morph under the cross-fade is read
+   first. If it does, pictures from the ground with and without them, and the second opinion,
+   come before they go. If they must stay, the block says what needs them and removes the rest.
+5. Golden images of the old transition are deleted, not re-recorded.
+6. The closeout of 2026-12-15 measured the slow machine at x10 with no flicker frame under the
+   morph and 4 under the cross-fade (#484). The game has drawn by the cross-fade since
+   2026-12-24, so nothing a player sees changes here. 3.0f0 takes the number again, and 3.0f4
+   answers it.
+7. A benchmark row.
+
+**Done when.** `--transition` and the old system are gone, a swap is built and tested once,
+and no swap is a one-frame pop (#380).
+
+#### 3.0f2: one way into the mesher ([#657](../../issues/657))
+
+**Today.** By the review's counts, `greedy_mesh_morph` (`crates/voxel/src/voxel.rs:846`) is
+384 lines with ten parameters, `push_quad` takes 16 and `push_skirt` takes 17, and there are 22
+entry points in the voxel crate and 15 in the world crate. They differ in which optional input
+is present, and several are called by tests only.
+
+**Decisions.**
+
+1. One input: the lattice, its neighbours (occluded, may be solid, outside solid, beside; open
+   air by default) and options. It lives in a `NodeBuild` context with one `build` and one
+   `faces`.
+2. `voxel.rs` splits by job: the chunk and its storage API, the sweep and merge, the shade
+   rules, and water. The simulation's block container no longer shares a file with the LOD
+   code.
+3. No output changes. The mesh hashes and the golden images prove it.
+
+**Done when.** Every caller meshes through the one context, and the mesh hashes and the golden
+images are identical.
+
+#### 3.0f3.0: one node table a side and one swap rule ([#658](../../issues/658))
+
+**Today.** In the app, by the review's count, a node's state lives in about eleven containers
+that must agree: `resident`, `held`, `blocked`, `beyond`, `veiled`, `given`, `visible`,
+`selection`, `links`, `swap_pending` and the mesh pool's `in_flight`. Leaving `resident` is
+mirrored by hand in `take_answer`, `give_back`, `take_over` and `let_go`. The enum that was to
+replace them, `residency()`, is called by nothing (`crates/app/src/streaming.rs:3318`).
+`NodeStreaming` had 41 fields on 2026-12-29. In the renderer eight per-node tables are cleaned
+up in six hand-written sequences (the review's count), and "resident but not drawn" exists
+three times: `Veil`, water's `veiled` set and the unseen hold.
+
+**Target.** The rule the roadmap gave 3.0a, that a coarse node leaves only when all of its
+replacements are resident (an atomic swap per group), is the only swap rule, and it is a
+property of one table.
+
+**Decisions.**
+
+1. App: one map from a node to an entry with one `State` (queued, hidden, drawn, retiring and
+   why).
+2. Renderer: one per-node record, one `evict(id)`, and one "resident, not drawn" bit that
+   blocks, trees and water read.
+3. A node and the nodes that tile its space swap in one renderer call. A test holds it: no
+   frame in which a region is drawn by neither or by both.
+4. `enum Leaving` takes the place of the float codes (`UNSEEN: f32 = -1.0`,
+   `crates/render/src/uploads.rs:68`).
+5. Flight tests that pin exact frames are pinned again, each change explained.
+6. Saves and determinism hashes are untouched: this is client code.
+
+**Done when.** `--bench flight` shows zero sky-where-terrain-belongs frames (3.0a's measure,
+#318), and `NodeStreaming` has fewer fields than the 41 it had.
+
+#### 3.0f4.0: the hand-over between voxels and far terrain is a mask on the level-3 grid ([#659](../../issues/659))
+
+**Today.** The far terrain has a box-shaped hole where the voxels draw. Around it stand: the
+hole that shrinks at once and grows when drawn (`next_far_hole`), the strip stand-in with its
+own slots, trees and prefetch ring, the opening frontier after a jump (five functions), the veil
+and its exception `cut_quads`, hand-over and give-back. Each approximates one case of one rule.
+
+**Target.** One rule says who draws a cell, and the cases above follow from it.
+
+**Decisions.**
+
+1. The hole is a mask on the level-3 grid. A cell is the voxels' once its nodes are drawn
+   (3.0f3's state) and the far terrain's otherwise. Nothing else decides who draws a cell.
+2. In both directions whoever draws a cell keeps drawing it until the other is drawn there.
+   That is 3.0f3's swap rule, with a far patch as the replacement.
+3. #465 (a jump back) and #478 (the slow-machine strip) should then hold by construction. That
+   is this design's claim, not a measurement: their own measures are this block's acceptance.
+4. Goes: what the mask makes unnecessary of the strip, the stand-in, the frontier,
+   cut-to-nodes, the veil, `cut_quads`, hand-over and give-back. What must stay is named with
+   what it still does.
+5. The far shader's hole test changes, so golden images and the gate are measured again.
+6. #385 (3.3a: the far hole is a footprint, not a cube) asks for the same mask. This block
+   says whether it is then done; the issue keeps its place until then.
+
+**Done when.** #465's measure holds (`--bench reload` at 2, 5 and 20 km: no outside-in frame,
+the time to settled no worse, and no frame that shows the far terrain through the voxels), and
+so does #478's (the slow-machine low flight at x10 and x25: no FLICKER frame under the far
+strip, held by a test that fails without the fix); golden images and the gate are measured
+again and the gate holds; the PR names what went and what stayed, with what each thing that
+stayed still does.
+
+#### 3.0f5: one rule closes the seam between two levels ([#660](../../issues/660))
+
+**Today.** A coarse top is a mean of the columns under it, so levels do not nest ("It does not
+nest as the max did", `crates/world/src/worldgen/mod.rs:3491`). By the review's reading the
+crack that follows is closed by five layers: conservative border faces and skirts
+(`border_samples`, `crates/world/src/mesh.rs:1534`), a prediction of the neighbour
+(`certainly_solid_at_v`, `GroundCache`, three `CellRing`s), the shader's crack seal, the
+watertight pass that repairs what the seal opens (`crates/voxel/src/watertight.rs`), and the
+cover pass for a node that arrives late.
+
+**Target.** One rule closes a seam, and what it makes unnecessary is gone.
+
+**Decisions.**
+
+1. One closing rule, chosen from 3.0f0's table. There are two candidates: skirts alone, dropped
+   by the largest error of the level; or a border that takes the finer level's values, so
+   levels nest at the border. The block records the choice and its measurements in this
+   section.
+2. What the chosen rule makes unnecessary goes.
+3. The cover pass (#484: a late coarse node stands on its envelope) is what a player on a slow
+   machine sees. It goes only if 3.0f0 shows that nothing needs it, and then with pictures and
+   the owner's word. Its slow-machine case stays the open point that the closeout of 2026-12-15
+   recorded.
+4. "What does a coarse node draw here" has one answer. The border asks the generator's own
+   function, not a prediction of it.
+
+**Done when.** The choice and its measurements stand in this section; the flights show no hole
+frame with the one rule; the benchmark row is in the PR.
+
+#### 3.0f6.0: one reading of the world for every level ([#661](../../issues/661))
+
+**Today.** The world is read three times: level 0 through `ChunkCells`, coarse nodes through
+`NodeGround`, `coarse_block` and their helpers (about 1,900 of the 4,456 production lines of
+`crates/world/src/worldgen/mod.rs`, the review's count), and the far terrain through
+`PatchHeights` with its ten kinds of data (`crates/world/src/far.rs:415`). They are tied
+together by `quad_top` and by tests, so a feature of the world is written two or three times.
+Near and far take different branches inside the generator (`match self.lod`,
+`crates/world/src/worldgen/wears.rs:366`). `WorldGen` is one type in many modes: fifteen
+fields, nine of them optional (`crates/world/src/worldgen/mod.rs:1365`), and by the review's
+reading what `surface_height` means depends on which are set.
+
+**Target.** A feature of the land is written once, and every level shows it.
+
+**Decisions.**
+
+1. One column record, read at a level. Coarse nodes and far patches derive from it. None keeps
+   its own model of rivers, woods or water.
+2. `WorldGen` splits in three: what the world is (seed, maps, rock, surfaces, wood: what a
+   `World` holds and equality compares), one job's view of an area (tile, rivers, canyon patch,
+   memo, caves), and the far patch's ground. The block names them; `Land` and `Area` are taken.
+   The coarse code leaves the generator's spine.
+3. The far height field stays. Coarser voxels in its place would lose a cheap horizon.
+4. Level 0 does not change by a block: the determinism fixtures hold and `WORLDGEN_VERSION`
+   stays. A coarse level or a far patch that changes is shown in pictures.
+5. §9 (#423) is this block's history. Its rules that still hold are restated here by the block,
+   and the rest are marked replaced.
+
+**Done when.** #423's play-test case matches on every level; #632 (a tree drawn once for every
+node of its column) is answered or given its own place; one existing feature of the land is
+shown to touch one place.
+
+#### 3.0f7.0: what falls out in the renderer ([#662](../../issues/662))
+
+**Today.** The game's swap shader is made by find-and-replace on another shader's text at
+start-up (`crates/render/src/haze.rs:109`, `DISSOLVE_EDITS`). The vertex layout and other
+constants are written twice, in Rust and in WGSL, and held together by tests that look for
+literal shader text (`crates/render/src/render.rs:6737`). The fog term is written out in every
+shader that needs it: nine, by the review's count. The LOD tree is known in two ways in the
+render crate (`dissolve.rs:116` against `water.rs:59`, the review's reading). Some per-frame
+work does not depend on change: the far
+`prepare` walks all 4,096 slots twice and sorts for a still camera, and near trees rewrite
+their instance list on a turn (#392; the review's reading, not measured).
+
+**Decisions.**
+
+1. Real `mesh_vertex` and `mesh_colour` functions with thin entry points, in place of the text
+   edits.
+2. A constant prelude generated from the Rust constants, in place of the text assertions.
+3. One `fog()`.
+4. The LOD tree is known in one place.
+5. `prepare` works on change.
+6. The golden images check the pixels. Shader text changes once.
+
+**Done when.** The golden images hold, or each one that moved is explained; no test looks for
+literal shader text; the benchmark row is in the PR.
+
+#### 3.0f8: no resolution is special ([#394](../../issues/394))
+
+**Today.** #394's goal stands. PR #468, last updated on 2026-12-16, conflicts with `main` and
+edits what 3.0f1 to 3.0f5 remove or replace (rings, far terrain and its trees, the crack seal).
+
+**Decisions.**
+
+1. The PR is not rebased first. This block is done on the simplified engine, with the PR as its
+   reference for what to carry over, and it closes the PR.
+2. Fog range and viewport as frame data instead of pipeline constants
+   (`crates/render/src/shaders/mesh.wgsl:23-41`) are looked at here and measured on the M3,
+   because the constants were chosen for speed there.
+
+**Done when.** #394's goal is met on the simplified engine; PR #468 is closed; the M3
+measurement of decision 2 is recorded, with what was decided from it.
+
+### 13.6 Track 3.0g: the world generator's doubles
+
+This track comes after 3.0f. 3.0g2 and 3.0g3 change what the owner approved, so each of them
+brings pictures first.
+
+#### 3.0g1: the halo holds on many seeds ([#663](../../issues/663))
+
+**Today.** That two regions meet without a seam rests on a measured margin
+(`crates/world/src/worldgen/map/mod.rs:108`: the needed margins are those "from which the
+prototype saw no difference between two windows", and the used ones leave room), checked on
+three seeds (`crates/world/src/worldgen/map/tests.rs:12`). Nothing notices a miss at run time.
+
+**Target.** A miss is noticed by a test on the game's own path, before a player meets a seam.
+
+**Decisions.**
+
+1. After 3.0e4 the two-window tests run the game's path. They run over many seeds, in the slow
+   tier if they cost too much for every push.
+2. A tripwire: per region, count the drainage paths and catchments that touch the window's
+   outer ring. A count above zero fails the test.
+3. Whether to bound the climb, so that the halo holds by definition, is decided from those
+   counts and not before: it changes the world and needs a version.
+
+**Done when.** The two-window tests and the tripwire run on the game's path over many seeds,
+and the PR gives the counts they found.
+
+#### 3.0g2: one rule for the height of water ([#664](../../issues/664))
+
+**Today.** Where a river meets a lake its height is stitched per query by clamps and bounded
+walks (`crates/world/src/worldgen/hydro/mod.rs:74`: `LAKE_WALK = 32`, `HOLD_WALK = 8`), which
+by their own documents leave steps. A second layer repairs per column (`off_level` over a 13
+by 13 disc, the review's reading). River, lake, basin and swamp pool override each other by
+call order (the review's reading).
+
+**Target.** One function answers "the water at this column", and the steps are gone.
+
+**Decisions.**
+
+1. River heights are settled once in the map layer, where the drainage is known, and a column
+   reads them: one function answers "the water at this column".
+2. It changes water the owner approved: pictures from the ground of the same places before and
+   after, the second opinion, and his word before it merges. `WORLDGEN_VERSION` moves.
+3. The property tests on generated blocks (`no_river_water_faces_air_below_its_top`,
+   `river_water_never_rises_downstream`) stay and pass unchanged.
+
+**Done when.** A column's water comes from one function, the property tests pass unchanged, and
+the owner has seen the pictures and given his word.
+
+#### 3.0g3: the canyon's river is the land's river ([#665](../../issues/665))
+
+**Today.** The canyon floor is a second water model (about 2,600 of the canyon's 6,450
+production lines, the review's count). It is reconciled with the land's by `enum Water`
+(`crates/world/src/worldgen/canyon/floor.rs:285`) and, by the review's count, 22 repairs.
+
+**Target.** One water model: the land's.
+
+**Decisions.**
+
+1. A canyon's river is the land's river made wider. The floor keeps no water model of its own.
+2. As 3.0g2: pictures from the ground, the second opinion, and the owner's word before it
+   merges.
+3. It comes after 3.0g2.
+
+**Done when.** The floor's own water model is gone, with the repairs that only it needed, and
+the owner has seen the pictures and given his word.
+
+#### 3.0g4: maps.rs by job ([#666](../../issues/666))
+
+**Today.** `crates/world/src/worldgen/map/maps.rs` is 2,556 lines and a hub: the cache, the
+scheduling, the views and the canyon scheduling (lines 1171 to 1550) in one file, with
+`lattice.rs` reaching back up into it.
+
+**Target.** Each job of the maps has its own module, and no byte of the world changes.
+
+**Decisions.**
+
+1. A pure move: cache and scheduling; view and tile; bounds; the canyon part to `canyon/` as
+   functions over `&Maps`.
+2. No byte changes.
+3. Unique salts are the follow-up of #570, not this block.
+
+**Done when.** The move is in, and the region fingerprints and the determinism fixtures are as
+they were.
+
+#### 3.0g5: a block query works its column out once ([#572](../../issues/572))
+
+**Today.** #572 measured a player's tick beside a river: every cell that is asked works its
+column out again. The review adds a cause inside one query: `is_solid` asks for the column and
+`solid_on` asks again, using the first answer only in a debug assertion
+(`crates/world/src/worldgen/mod.rs:3935`, `4097`), and `is_solid_with_trees` can ask a third
+time (the review's reading).
+
+**Target.** #572's goal: a player's tick costs the same beside and in a river as on dry land.
+
+**Decisions.**
+
+1. #572's own design decisions hold: measure first, keep the last columns across ticks, an
+   accelerator and never a result.
+2. First, inside one query, the column is worked out once and passed in. That needs no table.
+3. No result changes.
+
+**Done when.** #572's own done-when holds, and its rows are in `BENCHMARKS.md`.
+
+### 13.7 Not scheduled
+
+What the review found that is no block of this round. It is taken up when it is in the way.
+
+- Render passes as objects: `encode_scene` is 628 lines.
+- One argument table for the 55 flags.
+- Assets found without `CARGO_MANIFEST_DIR`, before any release.
+- One `Server::tick(inputs)`, a complete world hash, furnaces and dormancy for every player.
+- A save that writes what changed (`crates/world/src/region.rs:272`: every chunk ever edited
+  is generated again on each save).
+- Names in the generator that say what they are (`wears`, `eyes`, `places`, `Lies`, `Among`).
+
+Fluid, light, sky and clouds were not reviewed.
+
+### 13.8 Choices filled in, and when the round is done
+
+Filled in by us on 2026-12-30. The owner's word replaces each.
+
+- The round sorts before the open world blocks, by the block number in its issue titles.
+- The cross-fade is the only transition: from his yes to the plan that named it.
+- A block that changes what he approved brings pictures first: 3.0f1 if the morphs show under
+  the cross-fade, 3.0f5's cover pass, 3.0g2, 3.0g3.
+- Earlier issues are moved under the block that does them, as its acceptance test: #388 under
+  3.0d2; #380 under 3.0f1; #318 under 3.0f3; #465 and #478 under 3.0f4; #423 and #632 under
+  3.0f6; #392 under 3.0f7. Two are a block themselves: #394 is 3.0f8 and #572 is 3.0g5.
+- PR #468 is redone on the simplified engine in 3.0f8. It is not rebased first.
+- A block that waits for his word is labelled `blocked` while it waits, and the next one goes
+  on.
+- Rock layers (#570) are untouched.
+
+**The round is done when** the flights of #318 and the jump back of #465 show no hole frame
+through the game's own frame; the benchmark row at distance 64 is no worse than the first row
+taken through that frame (3.0d2) and the phase's gate holds; there is one swap, one node table
+a side, one hand-over, one seam rule and one frame function, each with a check or a test that
+fails on a second; and the render, world and app crates hold fewer production lines than on
+2026-12-29.
